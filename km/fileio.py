@@ -57,7 +57,10 @@ def stage_name(name: str, name_max: int | None) -> str:
     ``name_max`` None (the limit is unknown), the limit is the length of
     ``name``, which fits there. If the staging name is longer than the
     limit, ``<name>`` is cut short to fit, down to nothing: the shortest
-    staging name is 22 bytes."""
+    staging name is 22 bytes, and the random part is never cut. So km
+    needs a file-name limit of at least 22 bytes in every directory it
+    stages a file in. With a shorter limit, the write fails with
+    ``File name too long``, and that is the expected result."""
     suffix = f".{secrets.token_hex(8)}.tmp"
     encoded = os.fsencode(name)
     limit = len(encoded) if name_max is None else name_max

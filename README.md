@@ -532,3 +532,8 @@ errors loudly (no silent skip — by design).
 - Python ≥ 3.12
 - `git-crypt` unlocked (manifest yamls under `projects/*/manifests/`
   are encrypted at rest)
+- A file-name limit of at least 22 bytes in every directory km writes
+  a file in, locally or on a remote target. km writes each file through
+  a staging file beside it, named `.<name>.<16 hex>.tmp`, and cuts only
+  `<name>` to fit the limit. With a shorter limit, the write fails with
+  `File name too long`.
