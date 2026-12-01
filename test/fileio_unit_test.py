@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import stat
 from pathlib import Path
@@ -32,3 +33,26 @@ def test_stage_mode_is_plain_open_or_exact(tmp_path: Path) -> None:
 def test_locked_is_reentrant_within_a_thread(tmp_path: Path) -> None:
     with fileio.locked([tmp_path / "d"]), fileio.locked([tmp_path / "d", tmp_path / "e"]):
         assert (tmp_path / "e").is_dir()
+
+
+def test_locked_holds_one_directory_by_two_paths_until_the_outer_exit(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+
+    def free() -> bool:
+        fd = os.open(real, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(fd)
+
+    with fileio.locked([real]):
+        with fileio.locked([link]):
+            assert not free()
+        assert not free()
+    assert free()
