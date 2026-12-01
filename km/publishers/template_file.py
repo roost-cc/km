@@ -68,7 +68,6 @@ from __future__ import annotations
 
 import hashlib
 import posixpath
-import secrets as secrets_mod
 import shlex
 import subprocess
 import sys
@@ -765,8 +764,7 @@ class TemplateFilePublisher(Publisher):
         remote = self._remote_path(rendered_output)
         q = shlex.quote
         tmp = posixpath.join(
-            posixpath.dirname(remote),
-            f".{posixpath.basename(remote)}.{secrets_mod.token_hex(8)}.tmp",
+            posixpath.dirname(remote), fileio.stage_name(posixpath.basename(remote))
         )
         self._run_transport(
             f"umask 077 && mkdir -p {q(posixpath.dirname(remote))} && "

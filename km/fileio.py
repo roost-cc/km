@@ -47,15 +47,21 @@ def locked(dirs: Iterable[Path]) -> Iterator[None]:
         yield
 
 
+def stage_name(name: str) -> str:
+    """The name of a staging file for the file ``name``:
+    ``.<name>.<16 hex>.tmp``, one no other call uses."""
+    return f".{name}.{secrets.token_hex(8)}.tmp"
+
+
 def stage_beside(path: Path, text: str, *, mode: int | None) -> Path:
     """Create a staging file beside ``path`` holding ``text``; return it.
 
-    Its name, ``.<name>.<16 hex>.tmp``, is one no other call uses. With
-    ``mode`` None the file has a plain open's mode (0666 less the umask);
-    otherwise it has exactly ``mode``. If writing fails, the staging file
-    is removed and the error is raised.
+    Its name comes from :func:`stage_name`. With ``mode`` None the file
+    has a plain open's mode (0666 less the umask); otherwise it has
+    exactly ``mode``. If writing fails, the staging file is removed and
+    the error is raised.
     """
-    tmp = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    tmp = path.parent / stage_name(path.name)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
