@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import stat
@@ -96,20 +97,41 @@ def _write_template_output(path: Path) -> str:
 @pytest.mark.parametrize(
     "writer", [_write_manifest, _write_target, _write_yaml_file, _write_template_output]
 )
-@pytest.mark.parametrize("name_bytes", [233, 234, 241, 251, 255])
-def test_writers_accept_valid_long_basenames(tmp_path: Path, writer, name_bytes: int) -> None:
+@pytest.mark.parametrize(
+    ("name_max", "name_bytes"),
+    [(255, n) for n in (233, 234, 241, 251, 255)] + [(143, n) for n in (120, 121, 140, 143)],
+)
+def test_writers_accept_valid_long_basenames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer, name_max: int, name_bytes: int
+) -> None:
+    """Every valid name stays writable on a file system with this limit."""
+    real_open = os.open
+
+    def open_(path, flags, *args, **kwargs):
+        if len(os.fsencode(Path(path).name)) > name_max:
+            raise OSError(errno.ENAMETOOLONG, "File name too long", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(fileio.os, "pathconf", lambda *_a: name_max)
+    monkeypatch.setattr(fileio.os, "open", open_)
     path = tmp_path / ("a" * (name_bytes - 5) + ".yaml")
     assert writer(path) in path.read_text()
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []
 
 
-@pytest.mark.parametrize("name", ["a" * 250 + ".yaml", "é" * 125 + ".yaml", "f.yaml"])
-def test_stage_name_fits_one_file_name(name: str) -> None:
-    """The remote stage uses the name alone; it must fit a file name too."""
-    staged = fileio.stage_name(name)
-    assert len(os.fsencode(staged)) <= 255
+@pytest.mark.parametrize(
+    "name", ["f.yaml", "a" * 135 + ".yaml", "a" * 250 + ".yaml", "é" * 125 + ".yaml"]
+)
+@pytest.mark.parametrize("name_max", [143, 255, None])
+def test_stage_name_fits_destination_name_limit(name: str, name_max: int | None) -> None:
+    """None is the remote stage's case: the limit is unknown, the name fits."""
+    limit = len(os.fsencode(name)) if name_max is None else name_max
+    staged = fileio.stage_name(name, name_max)
+    assert len(os.fsencode(staged)) <= max(limit, 22)
     assert staged.startswith(".") and staged.endswith(".tmp")
-    assert staged != fileio.stage_name(name)
+    if len(os.fsencode(name)) + 22 <= limit:
+        assert staged.startswith(f".{name}.")
+    assert staged != fileio.stage_name(name, name_max)
 
 
 def test_stage_beside_closes_fd_when_fdopen_fails(

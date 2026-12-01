@@ -763,8 +763,9 @@ class TemplateFilePublisher(Publisher):
         ``rendered_output``; return the staging path."""
         remote = self._remote_path(rendered_output)
         q = shlex.quote
+        # km cannot read the target's file-name limit from here (None).
         tmp = posixpath.join(
-            posixpath.dirname(remote), fileio.stage_name(posixpath.basename(remote))
+            posixpath.dirname(remote), fileio.stage_name(posixpath.basename(remote), None)
         )
         self._run_transport(
             f"umask 077 && mkdir -p {q(posixpath.dirname(remote))} && "

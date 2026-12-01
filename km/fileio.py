@@ -48,27 +48,31 @@ def locked(dirs: Iterable[Path]) -> Iterator[None]:
         yield
 
 
-_NAME_MAX = 255  # bytes in one path component on Linux file systems
-
-
-def stage_name(name: str) -> str:
+def stage_name(name: str, name_max: int | None) -> str:
     """The name of a staging file for the file ``name``:
-    ``.<name>.<16 hex>.tmp``, one no other call uses. If that is longer
-    than a file name may be, ``<name>`` is cut short to fit."""
+    ``.<name>.<16 hex>.tmp``, one no other call uses.
+
+    ``name_max`` is the destination's file-name limit in bytes. With
+    ``name_max`` None (the limit is unknown), the limit is the length of
+    ``name``, which fits there. If the staging name is longer than the
+    limit, ``<name>`` is cut short to fit, down to nothing: the shortest
+    staging name is 22 bytes."""
     suffix = f".{secrets.token_hex(8)}.tmp"
-    head = os.fsencode(name)[: _NAME_MAX - 1 - len(suffix)]
+    encoded = os.fsencode(name)
+    limit = len(encoded) if name_max is None else name_max
+    head = encoded[: max(0, limit - 1 - len(suffix))]
     return f".{os.fsdecode(head)}{suffix}"
 
 
 def stage_beside(path: Path, text: str, *, mode: int | None) -> Path:
     """Create a staging file beside ``path`` holding ``text``; return it.
 
-    Its name comes from :func:`stage_name`. With ``mode`` None the file
-    has a plain open's mode (0666 less the umask); otherwise it has
-    exactly ``mode``. If writing fails, the staging file is removed and
-    the error is raised.
+    Its name comes from :func:`stage_name`, cut to the file-name limit of
+    ``path``'s directory. With ``mode`` None the file has a plain open's
+    mode (0666 less the umask); otherwise it has exactly ``mode``. If
+    writing fails, the staging file is removed and the error is raised.
     """
-    tmp = path.parent / stage_name(path.name)
+    tmp = path.parent / stage_name(path.name, os.pathconf(path.parent, "PC_NAME_MAX"))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
     closing = f"closing the staging file {tmp}"
     try:
