@@ -65,9 +65,11 @@ def stage_beside(path: Path, text: str, *, mode: int | None) -> Path:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            if mode is not None:
-                os.fchmod(f.fileno(), mode)
             f.write(text)
+            if mode is not None:
+                # After the write: a write clears the setuid and setgid bits.
+                f.flush()
+                os.fchmod(f.fileno(), mode)
     except BaseException as err:
         discard(tmp, err)
         raise
