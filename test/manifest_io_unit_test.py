@@ -88,7 +88,7 @@ def test_write_secrets_atomic_no_tmp_left_behind(tmp_path: Path) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text(SAMPLE_MANIFEST)
     write_secrets(manifest, "acme-creds", {"api_key": "NEW"})
-    assert not (tmp_path / "acme.yaml.tmp").exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["acme.yaml"]
 
 
 def test_write_secrets_cleans_up_tmp_on_dump_failure(
@@ -114,7 +114,7 @@ def test_write_secrets_cleans_up_tmp_on_dump_failure(
 
     with pytest.raises(RuntimeError, match="disk full"):
         write_secrets(manifest, "acme-creds", {"api_key": "NEW"})
-    assert not (tmp_path / "acme.yaml.tmp").exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["acme.yaml"]
     # Original manifest is untouched.
     assert "OLD_KEY" in manifest.read_text()
 
@@ -465,3 +465,76 @@ def test_write_secrets_keeps_named_login_secrets(
     with pytest.raises(ValueError, match=f"cannot remove the secret named by {re.escape(refused)}"):
         write_secrets(manifest, "g", {}, remove=remove)
     assert manifest.read_text() == text
+
+
+def _write_after_both_read(manifest: Path, name: str, barrier) -> None:
+    """Child process: write ``name`` with ``write_secrets``, waiting after
+    the read until the other child has read too (or the barrier times
+    out, which it does when the other child waits on the lock)."""
+    import threading
+
+    import km.manifest_io as mio
+
+    real_round_trip = mio._round_trip_yaml
+
+    def waiting_yaml():
+        rt = real_round_trip()
+        real_load = rt.load
+
+        def load(stream):
+            data = real_load(stream)
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                pass
+            return data
+
+        rt.load = load
+        return rt
+
+    mio._round_trip_yaml = waiting_yaml
+    mio.write_secrets(manifest, "acme-creds", {name: f"NEW_{name}"})
+
+
+def test_concurrent_write_secrets_preserves_both_updates(tmp_path: Path) -> None:
+    import multiprocessing
+
+    manifest = tmp_path / "acme.yaml"
+    manifest.write_text(SAMPLE_MANIFEST)
+    ctx = multiprocessing.get_context("fork")
+    barrier = ctx.Barrier(2, timeout=2)
+    procs = [
+        ctx.Process(target=_write_after_both_read, args=(manifest, name, barrier))
+        for name in ("api_key", "api_secret")
+    ]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(timeout=30)
+    assert [p.exitcode for p in procs] == [0, 0]
+    secrets = yaml.safe_load(manifest.read_text())["secrets"]
+    assert secrets == {"api_key": "NEW_api_key", "api_secret": "NEW_api_secret"}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["acme.yaml"]
+
+
+def test_write_secrets_keeps_replace_error_when_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    manifest = tmp_path / "acme.yaml"
+    manifest.write_text(SAMPLE_MANIFEST)
+
+    def replace(*_a, **_k):
+        raise OSError("replace failed")
+
+    def unlink(*_a, **_k):
+        raise OSError("cleanup failed")
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(OSError, match="replace failed") as ei:
+        write_secrets(manifest, "acme-creds", {"api_key": "NEW"})
+    monkeypatch.undo()
+    assert any("cleanup failed" in note for note in getattr(ei.value, "__notes__", []))
+    assert "OLD_KEY" in manifest.read_text()

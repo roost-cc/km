@@ -20,7 +20,7 @@ block plus ``rotation.groups[…].last_rotated`` — the rest of the file
 from __future__ import annotations
 
 import datetime as dt
-import os
+import io
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,7 @@ from typing import Any
 import yaml
 from ruamel.yaml import YAML
 
+from km import fileio
 from km._envexpand import expand as _expand_env_vars
 from km.manifest import TEMPLATE_FILENAMES
 
@@ -237,8 +238,23 @@ def write_secrets(
           if one was provided (any shape — a date object, an iso string,
           a list of {kid, date} mappings, etc.), or
         - to today's date in ISO format if no override was passed.
-    - The write is atomic (temp file + ``os.replace``).
+    - The read, the change and the write hold the lock on the manifest's
+      directory (:func:`km.fileio.locked`), so two km runs never lose
+      each other's update; the write is atomic
+      (:func:`km.fileio.write_replacing`).
     """
+    with fileio.locked([manifest_path.parent]):
+        _update_secrets(manifest_path, group_name, name_to_value, remove, last_rotated)
+
+
+def _update_secrets(
+    manifest_path: Path,
+    group_name: str,
+    name_to_value: dict[str, str],
+    remove: Iterable[str],
+    last_rotated: Any,
+) -> None:
+    """:func:`write_secrets`' read, change and write; the caller holds the lock."""
     yaml = _round_trip_yaml()
     with manifest_path.open("r", encoding="utf-8") as f:
         data = yaml.load(f)
@@ -282,11 +298,6 @@ def write_secrets(
     else:
         groups[group_name]["last_rotated"] = last_rotated
 
-    tmp_path = manifest_path.with_suffix(manifest_path.suffix + ".tmp")
-    try:
-        with tmp_path.open("w", encoding="utf-8") as f:
-            yaml.dump(data, f)
-        os.replace(tmp_path, manifest_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    out = io.StringIO()
+    yaml.dump(data, out)
+    fileio.write_replacing(manifest_path, out.getvalue(), mode=None)
