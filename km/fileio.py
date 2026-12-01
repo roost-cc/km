@@ -47,10 +47,16 @@ def locked(dirs: Iterable[Path]) -> Iterator[None]:
         yield
 
 
+_NAME_MAX = 255  # bytes in one path component on Linux file systems
+
+
 def stage_name(name: str) -> str:
     """The name of a staging file for the file ``name``:
-    ``.<name>.<16 hex>.tmp``, one no other call uses."""
-    return f".{name}.{secrets.token_hex(8)}.tmp"
+    ``.<name>.<16 hex>.tmp``, one no other call uses. If that is longer
+    than a file name may be, ``<name>`` is cut short to fit."""
+    suffix = f".{secrets.token_hex(8)}.tmp"
+    head = os.fsencode(name)[: _NAME_MAX - 1 - len(suffix)]
+    return f".{os.fsdecode(head)}{suffix}"
 
 
 def stage_beside(path: Path, text: str, *, mode: int | None) -> Path:

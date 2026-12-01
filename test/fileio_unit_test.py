@@ -44,6 +44,74 @@ def test_integer_mode_survives_the_write(tmp_path: Path, writer: str, mode: int)
     assert stat.S_IMODE(written.stat().st_mode) == mode
 
 
+def _write_manifest(path: Path) -> str:
+    from km.manifest_io import write_secrets
+
+    path.write_text('secrets:\n  key: ""\nrotation:\n  groups:\n    g: {}\n')
+    write_secrets(path, "g", {"key": "new"})
+    return 'key: "new"'
+
+
+def _write_target(path: Path) -> str:
+    from km import targets
+
+    targets._replace(targets.TargetValues(name="t", path=path, manifests={"m": {"k": "new"}}))
+    return "k: new"
+
+
+def _write_yaml_file(path: Path) -> str:
+    from km.publishers.yaml_file import YamlFilePublisher
+
+    path.write_text("value: old\n")
+    pub = YamlFilePublisher({"files": {"one": str(path)}})
+    pub.publish(
+        manifest_path=Path("m.yaml"),
+        env="dev",
+        secrets={"a": "new"},
+        section={"dev": {"a": "one:$.value"}},
+        dry_run=False,
+    )
+    pub.apply(env="dev", dry_run=False)
+    return "value: new"
+
+
+def _write_template_output(path: Path) -> str:
+    from km.publishers.template_file import TemplateFilePublisher
+
+    (path.parent / "t.tmpl").write_text("V=${v}\n")
+    pub = TemplateFilePublisher({"root": str(path.parent)})
+    pub.templates_root = path.parent.resolve()
+    section = [{"template": "t.tmpl", "output": path.name, "envs": {"dev": {"a": "v"}}}]
+    result = pub.publish(
+        manifest_path=Path("m.yaml"),
+        env="dev",
+        secrets={"a": "new"},
+        section=section,
+        dry_run=False,
+    )
+    assert result.failed == 0
+    return "V=new"
+
+
+@pytest.mark.parametrize(
+    "writer", [_write_manifest, _write_target, _write_yaml_file, _write_template_output]
+)
+@pytest.mark.parametrize("name_bytes", [233, 234, 241, 251, 255])
+def test_writers_accept_valid_long_basenames(tmp_path: Path, writer, name_bytes: int) -> None:
+    path = tmp_path / ("a" * (name_bytes - 5) + ".yaml")
+    assert writer(path) in path.read_text()
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []
+
+
+@pytest.mark.parametrize("name", ["a" * 250 + ".yaml", "é" * 125 + ".yaml", "f.yaml"])
+def test_stage_name_fits_one_file_name(name: str) -> None:
+    """The remote stage uses the name alone; it must fit a file name too."""
+    staged = fileio.stage_name(name)
+    assert len(os.fsencode(staged)) <= 255
+    assert staged.startswith(".") and staged.endswith(".tmp")
+    assert staged != fileio.stage_name(name)
+
+
 def test_locked_is_reentrant_within_a_thread(tmp_path: Path) -> None:
     with fileio.locked([tmp_path / "d"]), fileio.locked([tmp_path / "d", tmp_path / "e"]):
         assert (tmp_path / "e").is_dir()
