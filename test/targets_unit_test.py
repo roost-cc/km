@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from km import targets
+from km import fileio, targets
 
 
 def test_missing_file_is_an_empty_value_set(tmp_path: Path) -> None:
@@ -138,7 +138,7 @@ def test_target_values_parallel_updates_all_land(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "fail_at",
-    ["mkdir", "open_dir", "lock", "read", "mkstemp", "write", "replace", "replace_and_cleanup"],
+    ["mkdir", "open_dir", "lock", "read", "stage", "write", "replace", "replace_and_cleanup"],
 )
 def test_target_values_failed_update_leaves_caller_and_disk_unchanged(
     tmp_path: Path, monkeypatch, fail_at
@@ -157,17 +157,17 @@ def test_target_values_failed_update_leaves_caller_and_disk_unchanged(
     if fail_at == "mkdir":
         monkeypatch.setattr(Path, "mkdir", boom)
     elif fail_at == "open_dir":
-        monkeypatch.setattr(targets.os, "open", boom)
+        monkeypatch.setattr(fileio.os, "open", boom)
     elif fail_at == "lock":
-        monkeypatch.setattr(targets.fcntl, "flock", boom)
+        monkeypatch.setattr(fileio.fcntl, "flock", boom)
     elif fail_at == "read":
         monkeypatch.setattr(Path, "read_text", boom)
-    elif fail_at == "mkstemp":
-        monkeypatch.setattr(targets.tempfile, "mkstemp", boom)
+    elif fail_at == "stage":
+        monkeypatch.setattr(fileio.os, "fchmod", boom)
     elif fail_at == "write":
         monkeypatch.setattr(targets.yaml, "safe_dump", boom)
     else:
-        monkeypatch.setattr(targets.os, "replace", boom)
+        monkeypatch.setattr(fileio.os, "replace", boom)
         if fail_at == "replace_and_cleanup":
             real_unlink = Path.unlink
 
