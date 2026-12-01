@@ -34,15 +34,17 @@ publisher edits a file, it does not write one, and a filter that starts
 matching a second node is an error rather than a guess. Two addresses
 selecting one node are an error too.
 
-An env's update is all or nothing. ``publish`` (once per manifest)
+An env's update is all or nothing, unless putting the originals back
+fails too (below). ``publish`` (once per manifest)
 checks each address against the file, in a dry run too, and stages it;
 a failure discards the env's staged updates and fails every later
 publish to that env. ``apply``, which ``km publish`` runs only after
 every manifest's publish to the env succeeded, writes the staged
 updates: holding a lock on each file's directory, it re-reads every
 file, sets every node and replaces the files, putting back the ones
-already replaced if a later one fails. Then it runs the ``apply``
-command, if any. ``collect``
+already replaced if a later one fails. If putting one back fails too,
+those files keep the new values and the others the old, and the error
+says so. Then it runs the ``apply`` command, if any. ``collect``
 reads each node back: equal → ``same``, different → ``differs``, file
 absent or no node → ``manifest_only``. There is no ``store_only``: the
 files hold far more than secrets.
@@ -417,7 +419,9 @@ class YamlFilePublisher(Publisher):
         """Write ``update`` to its files, all or none. Holding the files'
         directory locks, re-read each file (a concurrent run's write is
         kept), set each node, then replace the files one by one, putting
-        back the originals if one fails. Raises :class:`RuntimeError`."""
+        back the originals if one fails. If putting one back fails too,
+        the files are left mixed and the error names them. Raises
+        :class:`RuntimeError`."""
         by_path: dict[Path, list[tuple[str, str, str]]] = {}
         for (path, _loc), entry in update.items():
             by_path.setdefault(path, []).append(entry)
@@ -479,7 +483,8 @@ class YamlFilePublisher(Publisher):
                 raise
 
     def apply(self, *, env: str, dry_run: bool) -> None:
-        """Write the env's staged update (all its files or none), then run
+        """Write the env's staged update (all its files or none, unless
+        putting the originals back fails: see :meth:`_commit`), then run
         the destination's ``apply`` command, so the reader picks up the
         edited files."""
         update = self._staged.pop(env, {})
