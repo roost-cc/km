@@ -87,7 +87,10 @@ def _inline_login_errors(login: Mapping, secrets: Any) -> list[str]:
     the same manifest's ``secrets:`` block, which ``id_secret`` and
     ``password_secret`` name into."""
     if not login:
-        return ["`login: {}` is empty; give it `url`, `id` or `mfa`, or `from: <slug>`"]
+        return [
+            "`login: {}` is empty; give it `url`, `id`, `mfa`, `id_secret` or "
+            "`password_secret`, or `from: <slug>`"
+        ]
     errors: list[str] = []
     unknown = sorted(str(k) for k in login if k not in LOGIN_KEYS)
     if unknown:
