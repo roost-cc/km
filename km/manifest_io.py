@@ -153,19 +153,27 @@ def _resolve_login(
     ref = login["from"]
     ref_path = slug_path(manifests_dir, ref)
     if ref_path is None:
-        return [*errors, f"`login.from` names no manifest ({ref!r})"], None, parsed
+        return [*errors, "`login.from` names no manifest"], None, parsed
     referenced = read_raw(ref_path)
     ref_login = None if referenced is None else referenced.get("login")
     if not isinstance(ref_login, Mapping):
-        return [*errors, f"`login.from`: manifest {ref!r} has no `login:` mapping"], None, parsed
+        return (
+            [*errors, "`login.from`: the manifest it names has no `login:` mapping"],
+            None,
+            parsed,
+        )
     if "from" in ref_login:
         return (
-            [*errors, f"`login.from`: manifest {ref!r} has `login.from` itself (one hop only)"],
+            [*errors, "`login.from`: the manifest it names has `login.from` itself (one hop only)"],
             None,
             parsed,
         )
     if _inline_login_errors(ref_login, referenced.get("secrets")):
-        return [*errors, f"`login.from`: manifest {ref!r} has a malformed `login:`"], None, parsed
+        return (
+            [*errors, "`login.from`: the manifest it names has a malformed `login:`"],
+            None,
+            parsed,
+        )
     return errors, ref_login, referenced
 
 

@@ -263,12 +263,12 @@ def test_notes_may_be_empty_and_hold_anything(tmp_path: Path) -> None:
         ("login: {mfa: ~}\n", "`login.mfa` must be a string"),
         ("login: {url: [a]}\n", "`login.url` must be a string"),
         ("login: {from: apple-user, id: me}\n", "`login.from` stands alone (also has: id)"),
-        ("login: {from: nope}\n", "`login.from` names no manifest ('nope')"),
-        ("login: {from: 42}\n", "`login.from` names no manifest (42)"),
+        ("login: {from: nope}\n", "`login.from` names no manifest"),
+        ("login: {from: 42}\n", "`login.from` names no manifest"),
         ("login: {from: ../apple-user}\n", "`login.from` names no manifest"),
-        ("login: {from: nested}\n", "manifest 'nested' has `login.from` itself"),
-        ("login: {from: plain}\n", "manifest 'plain' has no `login:` mapping"),
-        ("login: {from: malformed}\n", "manifest 'malformed' has a malformed `login:`"),
+        ("login: {from: nested}\n", "manifest it names has `login.from` itself"),
+        ("login: {from: plain}\n", "manifest it names has no `login:` mapping"),
+        ("login: {from: malformed}\n", "manifest it names has a malformed `login:`"),
         ("login: {id_secret: nope}\n", "`login.id_secret` names no secret in `secrets:`"),
         (
             "login: {password_secret: nope}\nsecrets: {k: v}\n",
@@ -289,7 +289,7 @@ def test_notes_may_be_empty_and_hold_anything(tmp_path: Path) -> None:
             "login: {from: apple-user, id_secret: k}\n",
             "`login.from` stands alone (also has: id_secret)",
         ),
-        ("login: {from: dangling}\n", "manifest 'dangling' has a malformed `login:`"),
+        ("login: {from: dangling}\n", "manifest it names has a malformed `login:`"),
     ],
 )
 def test_login_rejections(tmp_path: Path, body: str, message: str) -> None:
@@ -314,7 +314,7 @@ def test_from_never_names_the_manifest_template(tmp_path: Path) -> None:
     d = _manifests(tmp_path)
     (d / "_template.yaml").write_text("login: {id: me}\n")
     parsed = _parsed("login: {from: _template}\n")
-    assert login_errors(parsed, d) == ["`login.from` names no manifest ('_template')"]
+    assert login_errors(parsed, d) == ["`login.from` names no manifest"]
 
 
 def test_rejections_never_name_values(tmp_path: Path) -> None:
@@ -323,6 +323,28 @@ def test_rejections_never_name_values(tmp_path: Path) -> None:
     errors = login_errors(parsed, d)
     assert errors
     assert not any("hunter2" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    ("target", "body"),
+    [
+        ("missing", None),
+        ("plain", "service: plain\n"),
+        ("nested", "login: {from: other}\n"),
+        ("malformed", "login: {id_secret: absent}\nsecrets: {}\n"),
+    ],
+)
+def test_from_rejections_never_name_values(tmp_path: Path, target: str, body: str | None) -> None:
+    d = _manifests(tmp_path)
+    slug = f"hunter2-{target}"
+    if body is not None:
+        (d / f"{slug}.yaml").write_text(body)
+    parsed = _parsed(f"login: {{from: {slug}}}\n")
+    errors = login_errors(parsed, d)
+    assert len(errors) == 1 and "hunter2" not in errors[0], errors
+    with pytest.raises(ValueError) as raised:
+        effective_login(parsed, d)
+    assert "hunter2" not in str(raised.value)
 
 
 # ---------- id_secret and password_secret (S-1692) ----------
