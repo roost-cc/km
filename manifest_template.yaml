@@ -15,7 +15,8 @@
 #      producer like `ed25519`/`uuid`/`passphrase`/`base64-32`).
 #   2. Login-only — one console or vendor login: `login:` (url, id, mfa,
 #      id_secret, password_secret),
-#      `notes:`, `secrets.password` and its rotation group. No
+#      `notes:`, the password secret (`secrets.password`, or the secret
+#      that `password_secret` names) and its rotation group. No
 #      `publishers:`, and no target lists it.
 
 service: example

@@ -320,7 +320,8 @@ effective login never holds `id_secret` or `password_secret`: it holds
 values are strings. With `from`, nothing merges over the referenced
 login: it is used as is, with the referenced manifest's secrets.
 `km login`, `km mfa` and the `interactive` producer read the effective
-login.
+login. `km rotate` fails a group whose producer would remove a secret
+that `id_secret` or `password_secret` names.
 
 Every other field goes in `notes:`, an optional mapping (`notes: {}`
 is allowed) that km never reads.
