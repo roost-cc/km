@@ -129,6 +129,89 @@ def test_stage_beside_closes_fd_when_fdopen_fails(
     assert list(tmp_path.iterdir()) == []
 
 
+_real_close = os.close
+
+
+def _close_then_fail(fd: int) -> None:
+    _real_close(fd)
+    raise OSError("close failed")
+
+
+class _StagingFile:
+    """A staging file whose close fails after it closes the descriptor;
+    its write fails too when ``fail_write`` is set."""
+
+    def __init__(self, fd: int, *, fail_write: bool) -> None:
+        self.fd, self.fail_write = fd, fail_write
+
+    def write(self, _text: str) -> None:
+        if self.fail_write:
+            raise OSError("write failed")
+
+    def flush(self) -> None:
+        pass
+
+    def fileno(self) -> int:
+        return self.fd
+
+    def close(self) -> None:
+        _close_then_fail(self.fd)
+
+
+def _fail_fdopen(*_a, **_k) -> None:
+    raise OSError("fdopen failed")
+
+
+def _fail_fchmod(*_a, **_k) -> None:
+    raise OSError("fchmod failed")
+
+
+@pytest.mark.parametrize(
+    ("fails", "patches", "mode"),
+    [
+        ("fdopen", {"fdopen": _fail_fdopen, "close": _close_then_fail}, None),
+        ("write", {"fdopen": lambda fd, *_a, **_k: _StagingFile(fd, fail_write=True)}, None),
+        (
+            "fchmod",
+            {
+                "fdopen": lambda fd, *_a, **_k: _StagingFile(fd, fail_write=False),
+                "fchmod": _fail_fchmod,
+            },
+            0o600,
+        ),
+    ],
+)
+def test_stage_beside_keeps_primary_error_when_close_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str, patches: dict, mode: int | None
+) -> None:
+    with monkeypatch.context() as m:
+        for name, fake in patches.items():
+            m.setattr(fileio.os, name, fake)
+        with pytest.raises(OSError, match=f"{fails} failed") as ei:
+            fileio.stage_beside(tmp_path / "f.yaml", "x", mode=mode)
+    assert any("close failed" in note for note in ei.value.__notes__)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("fails", ["flock", "body"])
+def test_locked_keeps_flock_error_when_close_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    def flock(*_a, **_k) -> None:
+        raise OSError("flock failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(fileio.os, "close", _close_then_fail)
+        if fails == "flock":
+            m.setattr(fileio.fcntl, "flock", flock)
+        with pytest.raises(OSError, match=f"{fails} failed") as ei:
+            with fileio.locked([tmp_path]):
+                raise OSError("body failed")
+    assert any("close failed" in note for note in ei.value.__notes__)
+    with fileio.locked([tmp_path]):  # the descriptor was closed: the lock is free
+        pass
+
+
 def test_locked_is_reentrant_within_a_thread(tmp_path: Path) -> None:
     with fileio.locked([tmp_path / "d"]), fileio.locked([tmp_path / "d", tmp_path / "e"]):
         assert (tmp_path / "e").is_dir()

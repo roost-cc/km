@@ -16,7 +16,7 @@ import fcntl
 import os
 import secrets
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 _held = threading.local()
@@ -41,7 +41,7 @@ def locked(dirs: Iterable[Path]) -> Iterator[None]:
                 stack.callback(held.__setitem__, d, held[d] - 1)
                 continue
             fd = os.open(d, os.O_RDONLY)
-            stack.callback(os.close, fd)
+            stack.enter_context(_then(lambda fd=fd: os.close(fd), f"closing the lock on {d}"))
             fcntl.flock(fd, fcntl.LOCK_EX)
             held[d] = 1
             stack.callback(held.__setitem__, d, 0)
@@ -70,13 +70,14 @@ def stage_beside(path: Path, text: str, *, mode: int | None) -> Path:
     """
     tmp = path.parent / stage_name(path.name)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
+    closing = f"closing the staging file {tmp}"
     try:
         try:
             f = os.fdopen(fd, "w", encoding="utf-8")
-        except BaseException:
-            os.close(fd)
+        except BaseException as err:
+            _note_failure(err, closing, lambda: os.close(fd))
             raise
-        with f:
+        with _then(f.close, closing):
             f.write(text)
             if mode is not None:
                 # After the write: a write clears the setuid and setgid bits.
@@ -104,7 +105,25 @@ def write_replacing(path: Path, text: str, *, mode: int | None) -> None:
 def discard(tmp: Path, err: BaseException) -> None:
     """Remove ``tmp`` after ``err``. If the removal fails too, its error
     becomes a note on ``err``, which stays the error the caller raises."""
+    _note_failure(err, f"removing the staging file {tmp}", lambda: tmp.unlink(missing_ok=True))
+
+
+def _note_failure(err: BaseException, what: str, cleanup: Callable[[], object]) -> None:
+    """Run ``cleanup`` after ``err``. If it fails too, its error becomes a
+    note on ``err``, which stays the error the caller raises."""
     try:
-        tmp.unlink(missing_ok=True)
-    except OSError as cleanup:
-        err.add_note(f"removing the staging file {tmp} also failed: {cleanup}")
+        cleanup()
+    except OSError as failure:
+        err.add_note(f"{what} also failed: {failure}")
+
+
+@contextlib.contextmanager
+def _then(cleanup: Callable[[], object], what: str) -> Iterator[None]:
+    """Run ``cleanup`` when the block ends. If the block raised, a failed
+    cleanup becomes a note on the block's error (:func:`_note_failure`)."""
+    try:
+        yield
+    except BaseException as err:
+        _note_failure(err, what, cleanup)
+        raise
+    cleanup()
