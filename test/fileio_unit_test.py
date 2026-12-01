@@ -179,6 +179,12 @@ class _StagingFile:
     def close(self) -> None:
         _close_then_fail(self.fd)
 
+    def __enter__(self) -> _StagingFile:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
 
 def _fail_fdopen(*_a, **_k) -> None:
     raise OSError("fdopen failed")
