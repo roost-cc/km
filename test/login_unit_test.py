@@ -488,9 +488,23 @@ def test_km_login_no_usable_fields(project: Path, capsys) -> None:
     assert rc == 1
     assert opened.calls == []
     assert capsys.readouterr().err == (
-        f"error: {path.resolve()}: no non-empty string `login.id`, `login.mfa` or "
-        "`secrets.password`\n"
+        f"error: {path.resolve()}: no non-empty string `login.id`, `login.mfa`, "
+        "`secrets.password` or secret named by `login.id_secret` or "
+        "`login.password_secret`\n"
     )
+
+
+def test_km_login_named_secrets_not_yet_set(project: Path, capsys) -> None:
+    # Before the first rotation the named secrets are null: no usable field.
+    (project / "s3.yaml").write_text(
+        "service: x\nlogin: {url: 'http://localhost:9001', id_secret: access_key_id, "
+        "password_secret: secret_access_key}\n"
+        "secrets:\n  access_key_id: ~\n  secret_access_key: ~\n"
+    )
+    rc, _, opened = _login_run(_args("s3"))
+    assert rc == 1
+    assert opened.calls == []
+    assert "`login.id_secret`" in capsys.readouterr().err
 
 
 def test_km_login_not_a_tty(project: Path, capsys) -> None:

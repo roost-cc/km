@@ -50,7 +50,10 @@ def run(args: argparse.Namespace, **menu_io) -> int:
     if login is None:
         return _error(logins.unknown_message(slug, manifests_dir, None, "logins"))
     if not login_menu.usable_fields(login):
-        return _error(f"{path}: no non-empty string `login.id`, `login.mfa` or `secrets.password`")
+        return _error(
+            f"{path}: no non-empty string `login.id`, `login.mfa`, `secrets.password` "
+            "or secret named by `login.id_secret` or `login.password_secret`"
+        )
 
     try:
         login_menu.run_login_menu(login, slug, open_browser=not args.no_open, **menu_io)
