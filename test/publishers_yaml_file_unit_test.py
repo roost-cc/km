@@ -499,7 +499,7 @@ def test_yaml_publish_preserves_special_mode_on_commit_and_rollback(
     def modes(*paths: Path) -> list[int]:
         return [stat.S_IMODE(p.stat().st_mode) for p in paths]
 
-    # Commit: both files keep their setuid mode.
+    # Commit: the first file keeps its setuid mode, the second its setgid mode.
     pub, one, two = _two_files(tmp_path)
     one.chmod(0o4755)
     two.chmod(0o2755)
