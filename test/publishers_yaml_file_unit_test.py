@@ -486,6 +486,48 @@ def test_publish_is_atomic_across_all_files_and_manifest_calls(
     assert sorted(p.name for p in tmp_path.iterdir()) == ["one.yaml", "two.yaml"]
 
 
+def test_yaml_publish_preserves_special_mode_on_commit_and_rollback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import stat
+
+    from km.publishers import yaml_file as yaml_file_mod
+
+    both = {"dev": {"first": "one:$.value", "second": "two:$.value"}}
+    values = {"first": "new-one", "second": "new-two"}
+
+    def modes(*paths: Path) -> list[int]:
+        return [stat.S_IMODE(p.stat().st_mode) for p in paths]
+
+    # Commit: the first file keeps its setuid mode, the second its setgid mode.
+    pub, one, two = _two_files(tmp_path)
+    one.chmod(0o4755)
+    two.chmod(0o2755)
+    _publish_to(pub, both, values)
+    pub.apply(env="dev", dry_run=False)
+    assert one.read_text() == "value: new-one\n"
+    assert modes(one, two) == [0o4755, 0o2755]
+
+    # Rollback: the second replace fails; the first file is put back with its mode.
+    pub, one, two = _two_files(tmp_path)
+    one.chmod(0o4755)
+    _publish_to(pub, both, values)
+    real_replace = yaml_file_mod.os.replace
+    calls = []
+
+    def fail_second(src, dst):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise OSError("injected")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(yaml_file_mod.os, "replace", fail_second)
+    with pytest.raises(RuntimeError, match=r"originals put back"):
+        pub.apply(env="dev", dry_run=False)
+    assert one.read_text() == "value: old-one\n"
+    assert modes(one) == [0o4755]
+
+
 def test_publish_rollback_failure_reports_indeterminate_state(tmp_path: Path, monkeypatch) -> None:
     from km.publishers import yaml_file as yaml_file_mod
 
@@ -512,6 +554,31 @@ def test_publish_rollback_failure_reports_indeterminate_state(tmp_path: Path, mo
     assert f"putting back the originals failed for {one} (injected 3)" in msg
     assert (one.read_text(), two.read_text()) == ("value: new-one\n", "value: old-two\n")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["one.yaml", "two.yaml"]
+
+
+def test_publish_keeps_commit_error_when_staging_cleanup_fails(tmp_path: Path, monkeypatch) -> None:
+    from km.publishers import yaml_file as yaml_file_mod
+
+    pub, one, two = _two_files(tmp_path)
+    _publish_to(
+        pub,
+        {"dev": {"first": "one:$.value", "second": "two:$.value"}},
+        {"first": "new-one", "second": "new-two"},
+    )
+
+    def replace(*_a, **_k):
+        raise OSError("replace failed")
+
+    def unlink(*_a, **_k):
+        raise OSError("cleanup failed")
+
+    monkeypatch.setattr(yaml_file_mod.os, "replace", replace)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(RuntimeError, match="nothing written .*replace failed") as ei:
+        pub.apply(env="dev", dry_run=False)
+    monkeypatch.undo()
+    assert any("cleanup failed" in note for note in getattr(ei.value, "__notes__", []))
+    assert (one.read_text(), two.read_text()) == ("value: old-one\n", "value: old-two\n")
 
 
 def test_concurrent_publish_preserves_disjoint_yaml_updates(tmp_path: Path, monkeypatch) -> None:

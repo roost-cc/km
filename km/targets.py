@@ -36,17 +36,15 @@ that lock, so two runs never both create one resource.
 from __future__ import annotations
 
 import contextlib
-import fcntl
-import os
 import sys
-import tempfile
-import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from km import fileio
 
 PUBLISHERS_KEY = "_publishers"
 
@@ -148,7 +146,7 @@ def update(
     fails, it still describes the file, so no caller goes on with a
     credential that was never recorded.
     """
-    with _locked(values.path.parent):
+    with fileio.locked([values.path.parent]):
         current = load(values.path.parent, ".", values.path.stem)
         for slug, body in (manifests or {}).items():
             current.manifests.setdefault(slug, {}).update(body)
@@ -170,7 +168,7 @@ def ensuring(values: TargetValues) -> Iterator[set[tuple[str, str]]]:
     the lock, so it sees what the first recorded. Yields the
     ``(slug, secret)`` values that re-read changed.
     """
-    with _locked(values.path.parent):
+    with fileio.locked([values.path.parent]):
         current = load(values.path.parent, ".", values.path.stem)
         changed = {
             (slug, secret)
@@ -185,53 +183,14 @@ def ensuring(values: TargetValues) -> Iterator[set[tuple[str, str]]]:
         yield changed
 
 
-_held = threading.local()
-
-
-@contextlib.contextmanager
-def _locked(directory: Path) -> Iterator[None]:
-    """Hold an exclusive lock on ``directory`` (the targets directory).
-
-    Re-entrant within a thread, so :func:`update` can run inside
-    :func:`ensuring`."""
-    held: dict[Path, int] = _held.__dict__.setdefault("dirs", {})
-    if held.get(directory):
-        held[directory] += 1
-        try:
-            yield
-        finally:
-            held[directory] -= 1
-        return
-    directory.mkdir(parents=True, exist_ok=True)
-    fd = os.open(directory, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        held[directory] = 1
-        try:
-            yield
-        finally:
-            held[directory] = 0
-    finally:
-        os.close(fd)
-
-
 def _replace(values: TargetValues) -> None:
     """Write ``values`` to its file atomically (manifest slugs first, then
     ``_publishers``); the caller holds the lock."""
     data: dict[str, Any] = {slug: dict(v) for slug, v in values.manifests.items()}
     if values.publishers:
         data[PUBLISHERS_KEY] = {p: dict(s) for p, s in values.publishers.items()}
-    fd, tmp_name = tempfile.mkstemp(
-        dir=values.path.parent, prefix=f".{values.path.name}.", suffix=".tmp"
-    )
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(yaml.safe_dump(data, sort_keys=False, default_flow_style=False, width=4096))
-        os.replace(tmp, values.path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    text = yaml.safe_dump(data, sort_keys=False, default_flow_style=False, width=4096)
+    fileio.write_replacing(values.path, text, mode=0o600)
 
 
 def _fail(path: Path, msg: str) -> None:

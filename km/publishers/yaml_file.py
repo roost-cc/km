@@ -34,15 +34,17 @@ publisher edits a file, it does not write one, and a filter that starts
 matching a second node is an error rather than a guess. Two addresses
 selecting one node are an error too.
 
-An env's update is all or nothing. ``publish`` (once per manifest)
+An env's update is all or nothing, unless putting the originals back
+fails too (below). ``publish`` (once per manifest)
 checks each address against the file, in a dry run too, and stages it;
 a failure discards the env's staged updates and fails every later
 publish to that env. ``apply``, which ``km publish`` runs only after
 every manifest's publish to the env succeeded, writes the staged
 updates: holding a lock on each file's directory, it re-reads every
 file, sets every node and replaces the files, putting back the ones
-already replaced if a later one fails. Then it runs the ``apply``
-command, if any. ``collect``
+already replaced if a later one fails. If putting one back fails too,
+those files keep the new values and the others the old, and the error
+says so. Then it runs the ``apply`` command, if any. ``collect``
 reads each node back: equal → ``same``, different → ``differs``, file
 absent or no node → ``manifest_only``. There is no ``store_only``: the
 files hold far more than secrets.
@@ -55,21 +57,19 @@ belongs to that destination and is skipped here; a key that no
 
 from __future__ import annotations
 
-import contextlib
-import fcntl
 import io
 import os
-import shutil
+import stat
 import subprocess
 import sys
-import tempfile
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
 import jsonpath_rfc9535 as jsonpath
 from ruamel.yaml import YAML
 
+from km import fileio
 from km.publishers import (
     CollectedEntry,
     CollectResult,
@@ -164,34 +164,6 @@ def _set(data: Any, location: tuple[Any, ...], value: str) -> None:
     for step in location[:-1]:
         parent = parent[step]
     parent[location[-1]] = value
-
-
-def _tmp_beside(path: Path, text: str) -> Path:
-    """A temporary file beside ``path`` holding ``text``, with ``path``'s
-    mode, ready to replace it: a reader never sees a half-written file."""
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        shutil.copymode(path, tmp)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    return tmp
-
-
-@contextlib.contextmanager
-def _locked(dirs: list[Path]) -> Iterator[None]:
-    """Hold an exclusive lock on each directory (sorted, so two runs never
-    wait on each other), so two publishes never interleave their
-    read-modify-write of a file there."""
-    with contextlib.ExitStack() as stack:
-        for d in sorted(set(dirs)):
-            fd = os.open(d, os.O_RDONLY)
-            stack.callback(os.close, fd)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
 
 
 class YamlFilePublisher(Publisher):
@@ -447,18 +419,22 @@ class YamlFilePublisher(Publisher):
         """Write ``update`` to its files, all or none. Holding the files'
         directory locks, re-read each file (a concurrent run's write is
         kept), set each node, then replace the files one by one, putting
-        back the originals if one fails. Raises :class:`RuntimeError`."""
+        back the originals if one fails. If putting one back fails too,
+        the files are left mixed and the error names them. Raises
+        :class:`RuntimeError`."""
         by_path: dict[Path, list[tuple[str, str, str]]] = {}
         for (path, _loc), entry in update.items():
             by_path.setdefault(path, []).append(entry)
         paths = sorted(by_path)
-        with _locked([p.parent for p in paths]):
+        with fileio.locked([p.parent for p in paths]):
             originals: dict[Path, str] = {}
+            modes: dict[Path, int] = {}
             tmps: dict[Path, Path] = {}
             try:
                 try:
                     for path in paths:
                         originals[path] = path.read_text(encoding="utf-8")
+                        modes[path] = stat.S_IMODE(path.stat().st_mode)
                         yaml = _round_trip(originals[path])
                         data = yaml.load(originals[path])
                         # Re-check what publish checked: a concurrent write
@@ -477,7 +453,7 @@ class YamlFilePublisher(Publisher):
                             _set(data, location, value)
                         out = io.StringIO()
                         _dump(yaml, data, out)
-                        tmps[path] = _tmp_beside(path, out.getvalue())
+                        tmps[path] = fileio.stage_beside(path, out.getvalue(), mode=modes[path])
                 except (OSError, ValueError, jsonpath.JSONPathError) as err:
                     raise RuntimeError(f"nothing written: {err}") from err
                 replaced: list[Path] = []
@@ -490,9 +466,7 @@ class YamlFilePublisher(Publisher):
                     stuck: list[str] = []
                     for path in replaced:
                         try:
-                            tmps[path] = _tmp_beside(path, originals[path])
-                            os.replace(tmps[path], path)
-                            del tmps[path]
+                            fileio.write_replacing(path, originals[path], mode=modes[path])
                         except OSError as undo:
                             stuck.append(f"{path} ({undo})")
                     if stuck:
@@ -503,12 +477,14 @@ class YamlFilePublisher(Publisher):
                             "(state indeterminate; re-run the publish)"
                         ) from err
                     raise RuntimeError(f"nothing written (originals put back): {err}") from err
-            finally:
+            except BaseException as err:
                 for tmp in tmps.values():
-                    tmp.unlink(missing_ok=True)
+                    fileio.discard(tmp, err)
+                raise
 
     def apply(self, *, env: str, dry_run: bool) -> None:
-        """Write the env's staged update (all its files or none), then run
+        """Write the env's staged update (all its files or none, unless
+        putting the originals back fails: see :meth:`_commit`), then run
         the destination's ``apply`` command, so the reader picks up the
         edited files."""
         update = self._staged.pop(env, {})
