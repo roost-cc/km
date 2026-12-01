@@ -5,7 +5,8 @@ directories, so two km processes never interleave their read-modify-write
 of a file there. :func:`write_replacing` writes a file through a staging
 file beside it and ``os.replace``, so a reader never sees a half-written
 file; :func:`stage_beside` is its first half, for a writer that replaces
-several files all or none.
+several files one after another and puts the originals back itself if a
+replace fails.
 """
 
 from __future__ import annotations

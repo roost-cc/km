@@ -239,9 +239,11 @@ def write_secrets(
           a list of {kid, date} mappings, etc.), or
         - to today's date in ISO format if no override was passed.
     - The read, the change and the write hold the lock on the manifest's
-      directory (:func:`km.fileio.locked`), so two km runs never lose
-      each other's update; the write is atomic
-      (:func:`km.fileio.write_replacing`).
+      directory (:func:`km.fileio.locked`), so a second km run's call
+      reads the first run's write and keeps its other secrets; the write
+      is atomic (:func:`km.fileio.write_replacing`). The lock does not
+      cover what a caller decided before the call: two runs that both
+      set one name each write their value, and the later write stays.
     """
     with fileio.locked([manifest_path.parent]):
         _update_secrets(manifest_path, group_name, name_to_value, remove, last_rotated)
