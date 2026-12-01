@@ -263,12 +263,33 @@ def test_notes_may_be_empty_and_hold_anything(tmp_path: Path) -> None:
         ("login: {mfa: ~}\n", "`login.mfa` must be a string"),
         ("login: {url: [a]}\n", "`login.url` must be a string"),
         ("login: {from: apple-user, id: me}\n", "`login.from` stands alone (also has: id)"),
-        ("login: {from: nope}\n", "`login.from` names no manifest ('nope')"),
-        ("login: {from: 42}\n", "`login.from` names no manifest (42)"),
+        ("login: {from: nope}\n", "`login.from` names no manifest"),
+        ("login: {from: 42}\n", "`login.from` names no manifest"),
         ("login: {from: ../apple-user}\n", "`login.from` names no manifest"),
-        ("login: {from: nested}\n", "manifest 'nested' has `login.from` itself"),
-        ("login: {from: plain}\n", "manifest 'plain' has no `login:` mapping"),
-        ("login: {from: malformed}\n", "manifest 'malformed' has a malformed `login:`"),
+        ("login: {from: nested}\n", "manifest it names has `login.from` itself"),
+        ("login: {from: plain}\n", "manifest it names has no `login:` mapping"),
+        ("login: {from: malformed}\n", "manifest it names has a malformed `login:`"),
+        ("login: {id_secret: nope}\n", "`login.id_secret` names no secret in `secrets:`"),
+        (
+            "login: {password_secret: nope}\nsecrets: {k: v}\n",
+            "`login.password_secret` names no secret in `secrets:`",
+        ),
+        ("login: {id_secret: k}\nsecrets: [k]\n", "`login.id_secret` names no secret"),
+        (
+            "login: {id: me, id_secret: k}\nsecrets: {k: v}\n",
+            "`login.id` and `login.id_secret` are both set",
+        ),
+        (
+            "login: {password_secret: k}\nsecrets: {k: v, password: pw}\n",
+            "`login.password_secret` and `secrets.password` are both set",
+        ),
+        ("login: {id_secret: 42}\nsecrets: {42: v}\n", "`login.id_secret` must be a string"),
+        ("login: {password_secret: [k]}\n", "`login.password_secret` must be a string"),
+        (
+            "login: {from: apple-user, id_secret: k}\n",
+            "`login.from` stands alone (also has: id_secret)",
+        ),
+        ("login: {from: dangling}\n", "manifest it names has a malformed `login:`"),
     ],
 )
 def test_login_rejections(tmp_path: Path, body: str, message: str) -> None:
@@ -278,6 +299,7 @@ def test_login_rejections(tmp_path: Path, body: str, message: str) -> None:
         nested="login: {from: apple-user}\n",
         plain="service: plain\n",
         malformed="login: {id: me, hint: x}\n",
+        dangling="login: {id_secret: k}\nsecrets: {other: v}\n",
     )
     parsed = _parsed(body)
     errors = login_errors(parsed, d)
@@ -292,7 +314,7 @@ def test_from_never_names_the_manifest_template(tmp_path: Path) -> None:
     d = _manifests(tmp_path)
     (d / "_template.yaml").write_text("login: {id: me}\n")
     parsed = _parsed("login: {from: _template}\n")
-    assert login_errors(parsed, d) == ["`login.from` names no manifest ('_template')"]
+    assert login_errors(parsed, d) == ["`login.from` names no manifest"]
 
 
 def test_rejections_never_name_values(tmp_path: Path) -> None:
@@ -301,3 +323,145 @@ def test_rejections_never_name_values(tmp_path: Path) -> None:
     errors = login_errors(parsed, d)
     assert errors
     assert not any("hunter2" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    ("target", "body"),
+    [
+        ("missing", None),
+        ("plain", "service: plain\n"),
+        ("nested", "login: {from: other}\n"),
+        ("malformed", "login: {id_secret: absent}\nsecrets: {}\n"),
+    ],
+)
+def test_from_rejections_never_name_values(tmp_path: Path, target: str, body: str | None) -> None:
+    d = _manifests(tmp_path)
+    slug = f"hunter2-{target}"
+    if body is not None:
+        (d / f"{slug}.yaml").write_text(body)
+    parsed = _parsed(f"login: {{from: {slug}}}\n")
+    errors = login_errors(parsed, d)
+    assert len(errors) == 1 and "hunter2" not in errors[0], errors
+    with pytest.raises(ValueError) as raised:
+        effective_login(parsed, d)
+    assert "hunter2" not in str(raised.value)
+
+
+# ---------- id_secret and password_secret (S-1692) ----------
+
+
+def test_inline_login_reads_named_secrets(tmp_path: Path) -> None:
+    d = _manifests(tmp_path)
+    parsed = _parsed(
+        "login:\n  url: http://localhost:9001\n  id_secret: access_key_id\n"
+        "  password_secret: secret_access_key\n"
+        "secrets:\n  access_key_id: AKID\n  secret_access_key: SK\n"
+    )
+    assert login_errors(parsed, d) == []
+    assert effective_login(parsed, d) == {
+        "url": "http://localhost:9001",
+        "id": "AKID",
+        "password": "SK",
+    }
+
+
+@pytest.mark.parametrize("value", ["123", "~", "[a]", "{a: b}"])
+def test_non_string_named_secret_is_left_out(tmp_path: Path, value: str) -> None:
+    d = _manifests(tmp_path)
+    parsed = _parsed(
+        f"login: {{url: u, id_secret: k, password_secret: k}}\nsecrets:\n  k: {value}\n"
+    )
+    assert effective_login(parsed, d) == {"url": "u"}
+
+
+def test_from_resolves_named_secrets_in_the_referenced_manifest(tmp_path: Path) -> None:
+    d = _manifests(
+        tmp_path,
+        s3="login: {id_secret: k, password_secret: s}\nsecrets: {k: theirs-k, s: theirs-s}\n",
+    )
+    parsed = _parsed("login: {from: s3}\nsecrets: {k: mine-k, s: mine-s, password: mine}\n")
+    assert login_errors(parsed, d) == []
+    assert effective_login(parsed, d) == {"id": "theirs-k", "password": "theirs-s"}
+
+
+def test_named_secret_rejections_never_name_values(tmp_path: Path) -> None:
+    d = _manifests(tmp_path)
+    parsed = _parsed(
+        "login: {id: hunter2, id_secret: k, password_secret: hunter2}\n"
+        "secrets: {k: hunter2, password: hunter2}\n"
+    )
+    errors = login_errors(parsed, d)
+    assert len(errors) == 3, errors
+    assert not any("hunter2" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"login": {"id_secret": "k", "password_secret": "s"}, "secrets": {"s": "new-s"}},
+        {"login": {"id_secret": "k", "password_secret": "s"}, "secrets": {"k": "new-k"}},
+        {"login": {"id_secret": "k"}, "secrets": {}},
+        None,
+    ],
+    ids=["id-secret-gone", "password-secret-gone", "login-changed", "unreadable"],
+)
+def test_from_target_changes_after_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: dict | None
+) -> None:
+    # A `from` target that changes after the check must not reach
+    # `effective_login`: it reads the target once and resolves that state.
+    import km.manifest_io as mio
+
+    d = _manifests(
+        tmp_path,
+        s3="login: {id_secret: k, password_secret: s}\nsecrets: {k: old-k, s: old-s}\n",
+    )
+    original = mio.read_raw
+    reads = []
+
+    def read_then_change(path: Path) -> dict | None:
+        reads.append(path)
+        return original(path) if len(reads) == 1 else changed
+
+    monkeypatch.setattr(mio, "read_raw", read_then_change)
+    login = effective_login(_parsed("login: {from: s3}\n"), d)
+    assert login == {"id": "old-k", "password": "old-s"}
+    assert len(reads) == 1
+
+
+_NAMED_LOGIN_MANIFEST = (
+    "service: s3\n"
+    "login: {login}\n"
+    "secrets: {{k: K, s: S, other: O}}\n"
+    "rotation:\n  groups:\n    g: {{producer: p}}\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("login", "remove", "refused"),
+    [
+        ("{id_secret: k, password_secret: s}", ("k",), "`login.id_secret`"),
+        ("{id_secret: k, password_secret: s}", ("s",), "`login.password_secret`"),
+        (
+            "{id_secret: k, password_secret: s}",
+            ("k", "s"),
+            "`login.id_secret` and `login.password_secret`",
+        ),
+        ("{id_secret: k, password_secret: s}", ("other",), None),
+        ("{id: me}", ("k", "s"), None),
+        ("{from: elsewhere}", ("k", "s"), None),
+    ],
+)
+def test_write_secrets_keeps_named_login_secrets(
+    tmp_path: Path, login: str, remove: tuple[str, ...], refused: str | None
+) -> None:
+    manifest = tmp_path / "s3.yaml"
+    text = _NAMED_LOGIN_MANIFEST.format(login=login)
+    manifest.write_text(text)
+    if refused is None:
+        write_secrets(manifest, "g", {}, remove=remove)
+        assert set(yaml.safe_load(manifest.read_text())["secrets"]).isdisjoint(remove)
+        return
+    with pytest.raises(ValueError, match=f"cannot remove the secret named by {re.escape(refused)}"):
+        write_secrets(manifest, "g", {}, remove=remove)
+    assert manifest.read_text() == text

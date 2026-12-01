@@ -13,8 +13,10 @@
 #      `rotation:`, with each group declaring a `producer:` (typically
 #      `interactive` for vendor dashboards, or a registered minting
 #      producer like `ed25519`/`uuid`/`passphrase`/`base64-32`).
-#   2. Login-only — one console or vendor login: `login:` (url, id, mfa),
-#      `notes:`, `secrets.password` and its rotation group. No
+#   2. Login-only — one console or vendor login: `login:` (url, id, mfa,
+#      id_secret, password_secret),
+#      `notes:`, the password secret (`secrets.password`, or the secret
+#      that `password_secret` names) and its rotation group. No
 #      `publishers:`, and no target lists it.
 
 service: example
@@ -25,7 +27,12 @@ service: example
 #   url: https://example.com/login   # opened by the interactive producer
 #   id: vendor-login@example.com
 #   mfa: <base32 TOTP secret>        # used to derive rotating codes
-# An inline login's password is this manifest's `secrets.password`.
+#   id_secret: <name>        # in place of `id`: the secret of this
+#                            # manifest that holds the id
+#   password_secret: <name>  # the secret of this manifest that holds
+#                            # the password
+# An inline login's password is this manifest's `secrets.password` or
+# the secret that `password_secret` names, never both.
 # During rotation the `interactive` producer opens `url` and shows the
 # `km login` menu, which copies `id`, `password` or a fresh TOTP from
 # `mfa` on keypress, then prompts for the new value(s).
