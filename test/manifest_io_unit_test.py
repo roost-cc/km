@@ -269,6 +269,27 @@ def test_notes_may_be_empty_and_hold_anything(tmp_path: Path) -> None:
         ("login: {from: nested}\n", "manifest 'nested' has `login.from` itself"),
         ("login: {from: plain}\n", "manifest 'plain' has no `login:` mapping"),
         ("login: {from: malformed}\n", "manifest 'malformed' has a malformed `login:`"),
+        ("login: {id_secret: nope}\n", "`login.id_secret` names no secret in `secrets:`"),
+        (
+            "login: {password_secret: nope}\nsecrets: {k: v}\n",
+            "`login.password_secret` names no secret in `secrets:`",
+        ),
+        ("login: {id_secret: k}\nsecrets: [k]\n", "`login.id_secret` names no secret"),
+        (
+            "login: {id: me, id_secret: k}\nsecrets: {k: v}\n",
+            "`login.id` and `login.id_secret` are both set",
+        ),
+        (
+            "login: {password_secret: k}\nsecrets: {k: v, password: pw}\n",
+            "`login.password_secret` and `secrets.password` are both set",
+        ),
+        ("login: {id_secret: 42}\nsecrets: {42: v}\n", "`login.id_secret` must be a string"),
+        ("login: {password_secret: [k]}\n", "`login.password_secret` must be a string"),
+        (
+            "login: {from: apple-user, id_secret: k}\n",
+            "`login.from` stands alone (also has: id_secret)",
+        ),
+        ("login: {from: dangling}\n", "manifest 'dangling' has a malformed `login:`"),
     ],
 )
 def test_login_rejections(tmp_path: Path, body: str, message: str) -> None:
@@ -278,6 +299,7 @@ def test_login_rejections(tmp_path: Path, body: str, message: str) -> None:
         nested="login: {from: apple-user}\n",
         plain="service: plain\n",
         malformed="login: {id: me, hint: x}\n",
+        dangling="login: {id_secret: k}\nsecrets: {other: v}\n",
     )
     parsed = _parsed(body)
     errors = login_errors(parsed, d)
@@ -300,4 +322,52 @@ def test_rejections_never_name_values(tmp_path: Path) -> None:
     parsed = _parsed("login: {id: hunter2, password: hunter2, mfa: 42}\naccount: {x: hunter2}\n")
     errors = login_errors(parsed, d)
     assert errors
+    assert not any("hunter2" in e for e in errors)
+
+
+# ---------- id_secret and password_secret (S-1692) ----------
+
+
+def test_inline_login_reads_named_secrets(tmp_path: Path) -> None:
+    d = _manifests(tmp_path)
+    parsed = _parsed(
+        "login:\n  url: http://localhost:9001\n  id_secret: access_key_id\n"
+        "  password_secret: secret_access_key\n"
+        "secrets:\n  access_key_id: AKID\n  secret_access_key: SK\n"
+    )
+    assert login_errors(parsed, d) == []
+    assert effective_login(parsed, d) == {
+        "url": "http://localhost:9001",
+        "id": "AKID",
+        "password": "SK",
+    }
+
+
+@pytest.mark.parametrize("value", ["123", "~", "[a]", "{a: b}"])
+def test_non_string_named_secret_is_left_out(tmp_path: Path, value: str) -> None:
+    d = _manifests(tmp_path)
+    parsed = _parsed(
+        f"login: {{url: u, id_secret: k, password_secret: k}}\nsecrets:\n  k: {value}\n"
+    )
+    assert effective_login(parsed, d) == {"url": "u"}
+
+
+def test_from_resolves_named_secrets_in_the_referenced_manifest(tmp_path: Path) -> None:
+    d = _manifests(
+        tmp_path,
+        s3="login: {id_secret: k, password_secret: s}\nsecrets: {k: theirs-k, s: theirs-s}\n",
+    )
+    parsed = _parsed("login: {from: s3}\nsecrets: {k: mine-k, s: mine-s, password: mine}\n")
+    assert login_errors(parsed, d) == []
+    assert effective_login(parsed, d) == {"id": "theirs-k", "password": "theirs-s"}
+
+
+def test_named_secret_rejections_never_name_values(tmp_path: Path) -> None:
+    d = _manifests(tmp_path)
+    parsed = _parsed(
+        "login: {id: hunter2, id_secret: k, password_secret: hunter2}\n"
+        "secrets: {k: hunter2, password: hunter2}\n"
+    )
+    errors = login_errors(parsed, d)
+    assert len(errors) == 3, errors
     assert not any("hunter2" in e for e in errors)

@@ -204,7 +204,8 @@ target publishes.
 service: google
 
 # Optional: the login used to rotate this credential (see Logins below).
-# Either inline (any of url, id, mfa) or `from: <slug>` alone.
+# Either inline (any of url, id, mfa, id_secret, password_secret) or
+# `from: <slug>` alone.
 login:
   from: google-user
 
@@ -300,26 +301,37 @@ A login lives in one manifest (F-56 D2). `login:` holds only what the
 login verbs use:
 
 - **Inline**: a mapping of some of `url` (the well-known login URL),
-  `id` (the username) and `mfa` (a base32 TOTP secret), each a string.
+  `id` (the username), `mfa` (a base32 TOTP secret), `id_secret` and
+  `password_secret`, each a string. `id_secret` names the secret of the
+  same manifest that holds the id, in place of `id`. `password_secret`
+  names the secret of the same manifest that holds the password, such
+  as `s3`'s console login from `access_key_id` and `secret_access_key`.
   A manifest with an inline login is its own login.
 - **`from: <slug>`**, alone: the login is the one in manifest `<slug>`,
   such as `apple-api` naming `apple-user`, the login used to rotate the
   API key. The named manifest must have an inline `login:` (one hop).
 
-The password is never in `login:`; it is the `secrets.password` of the
-manifest that holds the inline login. A manifest's **effective login**
-is that inline `login:` plus `password` when `secrets.password` is a
-string. With `from`, nothing merges over the referenced login: it is
-used as is, with the referenced manifest's password. `km login`,
-`km mfa` and the `interactive` producer read the effective login.
+The password value is never in `login:`; it is the `secrets.password`,
+or the secret that `password_secret` names, of the manifest that holds
+the inline login. A manifest's **effective login** is that inline
+`login:` plus `password` when `secrets.password` is a string. The
+effective login never holds `id_secret` or `password_secret`: it holds
+`id` and `password` resolved from the secrets they name, when those
+values are strings. With `from`, nothing merges over the referenced
+login: it is used as is, with the referenced manifest's secrets.
+`km login`, `km mfa` and the `interactive` producer read the effective
+login.
 
 Every other field goes in `notes:`, an optional mapping (`notes: {}`
 is allowed) that km never reads.
 
 `km validate` reports, naming the manifest and never a value: a
-`login:` key other than `url`, `id`, `mfa` or a lone `from`; a
-non-string value; `login: {}`; a `from` naming no manifest, a manifest
-without an inline `login:`, or one whose own `login:` has `from`; a
+`login:` key other than `url`, `id`, `mfa`, `id_secret`,
+`password_secret` or a lone `from`; a non-string value; `login: {}`; an
+`id_secret` or `password_secret` that names no secret in `secrets:`;
+both `id` and `id_secret`; both `password_secret` and
+`secrets.password`; a `from` naming no manifest, a manifest without an
+inline `login:`, or one whose own `login:` has `from`; a
 non-mapping `notes:`; and the old `account:` block ("renamed to
 `login:`"). A leftover `accounts/` directory fails `km validate`, and
 `directories.accounts` in `config.yaml` fails the load: both are

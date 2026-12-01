@@ -37,8 +37,12 @@ from km.manifest import TEMPLATE_FILENAMES
 # the value.
 _NO_EXPAND_KEYS = frozenset({"secrets", "login", "notes"})
 
+# The keys of an inline ``login:`` that name a secret of the same
+# manifest, each mapped to the effective-login field it fills.
+LOGIN_SECRET_KEYS = {"id_secret": "id", "password_secret": "password"}
+
 # The keys an inline ``login:`` may hold: what the login verb uses.
-LOGIN_KEYS = frozenset({"url", "id", "mfa"})
+LOGIN_KEYS = frozenset({"url", "id", "mfa", *LOGIN_SECRET_KEYS})
 
 
 _LAST_ROTATED_DEFAULT = object()
@@ -78,8 +82,10 @@ def slug_path(manifests_dir: Path, ref: Any) -> Path | None:
     return path if path.name not in TEMPLATE_FILENAMES and path.is_file() else None
 
 
-def _inline_login_errors(login: Mapping) -> list[str]:
-    """Shape errors of an inline ``login:`` (no ``from``)."""
+def _inline_login_errors(login: Mapping, secrets: Any) -> list[str]:
+    """Shape errors of an inline ``login:`` (no ``from``); ``secrets`` is
+    the same manifest's ``secrets:`` block, which ``id_secret`` and
+    ``password_secret`` name into."""
     if not login:
         return ["`login: {}` is empty; give it `url`, `id` or `mfa`, or `from: <slug>`"]
     errors: list[str] = []
@@ -92,6 +98,14 @@ def _inline_login_errors(login: Mapping) -> list[str]:
     for key in sorted(LOGIN_KEYS & set(login)):
         if not isinstance(login[key], str):
             errors.append(f"`login.{key}` must be a string")
+    names = secrets if isinstance(secrets, Mapping) else {}
+    for key in sorted(LOGIN_SECRET_KEYS.keys() & set(login)):
+        if isinstance(login[key], str) and login[key] not in names:
+            errors.append(f"`login.{key}` names no secret in `secrets:`")
+    if "id" in login and "id_secret" in login:
+        errors.append("`login.id` and `login.id_secret` are both set; give one")
+    if "password_secret" in login and "password" in names:
+        errors.append("`login.password_secret` and `secrets.password` are both set; give one")
     return errors
 
 
@@ -101,7 +115,10 @@ def login_errors(parsed: Mapping[str, Any], manifests_dir: Path) -> list[str]:
 
     ``login:`` is either ``{from: <slug>}`` alone, naming a manifest with
     an inline ``login:``, or a mapping of some of ``url``, ``id``,
-    ``mfa``, each a string. ``notes:`` is a mapping km never reads.
+    ``mfa``, ``id_secret`` and ``password_secret``, each a string. The
+    last two name a secret of the same manifest: ``id_secret`` replaces
+    ``id``, and ``password_secret`` replaces ``secrets.password``.
+    ``notes:`` is a mapping km never reads.
     Messages name keys, never values.
     """
     errors: list[str] = []
@@ -116,7 +133,7 @@ def login_errors(parsed: Mapping[str, Any], manifests_dir: Path) -> list[str]:
     if not isinstance(login, Mapping):
         return [*errors, "`login:` must be a mapping"]
     if "from" not in login:
-        return [*errors, *_inline_login_errors(login)]
+        return [*errors, *_inline_login_errors(login, parsed.get("secrets"))]
     if len(login) > 1:
         others = ", ".join(sorted(str(k) for k in login if k != "from"))
         return [*errors, f"`login.from` stands alone (also has: {others})"]
@@ -133,7 +150,7 @@ def login_errors(parsed: Mapping[str, Any], manifests_dir: Path) -> list[str]:
             *errors,
             f"`login.from`: manifest {ref!r} has `login.from` itself (one hop only)",
         ]
-    if _inline_login_errors(ref_login):
+    if _inline_login_errors(ref_login, referenced.get("secrets")):
         return [*errors, f"`login.from`: manifest {ref!r} has a malformed `login:`"]
     return errors
 
@@ -142,6 +159,9 @@ def effective_login(parsed: Mapping[str, Any], manifests_dir: Path) -> dict | No
     """The manifest's effective login: its inline ``login:`` (or, with
     ``from``, the named manifest's inline ``login:``) plus ``password``
     from that same manifest's ``secrets.password`` when it is a string.
+    ``id_secret`` and ``password_secret`` are not in the result: they
+    fill ``id`` and ``password`` from the secret of that same manifest
+    that they name, when its value is a string, and nothing otherwise.
 
     Returns ``None`` when the manifest has no ``login:``. Raises
     :class:`ValueError` (naming keys, never values) when the blocks are
@@ -159,10 +179,13 @@ def effective_login(parsed: Mapping[str, Any], manifests_dir: Path) -> dict | No
     if "from" in login:
         source = read_raw(slug_path(manifests_dir, login["from"]))
         login = source["login"]
-    out = dict(login)
+    out = {k: v for k, v in login.items() if k not in LOGIN_SECRET_KEYS}
     secrets = source.get("secrets")
     if isinstance(secrets, Mapping) and isinstance(secrets.get("password"), str):
         out["password"] = secrets["password"]
+    for key, field in LOGIN_SECRET_KEYS.items():
+        if key in login and isinstance(secrets[login[key]], str):
+            out[field] = secrets[login[key]]
     return out
 
 
