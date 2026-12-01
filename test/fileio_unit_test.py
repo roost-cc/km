@@ -112,6 +112,23 @@ def test_stage_name_fits_one_file_name(name: str) -> None:
     assert staged != fileio.stage_name(name)
 
 
+def test_stage_beside_closes_fd_when_fdopen_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[int] = []
+
+    def fdopen(fd: int, *_a, **_k):
+        seen.append(fd)
+        raise OSError("fdopen failed")
+
+    monkeypatch.setattr(fileio.os, "fdopen", fdopen)
+    with pytest.raises(OSError, match="fdopen failed"):
+        fileio.stage_beside(tmp_path / "f.yaml", "x", mode=None)
+    with pytest.raises(OSError):
+        os.fstat(seen[0])
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_locked_is_reentrant_within_a_thread(tmp_path: Path) -> None:
     with fileio.locked([tmp_path / "d"]), fileio.locked([tmp_path / "d", tmp_path / "e"]):
         assert (tmp_path / "e").is_dir()
