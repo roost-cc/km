@@ -514,6 +514,31 @@ def test_publish_rollback_failure_reports_indeterminate_state(tmp_path: Path, mo
     assert sorted(p.name for p in tmp_path.iterdir()) == ["one.yaml", "two.yaml"]
 
 
+def test_publish_keeps_commit_error_when_staging_cleanup_fails(tmp_path: Path, monkeypatch) -> None:
+    from km.publishers import yaml_file as yaml_file_mod
+
+    pub, one, two = _two_files(tmp_path)
+    _publish_to(
+        pub,
+        {"dev": {"first": "one:$.value", "second": "two:$.value"}},
+        {"first": "new-one", "second": "new-two"},
+    )
+
+    def replace(*_a, **_k):
+        raise OSError("replace failed")
+
+    def unlink(*_a, **_k):
+        raise OSError("cleanup failed")
+
+    monkeypatch.setattr(yaml_file_mod.os, "replace", replace)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(RuntimeError, match="nothing written .*replace failed") as ei:
+        pub.apply(env="dev", dry_run=False)
+    monkeypatch.undo()
+    assert any("cleanup failed" in note for note in getattr(ei.value, "__notes__", []))
+    assert (one.read_text(), two.read_text()) == ("value: old-one\n", "value: old-two\n")
+
+
 def test_concurrent_publish_preserves_disjoint_yaml_updates(tmp_path: Path, monkeypatch) -> None:
     """Two runs that both read the file before either writes keep both
     updates: each re-reads under the directory lock."""

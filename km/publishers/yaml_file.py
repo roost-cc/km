@@ -473,9 +473,10 @@ class YamlFilePublisher(Publisher):
                             "(state indeterminate; re-run the publish)"
                         ) from err
                     raise RuntimeError(f"nothing written (originals put back): {err}") from err
-            finally:
+            except BaseException as err:
                 for tmp in tmps.values():
-                    tmp.unlink(missing_ok=True)
+                    fileio.discard(tmp, err)
+                raise
 
     def apply(self, *, env: str, dry_run: bool) -> None:
         """Write the env's staged update (all its files or none), then run
