@@ -405,3 +405,41 @@ def test_from_target_changes_after_validation(
     login = effective_login(_parsed("login: {from: s3}\n"), d)
     assert login == {"id": "old-k", "password": "old-s"}
     assert len(reads) == 1
+
+
+_NAMED_LOGIN_MANIFEST = (
+    "service: s3\n"
+    "login: {login}\n"
+    "secrets: {{k: K, s: S, other: O}}\n"
+    "rotation:\n  groups:\n    g: {{producer: p}}\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("login", "remove", "refused"),
+    [
+        ("{id_secret: k, password_secret: s}", ("k",), "`login.id_secret`"),
+        ("{id_secret: k, password_secret: s}", ("s",), "`login.password_secret`"),
+        (
+            "{id_secret: k, password_secret: s}",
+            ("k", "s"),
+            "`login.id_secret` and `login.password_secret`",
+        ),
+        ("{id_secret: k, password_secret: s}", ("other",), None),
+        ("{id: me}", ("k", "s"), None),
+        ("{from: elsewhere}", ("k", "s"), None),
+    ],
+)
+def test_write_secrets_keeps_named_login_secrets(
+    tmp_path: Path, login: str, remove: tuple[str, ...], refused: str | None
+) -> None:
+    manifest = tmp_path / "s3.yaml"
+    text = _NAMED_LOGIN_MANIFEST.format(login=login)
+    manifest.write_text(text)
+    if refused is None:
+        write_secrets(manifest, "g", {}, remove=remove)
+        assert set(yaml.safe_load(manifest.read_text())["secrets"]).isdisjoint(remove)
+        return
+    with pytest.raises(ValueError, match=f"cannot remove the secret named by {re.escape(refused)}"):
+        write_secrets(manifest, "g", {}, remove=remove)
+    assert manifest.read_text() == text

@@ -688,3 +688,40 @@ def test_rotate_calls_no_publisher(tmp_path: Path, monkeypatch, capsys) -> None:
     assert rc == 0
     assert yaml.safe_load(manifest.read_text())["secrets"] == {"key_new": "NEW"}
     assert "km publish <target>" in capsys.readouterr().out
+
+
+def test_rotate_cannot_remove_named_login_secret(tmp_path: Path, capsys) -> None:
+    """S-1692: a rotation that would remove a secret named by
+    `login.id_secret` or `login.password_secret` fails, and the manifest
+    keeps its secrets."""
+    proj = _make_project(tmp_path)
+    (proj / "producers").mkdir()
+    (proj / "producers" / "pruning.py").write_text(
+        "from km.producers.contract import Producer, ProduceResult, Secret\n"
+        "class Pruning(Producer):\n"
+        "    def produce(self, entries, ctx):\n"
+        "        return ProduceResult(\n"
+        "            secrets=(Secret('key_new', 'NEW'),), remove=('key_old', 'password_old')\n"
+        "        )\n"
+    )
+    manifest = proj / "manifests" / "keys.yaml"
+    text = (
+        "service: keys\n"
+        "login: {id_secret: key_old, password_secret: password_old}\n"
+        "secrets:\n"
+        "  key_old: ID\n"
+        "  password_old: PW\n"
+        "rotation:\n"
+        "  runbook: r.md\n"
+        "  groups:\n"
+        "    keys:\n"
+        "      max_age_days: 30\n"
+        "      producer: pruning\n"
+        "      secrets:\n"
+        "        - name: key_new\n"
+    )
+    manifest.write_text(text)
+    rc = _rotate.run(_make_args(slug=manifest.stem, config=str(_config_path(proj)), force="keys"))
+    assert rc != 0
+    assert manifest.read_text() == text
+    assert "cannot remove the secret named by" in capsys.readouterr().err

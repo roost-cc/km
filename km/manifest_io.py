@@ -218,7 +218,9 @@ def write_secrets(
     - Each key in ``name_to_value`` lands at the top-level ``secrets:``
       mapping (creating the block if absent).
     - Each name in ``remove`` is deleted from the ``secrets:`` mapping
-      (silently no-op if absent).
+      (silently no-op if absent). A name that the inline ``login:``
+      names in ``id_secret`` or ``password_secret`` raises
+      :class:`ValueError`, and the manifest is not written.
     - ``rotation.groups[group_name].last_rotated`` is set:
         - to the value supplied via the ``last_rotated`` keyword argument
           if one was provided (any shape — a date object, an iso string,
@@ -231,6 +233,15 @@ def write_secrets(
         data = yaml.load(f)
     if data is None:
         raise ValueError(f"manifest {manifest_path} is empty")
+    remove = set(remove)
+    login = data.get("login")
+    if isinstance(login, Mapping) and "from" not in login:
+        named = [
+            k for k in LOGIN_SECRET_KEYS if isinstance(login.get(k), str) and login[k] in remove
+        ]
+        if named:
+            keys = " and ".join(f"`login.{k}`" for k in named)
+            raise ValueError(f"manifest {manifest_path}: cannot remove the secret named by {keys}")
 
     secrets = data.get("secrets")
     if secrets is None:
