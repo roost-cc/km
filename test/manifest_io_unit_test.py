@@ -371,3 +371,37 @@ def test_named_secret_rejections_never_name_values(tmp_path: Path) -> None:
     errors = login_errors(parsed, d)
     assert len(errors) == 3, errors
     assert not any("hunter2" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"login": {"id_secret": "k", "password_secret": "s"}, "secrets": {"s": "new-s"}},
+        {"login": {"id_secret": "k", "password_secret": "s"}, "secrets": {"k": "new-k"}},
+        {"login": {"id_secret": "k"}, "secrets": {}},
+        None,
+    ],
+    ids=["id-secret-gone", "password-secret-gone", "login-changed", "unreadable"],
+)
+def test_from_target_changes_after_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: dict | None
+) -> None:
+    # A `from` target that changes after the check must not reach
+    # `effective_login`: it reads the target once and resolves that state.
+    import km.manifest_io as mio
+
+    d = _manifests(
+        tmp_path,
+        s3="login: {id_secret: k, password_secret: s}\nsecrets: {k: old-k, s: old-s}\n",
+    )
+    original = mio.read_raw
+    reads = []
+
+    def read_then_change(path: Path) -> dict | None:
+        reads.append(path)
+        return original(path) if len(reads) == 1 else changed
+
+    monkeypatch.setattr(mio, "read_raw", read_then_change)
+    login = effective_login(_parsed("login: {from: s3}\n"), d)
+    assert login == {"id": "old-k", "password": "old-s"}
+    assert len(reads) == 1

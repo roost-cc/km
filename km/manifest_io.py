@@ -121,6 +121,16 @@ def login_errors(parsed: Mapping[str, Any], manifests_dir: Path) -> list[str]:
     ``notes:`` is a mapping km never reads.
     Messages name keys, never values.
     """
+    return _resolve_login(parsed, manifests_dir)[0]
+
+
+def _resolve_login(
+    parsed: Mapping[str, Any], manifests_dir: Path
+) -> tuple[list[str], Mapping | None, Mapping]:
+    """``(errors, login, source)``: the errors of :func:`login_errors`,
+    the inline ``login:`` they checked (``None`` when there is none) and
+    the manifest that holds it. A ``from`` target is read once, so
+    :func:`effective_login` resolves the same state that was checked."""
     errors: list[str] = []
     if "account" in parsed:
         errors.append("`account:` was renamed to `login:` (other fields go in `notes:`)")
@@ -128,31 +138,32 @@ def login_errors(parsed: Mapping[str, Any], manifests_dir: Path) -> list[str]:
     if not isinstance(notes, Mapping):
         errors.append("`notes:` must be a mapping")
     if "login" not in parsed:
-        return errors
+        return errors, None, parsed
     login = parsed["login"]
     if not isinstance(login, Mapping):
-        return [*errors, "`login:` must be a mapping"]
+        return [*errors, "`login:` must be a mapping"], None, parsed
     if "from" not in login:
-        return [*errors, *_inline_login_errors(login, parsed.get("secrets"))]
+        return [*errors, *_inline_login_errors(login, parsed.get("secrets"))], login, parsed
     if len(login) > 1:
         others = ", ".join(sorted(str(k) for k in login if k != "from"))
-        return [*errors, f"`login.from` stands alone (also has: {others})"]
+        return [*errors, f"`login.from` stands alone (also has: {others})"], None, parsed
     ref = login["from"]
     ref_path = slug_path(manifests_dir, ref)
     if ref_path is None:
-        return [*errors, f"`login.from` names no manifest ({ref!r})"]
+        return [*errors, f"`login.from` names no manifest ({ref!r})"], None, parsed
     referenced = read_raw(ref_path)
     ref_login = None if referenced is None else referenced.get("login")
     if not isinstance(ref_login, Mapping):
-        return [*errors, f"`login.from`: manifest {ref!r} has no `login:` mapping"]
+        return [*errors, f"`login.from`: manifest {ref!r} has no `login:` mapping"], None, parsed
     if "from" in ref_login:
-        return [
-            *errors,
-            f"`login.from`: manifest {ref!r} has `login.from` itself (one hop only)",
-        ]
+        return (
+            [*errors, f"`login.from`: manifest {ref!r} has `login.from` itself (one hop only)"],
+            None,
+            parsed,
+        )
     if _inline_login_errors(ref_login, referenced.get("secrets")):
-        return [*errors, f"`login.from`: manifest {ref!r} has a malformed `login:`"]
-    return errors
+        return [*errors, f"`login.from`: manifest {ref!r} has a malformed `login:`"], None, parsed
+    return errors, ref_login, referenced
 
 
 def effective_login(parsed: Mapping[str, Any], manifests_dir: Path) -> dict | None:
@@ -169,16 +180,11 @@ def effective_login(parsed: Mapping[str, Any], manifests_dir: Path) -> dict | No
     referenced login. The referenced manifest is read as written, with
     no env expansion, like ``login:`` itself.
     """
-    errors = login_errors(parsed, manifests_dir)
+    errors, login, source = _resolve_login(parsed, manifests_dir)
     if errors:
         raise ValueError("; ".join(errors))
-    login = parsed.get("login")
     if login is None:
         return None
-    source = parsed
-    if "from" in login:
-        source = read_raw(slug_path(manifests_dir, login["from"]))
-        login = source["login"]
     out = {k: v for k, v in login.items() if k not in LOGIN_SECRET_KEYS}
     secrets = source.get("secrets")
     if isinstance(secrets, Mapping) and isinstance(secrets.get("password"), str):
