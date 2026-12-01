@@ -1,0 +1,89 @@
+"""Directory locks and atomic file writes, shared by every km writer.
+
+:func:`locked` holds a kernel lock (``fcntl.flock``) on each of a set of
+directories, so two km processes never interleave their read-modify-write
+of a file there. :func:`write_replacing` writes a file through a staging
+file beside it and ``os.replace``, so a reader never sees a half-written
+file; :func:`stage_beside` is its first half, for a writer that replaces
+several files all or none.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import os
+import secrets
+import threading
+from collections.abc import Iterable, Iterator
+from pathlib import Path
+
+_held = threading.local()
+
+
+@contextlib.contextmanager
+def locked(dirs: Iterable[Path]) -> Iterator[None]:
+    """Hold an exclusive kernel lock on each directory in ``dirs``.
+
+    A missing directory is created first. The locks are taken in sorted
+    order, so two runs never wait on each other. Re-entrant within a
+    thread: a directory the thread already holds is not locked again, so
+    a writer can run inside another writer's lock on the same directory.
+    """
+    held: dict[Path, int] = _held.__dict__.setdefault("dirs", {})
+    with contextlib.ExitStack() as stack:
+        for d in sorted({d.resolve() for d in dirs}):
+            d.mkdir(parents=True, exist_ok=True)
+            if held.get(d):
+                held[d] += 1
+                stack.callback(held.__setitem__, d, held[d] - 1)
+                continue
+            fd = os.open(d, os.O_RDONLY)
+            stack.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            held[d] = 1
+            stack.callback(held.__setitem__, d, 0)
+        yield
+
+
+def stage_beside(path: Path, text: str, *, mode: int | None) -> Path:
+    """Create a staging file beside ``path`` holding ``text``; return it.
+
+    Its name, ``.<name>.<16 hex>.tmp``, is one no other call uses. With
+    ``mode`` None the file has a plain open's mode (0666 less the umask);
+    otherwise it has exactly ``mode``. If writing fails, the staging file
+    is removed and the error is raised.
+    """
+    tmp = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            if mode is not None:
+                os.fchmod(f.fileno(), mode)
+            f.write(text)
+    except BaseException as err:
+        discard(tmp, err)
+        raise
+    return tmp
+
+
+def write_replacing(path: Path, text: str, *, mode: int | None) -> None:
+    """Write ``text`` to ``path`` atomically: a staging file beside it
+    (see :func:`stage_beside` for ``mode``), then ``os.replace``. If the
+    replace fails, the staging file is removed and the replace error is
+    raised."""
+    tmp = stage_beside(path, text, mode=mode)
+    try:
+        os.replace(tmp, path)
+    except BaseException as err:
+        discard(tmp, err)
+        raise
+
+
+def discard(tmp: Path, err: BaseException) -> None:
+    """Remove ``tmp`` after ``err``. If the removal fails too, its error
+    becomes a note on ``err``, which stays the error the caller raises."""
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError as cleanup:
+        err.add_note(f"removing the staging file {tmp} also failed: {cleanup}")
