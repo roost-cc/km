@@ -26,7 +26,8 @@ def locked(dirs: Iterable[Path]) -> Iterator[None]:
     """Hold an exclusive kernel lock on each directory in ``dirs``.
 
     A missing directory is created first. The locks are taken in sorted
-    order, so two runs never wait on each other. Re-entrant within a
+    order, so two runs never each hold one lock and wait forever for the
+    other's. Re-entrant within a
     thread: a directory the thread already holds is not locked again, so
     a writer can run inside another writer's lock on the same directory.
     """
