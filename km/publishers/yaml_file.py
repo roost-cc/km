@@ -55,21 +55,19 @@ belongs to that destination and is skipped here; a key that no
 
 from __future__ import annotations
 
-import contextlib
-import fcntl
 import io
 import os
-import shutil
+import stat
 import subprocess
 import sys
-import tempfile
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
 import jsonpath_rfc9535 as jsonpath
 from ruamel.yaml import YAML
 
+from km import fileio
 from km.publishers import (
     CollectedEntry,
     CollectResult,
@@ -164,34 +162,6 @@ def _set(data: Any, location: tuple[Any, ...], value: str) -> None:
     for step in location[:-1]:
         parent = parent[step]
     parent[location[-1]] = value
-
-
-def _tmp_beside(path: Path, text: str) -> Path:
-    """A temporary file beside ``path`` holding ``text``, with ``path``'s
-    mode, ready to replace it: a reader never sees a half-written file."""
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        shutil.copymode(path, tmp)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    return tmp
-
-
-@contextlib.contextmanager
-def _locked(dirs: list[Path]) -> Iterator[None]:
-    """Hold an exclusive lock on each directory (sorted, so two runs never
-    wait on each other), so two publishes never interleave their
-    read-modify-write of a file there."""
-    with contextlib.ExitStack() as stack:
-        for d in sorted(set(dirs)):
-            fd = os.open(d, os.O_RDONLY)
-            stack.callback(os.close, fd)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
 
 
 class YamlFilePublisher(Publisher):
@@ -452,13 +422,15 @@ class YamlFilePublisher(Publisher):
         for (path, _loc), entry in update.items():
             by_path.setdefault(path, []).append(entry)
         paths = sorted(by_path)
-        with _locked([p.parent for p in paths]):
+        with fileio.locked([p.parent for p in paths]):
             originals: dict[Path, str] = {}
+            modes: dict[Path, int] = {}
             tmps: dict[Path, Path] = {}
             try:
                 try:
                     for path in paths:
                         originals[path] = path.read_text(encoding="utf-8")
+                        modes[path] = stat.S_IMODE(path.stat().st_mode)
                         yaml = _round_trip(originals[path])
                         data = yaml.load(originals[path])
                         # Re-check what publish checked: a concurrent write
@@ -477,7 +449,7 @@ class YamlFilePublisher(Publisher):
                             _set(data, location, value)
                         out = io.StringIO()
                         _dump(yaml, data, out)
-                        tmps[path] = _tmp_beside(path, out.getvalue())
+                        tmps[path] = fileio.stage_beside(path, out.getvalue(), mode=modes[path])
                 except (OSError, ValueError, jsonpath.JSONPathError) as err:
                     raise RuntimeError(f"nothing written: {err}") from err
                 replaced: list[Path] = []
@@ -490,9 +462,7 @@ class YamlFilePublisher(Publisher):
                     stuck: list[str] = []
                     for path in replaced:
                         try:
-                            tmps[path] = _tmp_beside(path, originals[path])
-                            os.replace(tmps[path], path)
-                            del tmps[path]
+                            fileio.write_replacing(path, originals[path], mode=modes[path])
                         except OSError as undo:
                             stuck.append(f"{path} ({undo})")
                     if stuck:

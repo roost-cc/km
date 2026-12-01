@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from km import fileio
 from km.commands import _publish as publish_cmd
 from km.commands import _validate as validate_cmd
 from km.publishers import ManifestRef
@@ -255,7 +256,7 @@ def test_parallel_publishes_use_independent_stages(
                 data["k"] = value
                 out = io.StringIO()
                 yaml_file_mod._dump(yaml, data, out)
-                os.replace(yaml_file_mod._tmp_beside(target, out.getvalue()), target)
+                os.replace(fileio.stage_beside(target, out.getvalue(), mode=0o644), target)
                 results.append(None)
                 return
             if writer == "template_file_remote":
