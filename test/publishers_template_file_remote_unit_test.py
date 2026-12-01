@@ -217,7 +217,6 @@ def test_parallel_publishes_use_independent_stages(
 ) -> None:
     """Two callers writing one output both stage before either commits: each
     commits its own bytes, and no staging file is left on either side."""
-    from km.publishers import template_file as template_file_mod
     from km.publishers import yaml_file as yaml_file_mod
 
     remote = tmp_path / "remote"
@@ -234,14 +233,13 @@ def test_parallel_publishes_use_independent_stages(
 
         monkeypatch.setattr(TemplateFilePublisher, "_run_transport", run)
     else:
-        module = yaml_file_mod if writer == "yaml_file" else template_file_mod
         real_replace = os.replace
 
         def replace(src, dst):
             barrier.wait()  # both callers have staged
             return real_replace(src, dst)
 
-        monkeypatch.setattr(module.os, "replace", replace)
+        monkeypatch.setattr(fileio.os, "replace", replace)
     target = local / "s.yaml"
     target.parent.mkdir()
     target.write_text("k: old\n")

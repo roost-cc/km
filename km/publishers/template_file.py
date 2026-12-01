@@ -67,7 +67,6 @@ leave it.
 from __future__ import annotations
 
 import hashlib
-import os
 import posixpath
 import secrets as secrets_mod
 import shlex
@@ -78,6 +77,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
+from km import fileio
 from km.publishers import (
     CollectedEntry,
     CollectResult,
@@ -509,15 +509,13 @@ class TemplateFilePublisher(Publisher):
             # call, so two publishes of one output never commit or remove
             # each other's bytes.
             assert output_path is not None
-            tmp: Path | None = None
             try:
                 output_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = _create_stage(output_path)
-                tmp.write_text(rendered, encoding="utf-8")
-                os.replace(tmp, output_path)
+                # A plain open's mode (0666 less the umask), as the output's
+                # was before staging: a service in a container, Synapse for
+                # one, reads these files as another user.
+                fileio.write_replacing(output_path, rendered, mode=None)
             except OSError as err:
-                if tmp is not None:
-                    tmp.unlink(missing_ok=True)
                 sys.stderr.write(f"  ERROR writing {output_rel} (env={env}): {err}\n")
                 fail += 1
                 continue
@@ -823,16 +821,6 @@ def _check_output(raw: str) -> None:
     norm = posixpath.normpath(raw)
     if norm == "." or norm == ".." or norm.startswith("../"):
         raise ValueError(f"path escapes the destination's root (got {raw!r})")
-
-
-def _create_stage(output_path: Path) -> Path:
-    """Create an empty staging file beside ``output_path``, under a name
-    no other call uses. Its mode is a plain open's (0666 less the umask),
-    as the output's was before staging: a service in a container, Synapse
-    for one, reads these files as another user."""
-    tmp = output_path.parent / f".{output_path.name}.{secrets_mod.token_hex(8)}.tmp"
-    os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
-    return tmp
 
 
 def _extract_template_vars(text: str) -> set[str]:
