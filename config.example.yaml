@@ -22,7 +22,7 @@ environments: [dev, test]
 # values (project ids, tokens) live in targets/<target>.yaml.
 targets:
   local:
-    manifests: [infisical, jwt, postgresql, synapse]
+    manifests: [infisical, infisical-server, jwt, postgresql, synapse]
     destinations:
       # Rendered files land under `root` (required; absolute after $VAR
       # expansion, or ./-relative to this file), outside every repo.
@@ -42,6 +42,10 @@ targets:
         values:
           project_id: infisical:secret_manager_project
           services_token: infisical:secret_manager_token
+          # Where `km infisical rotate-encryption-key` and `rotate-auth-secret`
+          # record the instance's ENCRYPTION_KEY and AUTH_SECRET.
+          encryption_key: infisical-server:encryption_key
+          auth_secret: infisical-server:auth_secret
       - publisher: postgresql
         envs: [dev]
         dev:

@@ -12,12 +12,19 @@ from __future__ import annotations
 import fnmatch
 import sys
 from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from km import targets as targets_mod
 from km.generators import ALPHANUMERIC, random_string
-from km.infisical import Identity, InfisicalAdmin, InfisicalClient
+from km.infisical import (
+    Identity,
+    InfisicalAdmin,
+    InfisicalClient,
+    RootKeyRotation,
+    signed_with,
+)
 from km.manifest_io import parse_secret_ref
 from km.publishers import (
     CollectedEntry,
@@ -85,10 +92,29 @@ _IDENTITIES = (
     ("token", "km", "admin"),
     ("services_token", "services", "viewer"),
 )
-# Where ensure may mirror a value into a manifest overlay (``values:``).
-_VALUE_KEYS = ("project_id", "services_token")
+# The identity Infisical's bootstrap creates (its super-admin service), whose
+# token ensure records as ``admin_token``.
+_ADMIN_IDENTITY = "Instance Admin Identity"
+# (state key, identity name) for each token km records: what a new
+# AUTH_SECRET makes km mint again.
+_TOKENS = (("admin_token", _ADMIN_IDENTITY), *((k, n) for k, n, _r in _IDENTITIES))
+# The values ensure records (and may mirror into a manifest overlay).
+_ENSURED_VALUES = ("project_id", "services_token")
+# Where a value lives as a manifest overlay (``values:``): the ensured ones,
+# and the instance's two master keys, which `km infisical rotate-*` records.
+_VALUE_KEYS = (*_ENSURED_VALUES, "encryption_key", "auth_secret")
+_READY_TIMEOUT_S = 300
 # What Infisical creates with every new project.
 _DEFAULT_ENVS = frozenset({"dev", "staging", "prod"})
+
+
+@dataclass
+class TokenPlan:
+    """One token :meth:`InfisicalPublisher.reissue_tokens` mints again."""
+
+    key: str  # where km records it (a state key, or its ``values:`` slot)
+    identity: Identity
+    old_ids: list[str]  # the identity's Token Auth tokens not yet revoked
 
 
 class InfisicalPublisher(Publisher):
@@ -104,9 +130,13 @@ class InfisicalPublisher(Publisher):
     - ``values``: where :meth:`ensure` also records the project id and
       the services' token as per-target manifest values, so templates
       can render them (``{project_id: <slug>:<secret>,
-      services_token: <slug>:<secret>}``).
+      services_token: <slug>:<secret>}``); and where ``km infisical
+      rotate-encryption-key`` and ``rotate-auth-secret`` record the
+      instance's ``ENCRYPTION_KEY`` and ``AUTH_SECRET``
+      (``encryption_key``, ``auth_secret``).
 
     The first three are needed only when there is something to create.
+    The rotate commands log in as ``admin_email``.
 
     Per-target state (``targets/<target>.yaml`` ``_publishers.infisical``),
     because a token is only valid against the instance that minted it:
@@ -121,6 +151,10 @@ class InfisicalPublisher(Publisher):
       admin's password and the bootstrap identity's token, recorded when
       :meth:`ensure` bootstrapped the instance; the token creates the
       project and the identities.
+    - ``root_key_label``, ``root_key_active``: the label of the
+      ``ENCRYPTION_KEY`` that ``rotate-encryption-key`` recorded, and the
+      label a run last saw active. When they differ, a rerun finishes the
+      earlier run instead of starting a new rotation.
 
     A km environment maps to the Infisical environment slug of the same
     name inside the project. Clients are constructed lazily —
@@ -227,7 +261,9 @@ class InfisicalPublisher(Publisher):
         self._recorded.extend(recorded)
 
     def provides(self) -> set[tuple[str, str]]:
-        return set(self._values.values())
+        """Only what :meth:`ensure` records: an empty master key fails
+        ``km publish``, since only a rotate command records one."""
+        return {self._values[k] for k in _ENSURED_VALUES if k in self._values}
 
     def _credentials(self) -> tuple[str, str]:
         state = self._state()
@@ -244,16 +280,23 @@ class InfisicalPublisher(Publisher):
     def _client_for(self, env: str) -> InfisicalClient:
         if env not in self._clients:
             project_id, token = self._credentials()
-            self._clients[env] = InfisicalClient(
-                host=self._host,
-                token=token,
-                project_id=project_id,
-                environment=env,
-            )
+            self._clients[env] = self._project_client(token, project_id, env)
         return self._clients[env]
+
+    def _project_client(self, token: str, project_id: str, env: str) -> InfisicalClient:
+        return InfisicalClient(
+            host=self._host,
+            token=token,
+            project_id=project_id,
+            environment=env,
+        )
 
     def _admin(self, token: str | None) -> InfisicalAdmin:
         return InfisicalAdmin(host=self._host, token=token)
+
+    def token_name(self) -> str:
+        """The name of every Token Auth token km mints for this target."""
+        return f"km-{self.target_name or 'target'}"
 
     # --- ensure ---
 
@@ -424,8 +467,8 @@ class InfisicalPublisher(Publisher):
                 if role not in roles.get(ident.id, []):
                     admin.add_identity_to_project(project_id, ident.id, role)
                     created.append(f"identity {ident_name} project role {role}")
-                token = admin.create_token(ident.id, f"km-{self.target_name or 'target'}")
-                self._set({key: token})
+                token = admin.create_token(ident.id, self.token_name())
+                self._set({key: token.access_token})
                 sys.stderr.write(f"  created identity {ident_name!r} ({role}) and its token\n")
                 created.append(f"identity {ident_name} token")
         return created
@@ -516,6 +559,135 @@ class InfisicalPublisher(Publisher):
                 sys.stderr.write(f"  ERROR creating {label}: {err}\n")
                 failed += 1
         return EnsureResult(created=tuple(f"env={env} folder {f}" for f in created), failed=failed)
+
+    # --- master-key rotation (`km infisical rotate-*`) ---
+
+    def value_slot(self, key: str) -> tuple[str, str] | None:
+        """The ``(manifest slug, secret)`` that ``values.<key>`` names, if any."""
+        return self._values.get(key)
+
+    def value_location(self, key: str) -> tuple[str, str]:
+        """:meth:`value_slot`, which must exist: a rotation records there."""
+        where = self.value_slot(key)
+        if where is None:
+            raise RuntimeError(
+                f"target {self.target_name!r}: the infisical destination has no "
+                f"config.values.{key} (`<manifest slug>:<secret>`) to record the new value in"
+            )
+        return where
+
+    def admin_login(self) -> InfisicalAdmin:
+        """Log in as the instance admin; return an admin client on a token
+        scoped to the target's organisation."""
+        state = self._state()
+        missing = [] if self._admin_email else ["config.admin_email on the infisical destination"]
+        missing += [
+            f"_publishers.infisical.{k} in {self._target_label()}"
+            for k in ("admin_password", "org_id")
+            if not state.get(k)
+        ]
+        if missing:
+            raise RuntimeError(
+                f"target {self.target_name!r}: logging in as the instance admin needs "
+                f"{' and '.join(missing)}"
+            )
+        with self._admin(None) as anon:
+            token = anon.login(self._admin_email, state["admin_password"], state["org_id"])  # type: ignore[arg-type]
+        return self._admin(token)
+
+    def wait_ready(self) -> None:
+        with self._admin(None) as anon:
+            anon.wait_ready(_READY_TIMEOUT_S)
+
+    def rotate_encryption_key(self, admin: InfisicalAdmin) -> RootKeyRotation:
+        """Create a new ``ENCRYPTION_KEY`` on the instance and record it at once."""
+        rotation = admin.rotate_root_key()
+        try:
+            self._set({"encryption_key": rotation.key, "root_key_label": rotation.label})
+        except Exception as err:
+            raise RuntimeError(
+                f"target {self.target_name!r}: Infisical staged root key {rotation.label}, but "
+                f"km could not record it in {self._target_label()}: {err}; the instance still "
+                "runs on its old key, and a rerun replaces the staged key"
+            ) from err
+        return rotation
+
+    def unconfirmed_root_key(self) -> str | None:
+        """The label of the recorded ``ENCRYPTION_KEY`` when no run has
+        seen that key active yet; else None."""
+        label = self._get("root_key_label")
+        return label if label and label != self._get("root_key_active") else None
+
+    def confirm_root_key(self, label: str) -> None:
+        """Record that a run saw root key ``label`` active."""
+        self._set({"root_key_active": label})
+
+    def record_auth_secret(self, value: str) -> None:
+        self._set({"auth_secret": value})
+
+    def runs_recorded_auth_secret(self, admin: InfisicalAdmin) -> bool:
+        """Whether Infisical signed ``admin``'s login token with the
+        recorded ``AUTH_SECRET``: proof that the instance runs on it."""
+        return signed_with(admin.token or "", self._get("auth_secret"))
+
+    def token_plan(self, admin: InfisicalAdmin) -> list[TokenPlan]:
+        """For each token km records, its identity and old token records.
+
+        Raises :class:`RuntimeError` naming an identity the organisation
+        lacks, before anything is minted.
+        """
+        by_name = {i.name: i for i in admin.list_identities(self._state()["org_id"])}
+        plan: list[TokenPlan] = []
+        for key, name in _TOKENS:
+            if not self._get(key):
+                continue
+            ident = by_name.get(name)
+            if ident is None:
+                raise RuntimeError(
+                    f"target {self.target_name!r}: {self._target_label()} records a {key} "
+                    f"but the organisation has no identity {name!r} to mint it for"
+                )
+            old = [t.id for t in admin.list_tokens(ident.id) if not t.revoked]
+            plan.append(TokenPlan(key=key, identity=ident, old_ids=old))
+        return plan
+
+    def reissue_tokens(self, admin: InfisicalAdmin, plan: list[TokenPlan]) -> None:
+        """Mint a token for each entry of ``plan``, each recorded the
+        moment Infisical issues it."""
+        for entry in plan:
+            token = admin.create_token(entry.identity.id, self.token_name())
+            self._set({entry.key: token.access_token})
+            sys.stderr.write(
+                f"  minted and recorded {entry.key} (identity {entry.identity.name!r})\n"
+            )
+
+    def check_tokens(self) -> None:
+        """Raise unless km's token reads the project's environments and
+        each token km records lists ``/`` in each of them."""
+        project_id, token = self._credentials()
+        with self._admin(token) as km:
+            project_envs = km.list_environments(project_id)
+        if not project_envs:  # a check that reads nothing proves nothing
+            raise RuntimeError(f"project {project_id} lists no environments to read")
+        for key, _name in _TOKENS:
+            recorded = self._get(key)
+            if not recorded:
+                continue
+            for env in project_envs:
+                try:
+                    with self._project_client(recorded, project_id, env) as client:
+                        client.list("/")
+                except RuntimeError as err:
+                    raise RuntimeError(f"{key} in env {env}: {err}") from err
+
+    def revoke_old_tokens(self, admin: InfisicalAdmin, plan: list[TokenPlan]) -> None:
+        """Revoke the token records that ``plan`` found live before km
+        minted the new ones. km lists no records after it mints, so a
+        mint cannot take an identity past what :meth:`token_plan` saw."""
+        for entry in plan:
+            for record_id in entry.old_ids:
+                admin.revoke_token(record_id)
+                sys.stderr.write(f"  revoked token record {record_id} ({entry.key})\n")
 
     def close(self) -> None:
         for c in self._clients.values():

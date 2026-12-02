@@ -1,8 +1,9 @@
 """Integration test: `km publish` takes an empty Infisical to complete (F-54 S-958).
 
 Brings up ``infisical/infisical:v0.165.16`` with its postgres and redis
-from ``test/infisical-empty.compose.yml``, under its own compose project
-name on a free port, so it never touches the dev stack. Against a
+from ``test/infisical-empty.compose.yml`` (``test/conftest.py``
+``infisical_instance``), under its own compose project name on a free
+port, so it never touches the dev stack. Against a
 fixture project whose target ``t`` is a rendered file followed by that
 Infisical, it checks:
 
@@ -24,16 +25,9 @@ project is removed with its volumes on teardown.
 from __future__ import annotations
 
 import argparse
-import base64
 import json
-import os
-import secrets
-import socket
-import subprocess
-import time
 from pathlib import Path
 
-import httpx
 import pytest
 import yaml
 
@@ -42,50 +36,11 @@ from km.infisical import InfisicalClient
 
 pytestmark = pytest.mark.integration
 
-COMPOSE_FILE = Path(__file__).resolve().parent / "infisical-empty.compose.yml"
-STARTUP_TIMEOUT_S = 300
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
 
 @pytest.fixture(scope="module")
-def infisical_host():
-    """An empty Infisical; yields its base URL, removes it afterwards."""
-    port = _free_port()
-    project = f"km-ensure-{os.getpid()}"
-    env = {
-        **os.environ,
-        "KM_ENSURE_PORT": str(port),
-        "KM_ENSURE_ENCRYPTION_KEY": secrets.token_hex(16),
-        "KM_ENSURE_AUTH_SECRET": base64.b64encode(secrets.token_bytes(32)).decode(),
-    }
-    compose = ["docker", "compose", "-p", project, "-f", str(COMPOSE_FILE)]
-    host = f"http://127.0.0.1:{port}"
-    try:
-        subprocess.run([*compose, "up", "-d", "--quiet-pull"], env=env, check=True)
-        deadline = time.monotonic() + STARTUP_TIMEOUT_S
-        while True:
-            try:
-                if httpx.get(f"{host}/api/status", timeout=3).status_code == 200:
-                    break
-            except httpx.HTTPError:
-                pass
-            if time.monotonic() > deadline:
-                logs = subprocess.run(
-                    [*compose, "logs", "--tail", "60", "infisical"],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                )
-                pytest.fail(f"Infisical did not start in {STARTUP_TIMEOUT_S}s:\n{logs.stdout}")
-            time.sleep(2)
-        yield host
-    finally:
-        subprocess.run([*compose, "down", "-v", "--remove-orphans"], env=env, check=False)
+def infisical_host(infisical_instance):
+    """An empty Infisical (test/conftest.py); yields its base URL."""
+    return infisical_instance.host
 
 
 CONFIG = """environments: [dev, test]

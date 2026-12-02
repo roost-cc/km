@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import base64
 import json
 
+import jwt
 import pytest
 from pytest_httpx import HTTPXMock
 
-from km.infisical import Identity, InfisicalAdmin, InfisicalClient
+from km.infisical import (
+    Identity,
+    InfisicalAdmin,
+    InfisicalClient,
+    RootKey,
+    RootKeyRotation,
+    Token,
+    TokenRecord,
+    signed_with,
+)
 
 
 @pytest.fixture
@@ -453,10 +464,240 @@ def test_admin_create_token(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> Non
     httpx_mock.add_response(
         url=f"{H}/api/v1/auth/token-auth/identities/i-9/tokens",
         method="POST",
-        json={"accessToken": "jwt-9", "expiresIn": 0},
+        json={"accessToken": "jwt-9", "expiresIn": 0, "tokenData": {"id": "t-9"}},
     )
-    assert admin.create_token("i-9", "km-local") == "jwt-9"
+    assert admin.create_token("i-9", "km-local") == Token(id="t-9", access_token="jwt-9")
     assert _body(httpx_mock.get_requests()[0]) == {"name": "km-local"}
+
+
+def test_admin_list_tokens_reads_every_page(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
+    first = [
+        {"id": f"t-{i}", "name": "km-local", "isAccessTokenRevoked": i == 0} for i in range(100)
+    ]
+    url = f"{H}/api/v1/auth/token-auth/identities/i-9/tokens"
+    httpx_mock.add_response(url=f"{url}?limit=100&offset=0", json={"tokens": first})
+    httpx_mock.add_response(
+        url=f"{url}?limit=100&offset=100",
+        json={"tokens": [{"id": "t-100", "name": "x", "isAccessTokenRevoked": False}]},
+    )
+    tokens = admin.list_tokens("i-9")
+    assert len(tokens) == 101
+    assert tokens[0] == TokenRecord(id="t-0", name="km-local", revoked=True)
+    assert tokens[100] == TokenRecord(id="t-100", name="x", revoked=False)
+
+
+@pytest.mark.parametrize("count", [0, 1, 99, 100, 101, 198, 199, 200, 201, 350])
+def test_admin_list_tokens_sees_every_record_or_raises(
+    admin: InfisicalAdmin, httpx_mock: HTTPXMock, count: int
+) -> None:
+    """Infisical accepts an offset of at most 100: km asks for offsets 0
+    and 100 only, and raises when it cannot see past the 200th record."""
+    url = f"{H}/api/v1/auth/token-auth/identities/i-9/tokens"
+    records = [
+        {"id": f"t-{i}", "name": "km-local", "isAccessTokenRevoked": False} for i in range(count)
+    ]
+    for offset in (0, 100):
+        if offset and count < 100:
+            break
+        httpx_mock.add_response(
+            url=f"{url}?limit=100&offset={offset}", json={"tokens": records[offset : offset + 100]}
+        )
+    if count < 200:
+        assert [t.id for t in admin.list_tokens("i-9")] == [r["id"] for r in records]
+    else:
+        with pytest.raises(RuntimeError, match="200 or more Token Auth token records"):
+            admin.list_tokens("i-9")
+    assert all("offset=200" not in str(r.url) for r in httpx_mock.get_requests())
+
+
+_LIVE = {"id": "t-1", "name": "km-local", "isAccessTokenRevoked": False}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},  # no `tokens`
+        {"tokens": None},
+        {"tokens": {"t-1": _LIVE}},  # not a list
+        [],  # not a mapping
+        {"tokens": [{**_LIVE, "isAccessTokenRevoked": "false"}]},
+        {"tokens": [{**_LIVE, "isAccessTokenRevoked": None}]},
+        {"tokens": [{k: v for k, v in _LIVE.items() if k != "isAccessTokenRevoked"}]},
+        {"tokens": [{**_LIVE, "id": None}]},
+        {"tokens": [{**_LIVE, "id": ""}]},
+        {"tokens": [{k: v for k, v in _LIVE.items() if k != "id"}]},
+        {"tokens": ["t-1"]},
+    ],
+)
+def test_admin_list_tokens_rejects_a_malformed_answer(
+    admin: InfisicalAdmin, httpx_mock: HTTPXMock, body
+) -> None:
+    """km revokes from this list, so a list it cannot trust is an error,
+    never an empty or a revoked record."""
+    httpx_mock.add_response(
+        url=f"{H}/api/v1/auth/token-auth/identities/i-9/tokens?limit=100&offset=0", json=body
+    )
+    with pytest.raises(RuntimeError, match="identity i-9"):
+        admin.list_tokens("i-9")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"rootKey": None},
+        {"rootKey": {"staged": None, "expiring": None}},  # no `active`
+        {"rootKey": {"active": None, "staged": None, "expiring": None}},
+        [],
+    ],
+)
+def test_admin_root_key_rejects_a_malformed_answer(
+    admin: InfisicalAdmin, httpx_mock: HTTPXMock, body
+) -> None:
+    httpx_mock.add_response(url=f"{H}/api/v1/admin/encryption/root-key", json=body)
+    with pytest.raises(RuntimeError, match="no `rootKey.active`"):
+        admin.root_key()
+
+
+_SECRET = base64.b64encode(b"s" * 32).decode()
+
+
+@pytest.mark.parametrize(
+    ("signer", "signed"),
+    [(_SECRET, True), (base64.b64encode(b"o" * 32).decode(), False), (_SECRET[:-2], False)],
+)
+def test_signed_with(signer: str, signed: bool) -> None:
+    token = jwt.encode({"authTokenType": "accessToken"}, signer, algorithm="HS256")
+    assert signed_with(token, _SECRET) is signed
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "not-a-jwt",
+        "",
+        jwt.encode({"a": 1}, _SECRET * 2, algorithm="HS512"),
+        jwt.encode({"a": 1}, None, algorithm="none"),
+    ],
+)
+def test_signed_with_raises_on_a_token_that_is_not_an_hs256_jwt(token: str) -> None:
+    with pytest.raises(RuntimeError, match="not an HS256 JWT"):
+        signed_with(token, _SECRET)
+
+
+def test_admin_revoke_token(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url=f"{H}/api/v1/auth/token-auth/tokens/t-1/revoke", method="POST", json={"message": "ok"}
+    )
+    admin.revoke_token("t-1")
+    # Infisical answers 500 to an empty body sent as JSON.
+    assert _body(httpx_mock.get_requests()[0]) == {}
+
+
+def _login_routes(httpx_mock: HTTPXMock, *, mfa: bool = False, super_admin: bool = True) -> None:
+    httpx_mock.add_response(
+        url=f"{H}/api/v3/auth/login", method="POST", json={"accessToken": "login-jwt"}
+    )
+    httpx_mock.add_response(
+        url=f"{H}/api/v3/auth/select-organization",
+        method="POST",
+        json={"token": "" if mfa else "org-jwt", "isMfaEnabled": mfa},
+    )
+    if not mfa:
+        httpx_mock.add_response(url=f"{H}/api/v1/user", json={"user": {"superAdmin": super_admin}})
+
+
+def test_admin_login_selects_the_organisation(httpx_mock: HTTPXMock) -> None:
+    _login_routes(httpx_mock)
+    with InfisicalAdmin(host=H) as anon:
+        assert anon.login("a@example.com", "pw", "org-1") == "org-jwt"
+    login, select, user = httpx_mock.get_requests()
+    assert _body(login) == {"email": "a@example.com", "password": "pw"}
+    assert "authorization" not in login.headers
+    assert _body(select) == {"organizationId": "org-1"}
+    assert select.headers["authorization"] == "Bearer login-jwt"
+    assert user.headers["authorization"] == "Bearer org-jwt"
+
+
+def test_admin_login_refuses_a_user_with_mfa(httpx_mock: HTTPXMock) -> None:
+    _login_routes(httpx_mock, mfa=True)
+    with InfisicalAdmin(host=H) as anon, pytest.raises(RuntimeError, match="a@example.com has MFA"):
+        anon.login("a@example.com", "pw", "org-1")
+
+
+def test_admin_login_refuses_a_user_who_is_not_an_instance_admin(httpx_mock: HTTPXMock) -> None:
+    _login_routes(httpx_mock, super_admin=False)
+    with (
+        InfisicalAdmin(host=H) as anon,
+        pytest.raises(RuntimeError, match="a@example.com is not an instance admin"),
+    ):
+        anon.login("a@example.com", "pw", "org-1")
+
+
+def test_admin_wait_ready(admin: InfisicalAdmin, httpx_mock: HTTPXMock, monkeypatch) -> None:
+    monkeypatch.setattr("km.infisical.time.sleep", lambda _s: None)
+    httpx_mock.add_response(url=f"{H}/api/status", status_code=503)
+    httpx_mock.add_response(url=f"{H}/api/status", json={})
+    admin.wait_ready(60)
+    assert len(httpx_mock.get_requests()) == 2
+
+
+def test_admin_wait_ready_times_out(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(url=f"{H}/api/status", status_code=503)
+    with pytest.raises(RuntimeError, match="not ready after 0s"):
+        admin.wait_ready(0)
+
+
+def test_admin_root_key(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url=f"{H}/api/v1/admin/encryption/root-key",
+        json={
+            "rootKey": {
+                "encryptionStrategy": "SOFTWARE",
+                "active": {"label": "a", "activatedAt": "2026-12-01T00:00:00Z"},
+                "staged": None,
+                "expiring": {"label": "e", "expiresAt": "2026-12-08T00:00:00Z"},
+            }
+        },
+    )
+    assert admin.root_key() == RootKey(
+        active_label="a",
+        staged_label=None,
+        expiring_label="e",
+        expiring_expires_at="2026-12-08T00:00:00Z",
+    )
+
+
+@pytest.mark.parametrize(
+    ("removes", "label"), [(None, None), ({"label": "e", "lastResolvedAt": None}, "e")]
+)
+def test_admin_rotate_root_key(
+    admin: InfisicalAdmin, httpx_mock: HTTPXMock, removes, label
+) -> None:
+    rotation = {"label": "n", "key": "k" * 32}
+    if removes:
+        rotation["removesExpiringKey"] = removes
+    httpx_mock.add_response(
+        url=f"{H}/api/v1/admin/encryption/root-key/rotations",
+        method="POST",
+        status_code=201,
+        json={"rotation": rotation},
+    )
+    assert admin.rotate_root_key() == RootKeyRotation(label="n", key="k" * 32, removes_label=label)
+    assert _body(httpx_mock.get_requests()[0]) == {"replaceStaged": True}
+
+
+def test_admin_rotate_root_key_on_an_hsm_instance_raises(
+    admin: InfisicalAdmin, httpx_mock: HTTPXMock
+) -> None:
+    httpx_mock.add_response(
+        url=f"{H}/api/v1/admin/encryption/root-key/rotations",
+        method="POST",
+        status_code=400,
+        json={"message": "This instance wraps its root key with an HSM"},
+    )
+    with pytest.raises(RuntimeError, match="400 .*HSM"):
+        admin.rotate_root_key()
 
 
 def test_admin_project_identities_and_add(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:

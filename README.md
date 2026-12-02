@@ -33,6 +33,8 @@ km resolves the active project by walking up until a directory containing
 | `km rotate [<slug>] [--force <group>]`                                        | Rotate stale or forced groups of every manifest, or of the one named by `<slug>`.                                            |
 | `km mfa <slug> [--no-copy]`                                                   | Print the current TOTP of manifest `<slug>`'s login and copy it to the clipboard. See [Logins](#logins).                     |
 | `km login <slug> [--no-open]`                                                 | Open manifest `<slug>`'s login `url`, then copy username, password or MFA token on keypress.                                 |
+| `km infisical rotate-encryption-key <target> [--execute]`                     | Rotate the target's Infisical `ENCRYPTION_KEY` (dry run by default). See [Infisical master keys](#infisical-master-keys).    |
+| `km infisical rotate-auth-secret <target> [--execute]`                        | Rotate the target's Infisical `AUTH_SECRET` and every token km records (dry run by default).                                 |
 
 `km login` and `km mfa` take the slug of any manifest with a `login:` block (inline or
 `from`) and read its effective login. An unknown slug, or a manifest without `login:`, is an
@@ -452,6 +454,77 @@ km publish local dev test --only synapse:roost_bot --execute
    secrets into the manifests, creates what is missing, writes every
    value.
 3. `km validate <target>` — verifies the target is in a valid state.
+
+## Infisical master keys
+
+An Infisical instance has two master keys: `ENCRYPTION_KEY` wraps its
+KMS root key, and `AUTH_SECRET` signs every token it issues. Both are
+per-target values. `km infisical rotate-encryption-key <target>` and
+`km infisical rotate-auth-secret <target>` rotate one key each, on the
+target's one `infisical` destination. Each is a dry run unless
+`--execute` is given.
+
+The commands need:
+
+- `values.encryption_key` and `values.auth_secret` on the `infisical`
+  destination: the `<slug>:<secret>` where each key is recorded (see
+  `config.example.yaml`). The target must list each slot's manifest.
+  Before any change, each command runs the publish dry run of each slot
+  it publishes, and stops if one fails.
+- `admin_email` on the destination, and `admin_password` and `org_id`
+  under `_publishers.infisical` in `targets/<target>.yaml` (`ensure`
+  records them when it bootstraps an instance). The user must be an
+  instance admin without MFA.
+- A destination that renders the server env file from those values,
+  with an `apply:` that restarts Infisical with it.
+
+`rotate-encryption-key`, in order:
+
+1. Logs in as the instance admin and prints the active, staged and
+   expiring root-key labels.
+2. Asks Infisical for a new key (it replaces a staged key that no
+   instance started with) and records it in the target file.
+3. Runs `km publish <target> --only <slug>:<secret> --execute` for the
+   key, which renders the server env file and restarts Infisical.
+4. Checks that the new key's label is active. The old key becomes
+   expiring: an instance can still start with it for
+   `KMS_ROOT_KEY_RETENTION_DAYS` (7 days by default).
+
+`rotate-auth-secret`, in order:
+
+1. Logs in and lists the identity of each token km records
+   (`admin_token`, `token`, `services_token`), and the live token
+   records of each identity. Infisical lists at most 200 records of an
+   identity, so with 200 or more the command stops here, before any
+   change. Each run adds one record to each identity, so a run at 199
+   records leaves 200. Infisical deletes revoked records at each full
+   hour: rerun the command after the next full hour.
+2. Records a new secret (base64 of 32 bytes), then publishes it as
+   above. Every token the instance issued before is then invalid.
+3. Logs in again and checks that Infisical signed the new login token
+   with the recorded secret, which proves that it runs on that secret;
+   if not, it stops. Then it mints a new token for each identity and
+   records each one at once, then publishes `values.services_token` (the
+   client env file).
+4. Checks that each token km records reads each env of the project,
+   then revokes the records that step 1 found live.
+
+After a good run, run `km validate <target>` and commit
+`targets/<target>.yaml`.
+
+Recovery: when a run stops, it exits 1 and names what is left to do.
+A rerun finishes the rotation: it logs in with the password, whichever
+secret the instance runs, and it replaces a staged key. When the key
+that the stopped run recorded is already active, a rerun of
+`rotate-encryption-key` finishes that run (publish, check) and creates
+no new key, so the expiring key stays usable. km records the key's label
+as `_publishers.infisical.root_key_label`, and the label a run saw
+active as `root_key_active`. To go back,
+restore `targets/<target>.yaml` from the credentials repo's history and
+run `km publish <target> --only <slug>:<secret> --execute`. Within the
+retention window Infisical starts on the old `ENCRYPTION_KEY`; with the
+old `AUTH_SECRET`, the old tokens work again until they are revoked.
+Two rotations of one target at once are not handled.
 
 ## Validity
 
