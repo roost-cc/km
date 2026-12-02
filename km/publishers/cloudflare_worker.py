@@ -44,6 +44,7 @@ import sys
 from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -60,13 +61,26 @@ API_BASE = "https://api.cloudflare.com/client/v4"
 _KNOWN_KEYS = frozenset({"account_id", "api_token"})
 
 
+def _is_segment(value: Any) -> bool:
+    """True when ``value`` can be one URL path segment: a non-empty
+    string other than ``.`` or ``..`` (:func:`_segment` encodes the rest)."""
+    return isinstance(value, str) and value not in ("", ".", "..")
+
+
+def _segment(value: str) -> str:
+    """``value`` percent-encoded as one URL path segment, so ``/``, ``?``
+    and ``#`` stay inside it."""
+    return quote(value, safe="")
+
+
 def _split_address(addr: Any) -> tuple[str, str] | None:
     """``(worker, VARIABLE)`` from ``<worker>/<VARIABLE>``; None unless
-    ``addr`` is a string with exactly one ``/`` and two non-empty parts."""
+    ``addr`` is a string with exactly one ``/``, a Worker name that is a
+    path segment (:func:`_is_segment`) and a non-empty variable."""
     if not isinstance(addr, str) or addr.count("/") != 1:
         return None
     worker, _, var = addr.partition("/")
-    return (worker, var) if worker and var else None
+    return (worker, var) if _is_segment(worker) and var else None
 
 
 def _env_pairs(section: Any, env: str) -> list[tuple[str, str, str]]:
@@ -95,9 +109,10 @@ class CloudflareWorkerPublisher(Publisher):
                 f"(known: {', '.join(sorted(_KNOWN_KEYS))})"
             )
         account_id = config.get("account_id")
-        if not isinstance(account_id, str) or not account_id:
+        if not _is_segment(account_id):
             raise ValueError(
-                "cloudflare_worker publisher: config.account_id is required (non-empty string)"
+                "cloudflare_worker publisher: config.account_id is required "
+                "(non-empty string, not `.` or `..`)"
             )
         try:
             token_ref = parse_secret_ref(config.get("api_token"))
@@ -145,7 +160,7 @@ class CloudflareWorkerPublisher(Publisher):
         """``result`` of one request on the Worker's secrets; RuntimeError
         naming the method, the Worker, the status and Cloudflare's error
         messages (never the token or a value) unless it succeeded."""
-        path = f"/accounts/{self._account_id}/workers/scripts/{worker}/secrets"
+        path = f"/accounts/{_segment(self._account_id)}/workers/scripts/{_segment(worker)}/secrets"
         try:
             resp = self._http().request(method, path, json=json)
         except httpx.HTTPError as err:

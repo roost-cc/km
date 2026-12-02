@@ -210,6 +210,49 @@ def test_transport_error_is_a_failed_write(
     assert "KEY-VALUE" not in err and TOKEN not in err
 
 
+@pytest.mark.parametrize(
+    ("account_id", "worker", "raw_path"),
+    [
+        ("acc", "paraph-tsa", "/accounts/acc/workers/scripts/paraph-tsa/secrets"),
+        ("acc", "worker?x=y", "/accounts/acc/workers/scripts/worker%3Fx%3Dy/secrets"),
+        ("acc", "a#b", "/accounts/acc/workers/scripts/a%23b/secrets"),
+        ("acc", "a b", "/accounts/acc/workers/scripts/a%20b/secrets"),
+        ("acc", "a%2Fb", "/accounts/acc/workers/scripts/a%252Fb/secrets"),
+        ("acc", "...", "/accounts/acc/workers/scripts/.../secrets"),
+        ("a/c?x", "w", "/accounts/a%2Fc%3Fx/workers/scripts/w/secrets"),
+    ],
+)
+@pytest.mark.parametrize("method", ["PUT", "GET"])
+def test_call_preserves_path_segments_and_redacts_echoed_secrets(
+    tmp_path: Path, httpx_mock: HTTPXMock, account_id: str, worker: str, raw_path: str, method: str
+) -> None:
+    """Path cases: the account ID and the Worker name each stay one
+    path segment, for the PUT of publish and the GET of collect."""
+    httpx_mock.add_response(json=_ok([]))
+    pub = _publisher(tmp_path)
+    pub._account_id = account_id
+    section = {"prod": {"signing_key": f"{worker}/V"}}
+    if method == "PUT":
+        assert _publish(pub, tmp_path, section=section).written == 1
+    else:
+        ref = ManifestRef(path=tmp_path / "m.yaml", secrets=SECRETS, section=section)
+        pub.collect(env="prod", manifests=[ref])
+    (req,) = httpx_mock.get_requests()
+    assert req.method == method
+    assert req.url.raw_path.decode() == "/client/v4" + raw_path
+
+
+@pytest.mark.parametrize("worker", [".", ".."])
+def test_dot_worker_is_not_an_address(worker: str) -> None:
+    assert "<worker>/<VARIABLE>" in _validate({"prod": {"signing_key": f"{worker}/V"}})[0]
+
+
+@pytest.mark.parametrize("account_id", [".", ".."])
+def test_dot_account_id_is_rejected(account_id: str) -> None:
+    with pytest.raises(ValueError, match="config.account_id"):
+        CloudflareWorkerPublisher({"account_id": account_id, "api_token": "a:b"})
+
+
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_unresolvable_token(tmp_path: Path, httpx_mock: HTTPXMock, dry_run: bool) -> None:
     pub = _publisher(tmp_path, token=None)
