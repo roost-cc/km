@@ -76,6 +76,7 @@ from km.publishers import (
     ManifestRef,
     Publisher,
     PublishResult,
+    describe_error,
 )
 
 _CONFIG_KEYS = ("files", "apply")
@@ -199,7 +200,7 @@ class YamlFilePublisher(Publisher):
             except (KeyError, IndexError, ValueError) as err:
                 raise ValueError(
                     f"yaml_file publisher: `files.{key}` may hold only the `{{env}}` "
-                    f"placeholder (got {raw!r}: {err!r})"
+                    f"placeholder (got {raw!r}: {describe_error(err)})"
                 ) from err
             paths[key] = raw
         apply = config.get("apply")
