@@ -23,7 +23,7 @@ import datetime as dt
 import io
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from ruamel.yaml import YAML
@@ -31,6 +31,9 @@ from ruamel.yaml import YAML
 from km import fileio
 from km._envexpand import expand as _expand_env_vars
 from km.manifest import TEMPLATE_FILENAMES
+
+if TYPE_CHECKING:
+    from km.targets import TargetValues
 
 # Top-level manifest keys whose sub-trees are NOT env-expanded. These
 # hold operator-controlled values where a literal ``$`` could be
@@ -81,6 +84,42 @@ def slug_path(manifests_dir: Path, ref: Any) -> Path | None:
         return None
     path = manifests_dir / f"{ref}.yaml"
     return path if path.name not in TEMPLATE_FILENAMES and path.is_file() else None
+
+
+def parse_secret_ref(raw: Any) -> tuple[str, str]:
+    """``(slug, secret)`` from a ``<manifest slug>:<secret>`` reference.
+
+    Raises :class:`ValueError` unless ``raw`` is a string with a
+    non-empty slug, one ``:`` and a non-empty secret name."""
+    slug, sep, secret = raw.partition(":") if isinstance(raw, str) else ("", "", "")
+    if not sep or not slug or not secret or ":" in secret:
+        raise ValueError(f"expected `<manifest slug>:<secret>` (got {raw!r})")
+    return slug, secret
+
+
+def read_secret_ref(manifests_dir: Path, ref: tuple[str, str], target: TargetValues | None) -> str:
+    """The value of the secret ``ref`` names: ``secrets.<secret>`` of
+    ``<manifests_dir>/<slug>.yaml`` as written (no env expansion, like
+    ``login.from``), with ``target``'s per-target values for that slug
+    laid over it. Raises :class:`ValueError` naming the reference, never
+    a value, when the manifest or the secret is absent or the value is
+    empty."""
+    slug, secret = ref
+    label = f"`{slug}:{secret}`"
+    path = slug_path(manifests_dir, slug)
+    data = None if path is None else read_raw(path)
+    if data is None:
+        raise ValueError(f"{label} names no manifest")
+    secrets = data.get("secrets")
+    secrets = dict(secrets) if isinstance(secrets, Mapping) else {}
+    if target is not None:
+        secrets, _ = target.overlay(slug, secrets)
+    if secret not in secrets:
+        raise ValueError(f"{label} names no secret of manifest `{slug}`")
+    value = secrets[secret]
+    if value is None or value == "":
+        raise ValueError(f"{label} is empty")
+    return str(value)
 
 
 def _inline_login_errors(login: Mapping, secrets: Any) -> list[str]:

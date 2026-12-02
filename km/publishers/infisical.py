@@ -18,6 +18,7 @@ from typing import Any
 from km import targets as targets_mod
 from km.generators import ALPHANUMERIC, random_string
 from km.infisical import Identity, InfisicalAdmin, InfisicalClient
+from km.manifest_io import parse_secret_ref
 from km.publishers import (
     CollectedEntry,
     CollectResult,
@@ -161,13 +162,13 @@ class InfisicalPublisher(Publisher):
                     f"infisical publisher: config.values.{key}: unknown key "
                     f"(one of {', '.join(_VALUE_KEYS)})"
                 )
-            slug, sep, secret = where.partition(":") if isinstance(where, str) else ("", "", "")
-            if not sep or not slug or not secret:
+            try:
+                self._values[key] = parse_secret_ref(where)
+            except ValueError as err:
                 raise ValueError(
                     f"infisical publisher: config.values.{key} must be "
                     f"`<manifest slug>:<secret>` (got {where!r})"
-                )
-            self._values[key] = (slug, secret)
+                ) from err
         self._clients: dict[str, InfisicalClient] = {}
         self._instance_ensured = False
         self._planned = False  # dry run: the project does not exist yet
