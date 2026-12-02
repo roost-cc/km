@@ -44,7 +44,7 @@ from pathlib import Path
 
 import yaml
 
-from km.errors import describe_error
+from km.errors import describe_error, load_yaml
 
 TEMPLATE_FILENAMES = frozenset({"_template.yaml"})
 
@@ -146,7 +146,7 @@ def enumerate_secret_addresses(
 
 def _read_manifest_file(file_path: Path) -> dict | None:
     raw = file_path.read_text(encoding="utf-8")
-    parsed = yaml.safe_load(raw)
+    parsed = load_yaml(yaml.safe_load, raw)
     if parsed is None or not isinstance(parsed, dict):
         return None
     return parsed

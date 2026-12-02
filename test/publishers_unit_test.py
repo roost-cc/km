@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 import yaml
 from _codec_errors import encode_error
-from _malformed_yaml import PYYAML_SHAPES, SECRET, SHAPES
+from _malformed_yaml import PYYAML_FAILURES, SECRET, text_and_ending
 
 from km import fileio
 from km import targets as targets_mod
@@ -1262,25 +1262,25 @@ def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(
 # --- a file that does not parse, and an exception's notes (F-176 S-1754) ---
 
 
-@pytest.mark.parametrize("shape", PYYAML_SHAPES)
+@pytest.mark.parametrize("shape", PYYAML_FAILURES)
 def test_publish_of_a_manifest_that_does_not_parse_prints_no_secret(
     tmp_path, monkeypatch, capsys, shape
 ):
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path)
-    text, where = SHAPES[shape]
+    text, ending = text_and_ending(shape)
     _write_manifest(proj, "g.yaml", text)
 
     assert _publish.run(_publish_args(proj, "dev")) == 1
     err = capsys.readouterr().err
     assert "error: manifests/g.yaml: YAML parse error: " in err
-    assert f"Error: {where}\n" in err
+    assert ending in err
     assert SECRET not in err
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("shape", PYYAML_SHAPES)
+@pytest.mark.parametrize("shape", PYYAML_FAILURES)
 def test_publish_with_a_targets_file_that_does_not_parse_prints_no_secret(
     tmp_path, monkeypatch, capsys, shape
 ):
@@ -1288,7 +1288,7 @@ def test_publish_with_a_targets_file_that_does_not_parse_prints_no_secret(
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path)
     _write_manifest(proj, "g.yaml", G_MANIFEST)
-    text, where = SHAPES[shape]
+    text, ending = text_and_ending(shape)
     (proj / "targets").mkdir()
     (proj / "targets" / "t.yaml").write_text(text)
 
@@ -1297,7 +1297,7 @@ def test_publish_with_a_targets_file_that_does_not_parse_prints_no_secret(
     assert exit_.value.code == 2
     err = capsys.readouterr().err
     assert f"error: {proj / 'targets' / 't.yaml'}: " in err
-    assert f"Error: {where}\n" in err
+    assert ending in err
     assert SECRET not in err
     assert fake.calls == []
 

@@ -44,7 +44,7 @@ import yaml
 
 from km._envexpand import expand as _expand_env_vars
 from km._envexpand import undefined as _undefined_env_vars
-from km.errors import describe_error
+from km.errors import describe_error, load_yaml
 from km.manifest import TEMPLATE_FILENAMES
 
 CONFIG_FILENAME = "config.yaml"
@@ -224,8 +224,7 @@ def _fail(path: Path, msg: str) -> None:
 def load(config_path: str | Path) -> LoadedConfig:
     path = Path(config_path).resolve()
     try:
-        with path.open("r", encoding="utf-8") as f:
-            raw = yaml.safe_load(f)
+        raw = load_yaml(yaml.safe_load, path.read_text(encoding="utf-8"))
     except OSError as e:
         sys.stderr.write(f"Failed to read config from {path}: {describe_error(e)}\n")
         raise SystemExit(2) from e

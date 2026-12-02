@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from _malformed_yaml import PYYAML_SHAPES, SECRET, SHAPES
+from _malformed_yaml import PYYAML_FAILURES, SECRET, text_and_ending
 
 from km.commands import _rotate
 from km.commands._rotate import _due_groups
@@ -442,14 +442,14 @@ def test_run_single_malformed_login_fails_without_writing(
     assert manifest.read_text() == body
 
 
-@pytest.mark.parametrize("shape", PYYAML_SHAPES)
+@pytest.mark.parametrize("shape", PYYAML_FAILURES)
 @pytest.mark.parametrize(("slug", "rc"), [("x", 2), (None, 1)], ids=["single", "batch"])
 def test_a_manifest_that_does_not_parse_is_reported_without_its_secret(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], shape: str, slug: str | None, rc: int
 ) -> None:
     """F-176: the error names the YAML error's type and line, never the text it quotes."""
     proj = _make_project(tmp_path)
-    text, where = SHAPES[shape]
+    text, ending = text_and_ending(shape)
     (proj / "manifests" / "x.yaml").write_text(text)
 
     assert _rotate.run(_make_args(slug=slug, config=str(_config_path(proj)))) == rc
@@ -457,7 +457,7 @@ def test_a_manifest_that_does_not_parse_is_reported_without_its_secret(
     err = capsys.readouterr().err
     assert SECRET not in err
     assert "x.yaml: yaml parse error: " in err
-    assert f"Error: {where}\n" in err
+    assert ending in err
 
 
 def test_run_single_ed25519_producer_writes_private_key(tmp_path: Path) -> None:

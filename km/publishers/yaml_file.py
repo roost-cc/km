@@ -70,7 +70,7 @@ import jsonpath_rfc9535 as jsonpath
 from ruamel.yaml import YAML
 
 from km import fileio
-from km.errors import describe_error
+from km.errors import describe_error, load_yaml
 from km.publishers import (
     CollectedEntry,
     CollectResult,
@@ -116,7 +116,7 @@ def _round_trip(text: str) -> YAML:
 def _load(path: Path) -> tuple[Any, YAML]:
     text = path.read_text(encoding="utf-8")
     yaml = _round_trip(text)
-    return yaml.load(text), yaml
+    return load_yaml(yaml.load, text), yaml
 
 
 def _dump(yaml: YAML, data: Any, stream: Any) -> None:
@@ -437,7 +437,7 @@ class YamlFilePublisher(Publisher):
                         originals[path] = path.read_text(encoding="utf-8")
                         modes[path] = stat.S_IMODE(path.stat().st_mode)
                         yaml = _round_trip(originals[path])
-                        data = yaml.load(originals[path])
+                        data = load_yaml(yaml.load, originals[path])
                         # Re-check what publish checked: a concurrent write
                         # can make a query match more nodes, or two queries
                         # meet on one node.

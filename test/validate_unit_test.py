@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from _malformed_yaml import PYYAML_SHAPES, SECRET, SHAPES
+from _malformed_yaml import FAILURES, PYYAML_FAILURES, SECRET, text_and_ending
 
 from km.commands._validate import _validate_file
 from km.config import Directories, LoadedConfig
@@ -252,13 +252,13 @@ def _validate_yaml_file_target(
     return rc, captured.out + captured.err
 
 
-@pytest.mark.parametrize("shape", PYYAML_SHAPES)
+@pytest.mark.parametrize("shape", PYYAML_FAILURES)
 @pytest.mark.parametrize("slug", ["x", "unlisted"])
 def test_validate_reports_a_manifest_that_does_not_parse_without_its_secret(
     tmp_path: Path, monkeypatch, capsys, shape: str, slug: str
 ) -> None:
     """F-176: listed or not, the error gives the YAML error's type and line."""
-    text, where = SHAPES[shape]
+    text, ending = text_and_ending(shape)
     manifests = {"x": _YAML_FILE_MANIFEST, slug: text}
     rc, output = _validate_yaml_file_target(
         tmp_path, monkeypatch, capsys, manifests, "k: v\n", schema_only=True
@@ -266,23 +266,23 @@ def test_validate_reports_a_manifest_that_does_not_parse_without_its_secret(
     assert rc == 1, output
     assert SECRET not in output
     assert f"{slug}.yaml: YAML parse error: " in output
-    assert f"Error: {where}\n" in output
+    assert ending in output
 
 
-@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("shape", FAILURES)
 def test_validate_reports_a_yaml_file_target_file_that_does_not_parse_without_its_secret(
     tmp_path: Path, monkeypatch, capsys, shape: str
 ) -> None:
     """F-176: `collect` reads the target file, and its YAML error gives its
     type and line, never the text it quotes."""
-    text, where = SHAPES[shape]
+    text, ending = text_and_ending(shape)
     rc, output = _validate_yaml_file_target(
         tmp_path, monkeypatch, capsys, {"x": _YAML_FILE_MANIFEST}, text
     )
     assert rc != 0, output
     assert SECRET not in output
     assert "collect failed — " in output
-    assert f"Error: {where}" in output
+    assert ending in output
 
 
 def test_km_account_publisher_is_unknown(tmp_path: Path) -> None:

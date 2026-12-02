@@ -6,15 +6,43 @@ quotes the text it could not encode, and a YAML error quotes the source
 lines and values it could not parse. Every place in km that prints an
 exception, or builds a new exception's message from one, calls
 :func:`describe_error` instead of formatting the exception itself.
+
+A YAML library can also fail with an error that is not a YAML error, and
+that error's text quotes the value too (``!!int x`` raises a
+``ValueError``). km loads every YAML text through :func:`load_yaml`, which
+turns such an error into a :class:`YAMLLoadError` that holds no text.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
 
 import ruamel.yaml.error
 import yaml
 
 _CODEC_ERRORS = (UnicodeEncodeError, UnicodeDecodeError, UnicodeTranslateError)
 _YAML_ERRORS = (yaml.YAMLError, ruamel.yaml.error.YAMLError)
+
+
+class YAMLLoadError(yaml.YAMLError, ruamel.yaml.error.YAMLError):
+    """A YAML text failed to load with an error that is not a YAML error.
+
+    It is a PyYAML and a ruamel ``YAMLError`` both, so a handler for
+    either library's errors catches it. It has no message and no problem
+    mark, so :func:`describe_error` gives its type alone."""
+
+
+def load_yaml(load: Callable[[str], Any], text: str) -> Any:
+    """``load(text)`` with a PyYAML or ruamel load function. A YAML error
+    passes unchanged; any other failure is raised as :class:`YAMLLoadError`
+    without its cause, whose text can quote a value of ``text``."""
+    try:
+        return load(text)
+    except _YAML_ERRORS:
+        raise
+    except Exception:
+        raise YAMLLoadError from None
 
 
 def describe_error(err: BaseException) -> str:
@@ -47,4 +75,4 @@ def describe_error(err: BaseException) -> str:
     return text
 
 
-__all__ = ["describe_error"]
+__all__ = ["YAMLLoadError", "describe_error", "load_yaml"]

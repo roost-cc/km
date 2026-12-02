@@ -559,6 +559,8 @@ def test_km_login_missing_manifests_dir(project: Path, capsys) -> None:
         ("account: {id: me}\n", "`account:` was renamed to `login:`"),
         (_manifest("{id: me, hint: hunter2}"), "unknown key(s) hint"),
         (_manifest("{from: nope}"), "`login.from` names no manifest"),
+        ("login: {id: !!int hunter2}\n", "YAMLLoadError"),
+        ("login: {id: !!bool hunter2}\n", "YAMLLoadError"),
     ],
 )
 def test_km_login_malformed_login_names_keys_not_values(

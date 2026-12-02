@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 import pytest
-from _malformed_yaml import SECRET, SHAPES
+from _malformed_yaml import FAILURES, SECRET, SHAPES, text_and_ending
 
 from km.commands import _publish as publish_cmd
 from km.publishers import ManifestRef
@@ -873,17 +873,17 @@ def _one_secret_project(tmp_path: Path, target_text: str, value: str = "new"):
     )
 
 
-@pytest.mark.parametrize("shape", list(SHAPES))
+@pytest.mark.parametrize("shape", FAILURES)
 def test_publish_to_a_target_file_that_does_not_parse_prints_no_secret(
     tmp_path: Path, shape: str, capsys
 ) -> None:
-    text, where = SHAPES[shape]
+    text, ending = text_and_ending(shape)
     proj, out, marker = _one_secret_project(tmp_path, text)
 
     assert _run_publish(proj) == 1
     err = capsys.readouterr().err
     assert f"ERROR writing {out / 't.dev.yaml'} (env=dev): " in err
-    assert f"Error: {where}\n" in err
+    assert ending in err
     assert "env=dev: no yaml_file written (a write failed)\n" in err
     assert SECRET not in err
     assert (out / "t.dev.yaml").read_text() == text

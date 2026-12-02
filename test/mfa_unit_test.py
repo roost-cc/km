@@ -156,6 +156,8 @@ def test_slug_cannot_escape(project: Path, capsys, name: str) -> None:
     [
         ("- a\n- b\n", "not a YAML mapping"),
         ("login: [\n", "ParserError: line 2, column 1"),
+        ("login: {mfa: !!int '!!not-base32!!'}\n", "YAMLLoadError"),
+        ("login: {mfa: !!bool '!!not-base32!!'}\n", "YAMLLoadError"),
         (_login("{mfa: 123456}"), "`login.mfa` must be a string"),
         (_login("{mfa: x, password: y}"), "unknown key(s) password"),
         ("account: {mfa: x}\n", "`account:` was renamed to `login:`"),

@@ -65,7 +65,7 @@ import psycopg
 from psycopg import sql
 from ruamel.yaml import YAML, YAMLError
 
-from km.errors import describe_error
+from km.errors import describe_error, load_yaml
 from km.publishers import (
     CollectedEntry,
     CollectResult,
@@ -85,7 +85,7 @@ def _read_login_file(env: str, path: str) -> tuple[str, str | None]:
     """The ``(user, password)`` a ``login_file`` holds; RuntimeError
     naming the file unless it is a mapping with a non-empty ``user``."""
     try:
-        data = YAML(typ="safe").load(Path(path).read_text(encoding="utf-8"))
+        data = load_yaml(YAML(typ="safe").load, Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError as err:
         raise RuntimeError(
             f"postgresql publisher: env={env} login_file {path} does not exist "

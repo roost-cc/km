@@ -11,12 +11,14 @@ import ruamel.yaml.error
 import yaml
 from _codec_errors import SECRET as _SECRET
 from _codec_errors import decode_error, encode_error
-from _malformed_yaml import PYYAML_SHAPES
+from _malformed_yaml import PYYAML_SHAPES, TAGGED
 from _malformed_yaml import SECRET as _YAML_SECRET
 from _malformed_yaml import SHAPES as _SHAPES
 
 import km
-from km.errors import describe_error
+from km import config, manifest, manifest_io, targets
+from km.errors import YAMLLoadError, describe_error, load_yaml
+from km.publishers import postgresql, yaml_file
 
 _LOADERS = {"pyyaml": yaml.safe_load, "ruamel": lambda text: ruamel.yaml.YAML().load(text)}
 
@@ -69,6 +71,113 @@ def test_a_yaml_error_gives_its_type_line_and_column_and_never_the_text_it_quote
 @pytest.mark.parametrize("cls", [yaml.YAMLError, ruamel.yaml.error.YAMLError])
 def test_a_yaml_error_without_a_problem_mark_gives_its_type_alone(cls):
     assert describe_error(cls(f"bad value {_YAML_SECRET}")) == cls.__name__
+
+
+_ALL_LOADERS = {**_LOADERS, "ruamel-safe": lambda text: ruamel.yaml.YAML(typ="safe").load(text)}
+
+
+@pytest.mark.parametrize("lib", _ALL_LOADERS)
+@pytest.mark.parametrize("shape", TAGGED)
+def test_load_yaml_raises_a_failure_that_is_not_a_yaml_error_without_its_text(lib, shape):
+    load = _ALL_LOADERS[lib]
+    with pytest.raises(Exception) as raw:  # noqa: PT011
+        load(TAGGED[shape])
+    assert _YAML_SECRET in str(raw.value)  # the library's own text quotes it
+
+    with pytest.raises(YAMLLoadError) as info:
+        load_yaml(load, TAGGED[shape])
+
+    err = info.value
+    assert isinstance(err, yaml.YAMLError) and isinstance(err, ruamel.yaml.error.YAMLError)
+    assert describe_error(err) == "YAMLLoadError"
+    assert err.__cause__ is None and err.__suppress_context__
+
+
+@pytest.mark.parametrize("lib", ["pyyaml", "ruamel"])
+def test_load_yaml_passes_a_yaml_error_unchanged(lib):
+    text = _SHAPES["scan error"][0]
+    with pytest.raises(type(_yaml_error(lib, text))):
+        load_yaml(_LOADERS[lib], text)
+
+
+# Every function in km that loads a YAML file, called on the file `path`.
+_LOAD_SITES = {
+    "config.load": config.load,
+    "manifest._read_manifest_file": manifest._read_manifest_file,
+    "manifest_io.load_manifest": manifest_io.load_manifest,
+    "manifest_io.read_raw": manifest_io.read_raw,
+    "manifest_io.write_secrets": lambda path: manifest_io.write_secrets(path, "g", {"k": "v"}),
+    "postgresql._read_login_file": lambda path: postgresql._read_login_file("dev", str(path)),
+    "targets.load": lambda path: targets.load(path.parent, ".", path.stem),
+    "yaml_file._load": yaml_file._load,
+}
+
+
+@pytest.mark.parametrize("site", _LOAD_SITES)
+@pytest.mark.parametrize("shape", TAGGED)
+def test_a_yaml_load_failure_that_is_not_a_yaml_error_prints_no_value(
+    tmp_path, capsys, site, shape
+):
+    path = tmp_path / "f.yaml"
+    path.write_text(TAGGED[shape])
+    result = out = None
+    try:
+        result = _LOAD_SITES[site](path)
+    except SystemExit:
+        out = ""
+    except Exception as err:  # noqa: BLE001
+        out = describe_error(err)
+    out = (out or "") + capsys.readouterr().err
+    assert _YAML_SECRET not in out
+    if site == "manifest_io.read_raw":
+        assert result is None
+    else:
+        assert "YAMLLoadError" in out
+
+
+_YAML_LOAD_FUNCS = {"load", "load_all", "safe_load", "safe_load_all", "full_load", "unsafe_load"}
+
+
+def _direct_yaml_loads(source: str) -> list[int]:
+    """The lines that call a PyYAML or ruamel load function directly
+    (``yaml.safe_load(…)``, ``yaml.load(…)``, ``YAML(…).load(…)``), not
+    through load_yaml."""
+    lines = set()
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        obj = node.func.value
+        if node.func.attr in _YAML_LOAD_FUNCS and (
+            (isinstance(obj, ast.Name) and obj.id == "yaml")
+            or (isinstance(obj, ast.Call) and getattr(obj.func, "id", None) == "YAML")
+        ):
+            lines.add(node.lineno)
+    return sorted(lines)
+
+
+def test_no_km_module_loads_yaml_except_through_load_yaml():
+    offenders = [
+        f"{path.relative_to(_KM_DIR.parent)}:{line}"
+        for path in sorted(_KM_DIR.rglob("*.py"))
+        if path != _KM_DIR / "errors.py"
+        for line in _direct_yaml_loads(path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []
+
+
+@pytest.mark.parametrize(
+    "source, flagged",
+    [
+        ("yaml.safe_load(text)", [1]),
+        ("yaml.load(f)", [1]),
+        ('YAML(typ="safe").load(text)', [1]),
+        ("load_yaml(yaml.safe_load, text)", []),
+        ("load_yaml(yaml.load, text)", []),
+        ("targets_mod.load(d, t, n)", []),
+    ],
+)
+def test_the_yaml_load_guard_flags_a_direct_load(source, flagged):
+    assert _direct_yaml_loads(source) == flagged
 
 
 def test_a_yaml_error_with_notes_gives_them_after_its_mark():

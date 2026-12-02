@@ -45,7 +45,7 @@ from typing import Any
 import yaml
 
 from km import fileio
-from km.errors import describe_error
+from km.errors import describe_error, load_yaml
 
 PUBLISHERS_KEY = "_publishers"
 
@@ -100,7 +100,7 @@ def load(project_dir: Path, targets_dir: str, name: str) -> TargetValues:
     if not path.is_file():
         return out
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = load_yaml(yaml.safe_load, path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as e:
         sys.stderr.write(f"error: {path}: {describe_error(e)}\n")
         raise SystemExit(2) from e

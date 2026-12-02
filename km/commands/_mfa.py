@@ -19,7 +19,7 @@ import yaml
 from km import clipboard, logins, otp
 from km.config import load as load_config
 from km.config import resolve_config_path
-from km.errors import describe_error
+from km.errors import describe_error, load_yaml
 from km.manifest_io import effective_login
 from km.project import resolve_project
 
@@ -49,7 +49,7 @@ def run(
         return _error(logins.unknown_message(slug, manifests_dir, _HAS_MFA, _KIND))
 
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = load_yaml(yaml.safe_load, path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return _error(f"{path}: cannot read file")
     except yaml.YAMLError as err:
