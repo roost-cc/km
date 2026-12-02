@@ -14,8 +14,23 @@ from typing import Any
 from urllib.parse import quote, urlencode, urljoin
 
 import httpx
+import jwt
 
 ALREADY_EXISTS_RE = re.compile(r"already exists", re.IGNORECASE)
+
+
+def signed_with(token: str, secret: str) -> bool:
+    """Whether ``secret`` signed the JWT ``token``. Infisical signs every
+    token it issues with its ``AUTH_SECRET`` (HS256), so a token it issues
+    now shows which secret it runs on. Raises :class:`RuntimeError` when
+    ``token`` is not an HS256 JWT."""
+    try:
+        jwt.PyJWS().decode(token, secret, algorithms=["HS256"])
+    except jwt.InvalidSignatureError:
+        return False
+    except jwt.PyJWTError as err:
+        raise RuntimeError(f"Infisical's token is not an HS256 JWT: {err}") from err
+    return True
 
 
 @dataclass
@@ -366,6 +381,7 @@ class InfisicalAdmin:
 
     def __init__(self, *, host: str, token: str | None = None) -> None:
         self.host = host.rstrip("/")
+        self.token = token
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -578,18 +594,6 @@ class InfisicalAdmin:
         if not (user.get("user") or {}).get("superAdmin"):
             raise RuntimeError(f"{email} is not an instance admin of {self.host}")
         return token
-
-    def refuses_token(self) -> bool:
-        """Whether Infisical refuses this client's user token: ``GET
-        /api/v1/user`` answers 401 or 403. Infisical refuses a token that
-        another ``AUTH_SECRET`` signed (v0.165.16 answers 403 "invalid
-        signature")."""
-        res = self._client.get(self._url("/api/v1/user"))
-        if res.status_code in (401, 403):
-            return True
-        if res.status_code >= 400:
-            raise RuntimeError(f"Failed to read the user: {res.status_code} {res.text}")
-        return False
 
     def wait_ready(self, timeout_s: float) -> None:
         """Poll ``GET /api/status`` until it answers 200."""

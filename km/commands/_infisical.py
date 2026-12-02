@@ -201,14 +201,14 @@ def _rotate_auth_secret(args: argparse.Namespace, ld: LoadedDestination) -> int:
             )
             return 1
         pub.wait_ready()
-        if not before.refuses_token():
+    with pub.admin_login() as admin:  # the earlier login token is now invalid
+        if not pub.runs_recorded_auth_secret(admin):
             sys.stderr.write(
-                "error: Infisical still accepts a token from before the restart, so it does not "
-                "run on the new AUTH_SECRET; check that `apply` restarts it with the rendered "
-                "file, then rerun this command; nothing minted or revoked\n"
+                "error: Infisical signs a new login token with another secret, so it does not "
+                "run on the recorded AUTH_SECRET; check that `apply` restarts it with the "
+                "rendered file, then rerun this command; nothing minted or revoked\n"
             )
             return 1
-    with pub.admin_login() as admin:  # the earlier login token is now invalid
         pub.reissue_tokens(admin, plan)
         if services and _publish_value(args, services, execute=True) != 0:
             sys.stderr.write(

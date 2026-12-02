@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 
+import jwt
 import pytest
 from pytest_httpx import HTTPXMock
 
@@ -15,6 +17,7 @@ from km.infisical import (
     RootKeyRotation,
     Token,
     TokenRecord,
+    signed_with,
 )
 
 
@@ -556,20 +559,30 @@ def test_admin_root_key_rejects_a_malformed_answer(
         admin.root_key()
 
 
-@pytest.mark.parametrize(("status", "refused"), [(200, False), (401, True), (403, True)])
-def test_admin_refuses_token(
-    admin: InfisicalAdmin, httpx_mock: HTTPXMock, status: int, refused: bool
-) -> None:
-    httpx_mock.add_response(url=f"{H}/api/v1/user", status_code=status, json={})
-    assert admin.refuses_token() is refused
+_SECRET = base64.b64encode(b"s" * 32).decode()
 
 
-def test_admin_refuses_token_raises_on_another_error(
-    admin: InfisicalAdmin, httpx_mock: HTTPXMock
-) -> None:
-    httpx_mock.add_response(url=f"{H}/api/v1/user", status_code=500, text="boom")
-    with pytest.raises(RuntimeError, match="500 boom"):
-        admin.refuses_token()
+@pytest.mark.parametrize(
+    ("signer", "signed"),
+    [(_SECRET, True), (base64.b64encode(b"o" * 32).decode(), False), (_SECRET[:-2], False)],
+)
+def test_signed_with(signer: str, signed: bool) -> None:
+    token = jwt.encode({"authTokenType": "accessToken"}, signer, algorithm="HS256")
+    assert signed_with(token, _SECRET) is signed
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "not-a-jwt",
+        "",
+        jwt.encode({"a": 1}, _SECRET * 2, algorithm="HS512"),
+        jwt.encode({"a": 1}, None, algorithm="none"),
+    ],
+)
+def test_signed_with_raises_on_a_token_that_is_not_an_hs256_jwt(token: str) -> None:
+    with pytest.raises(RuntimeError, match="not an HS256 JWT"):
+        signed_with(token, _SECRET)
 
 
 def test_admin_revoke_token(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:

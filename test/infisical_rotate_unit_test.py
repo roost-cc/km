@@ -535,7 +535,7 @@ def test_auth_secret_stops_when_the_restart_keeps_the_old_secret(rig, capsys) ->
     old = _recorded_tokens(proj)
     recorder.restart = False
     assert _run(proj, "rotate-auth-secret", execute=True) == 1
-    assert "still accepts a token from before the restart" in capsys.readouterr().err
+    assert "does not run on the recorded AUTH_SECRET" in capsys.readouterr().err
     assert admin.auth_secret == "secret-0"
     assert not any(c.startswith(("token", "revoke")) for c in admin.calls)
     assert _recorded_tokens(proj) == old
@@ -544,6 +544,50 @@ def test_auth_secret_stops_when_the_restart_keeps_the_old_secret(rig, capsys) ->
     assert _run(proj, "rotate-auth-secret", execute=True) == 0
     assert admin.auth_secret == _target(proj).manifests["infisical-server"]["auth_secret"]
     _assert_reissued(proj, admin)
+
+
+def _old_login_expires(monkeypatch, admin: FakeAdmin) -> None:
+    """Infisical refuses the login token from before the publish for
+    another cause (it expired), but runs on the old secret."""
+    real = InfisicalPublisher.wait_ready
+
+    def wait_ready(self):
+        admin.user_tokens.clear()
+        return real(self)
+
+    monkeypatch.setattr(InfisicalPublisher, "wait_ready", wait_ready)
+
+
+def _old_tokens_revoked(monkeypatch, admin: FakeAdmin) -> None:
+    """Every token from before the publish is refused (revoked by hand),
+    but Infisical runs on the old secret."""
+    real = InfisicalPublisher.wait_ready
+
+    def wait_ready(self):
+        admin.user_tokens.clear()
+        admin.tokens.clear()
+        return real(self)
+
+    monkeypatch.setattr(InfisicalPublisher, "wait_ready", wait_ready)
+
+
+@pytest.mark.parametrize("refuse_old", [None, _old_login_expires, _old_tokens_revoked])
+def test_auth_secret_needs_proof_that_infisical_runs_the_recorded_secret(
+    rig, monkeypatch, capsys, refuse_old
+) -> None:
+    """Without a restart, no refusal of an old token counts as proof: km
+    stops before it mints or revokes, whatever else refuses old tokens."""
+    proj, admin, recorder = rig
+    recorder.restart = False
+    if refuse_old:
+        refuse_old(monkeypatch, admin)
+
+    assert _run(proj, "rotate-auth-secret", execute=True) == 1
+
+    assert "does not run on the recorded AUTH_SECRET" in capsys.readouterr().err
+    assert admin.auth_secret == "secret-0"
+    assert _target(proj).manifests["infisical-server"]["auth_secret"] != "secret-0"
+    assert not any(c.startswith(("token", "revoke")) for c in admin.calls)
 
 
 def test_auth_secret_rerun_after_the_publish_fails(rig, capsys) -> None:

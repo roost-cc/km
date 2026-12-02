@@ -23,6 +23,7 @@ from km.infisical import (
     InfisicalAdmin,
     InfisicalClient,
     RootKeyRotation,
+    signed_with,
 )
 from km.publishers import (
     CollectedEntry,
@@ -622,6 +623,11 @@ class InfisicalPublisher(Publisher):
 
     def record_auth_secret(self, value: str) -> None:
         self._set({"auth_secret": value})
+
+    def runs_recorded_auth_secret(self, admin: InfisicalAdmin) -> bool:
+        """Whether Infisical signed ``admin``'s login token with the
+        recorded ``AUTH_SECRET``: proof that the instance runs on it."""
+        return signed_with(admin.token or "", self._get("auth_secret"))
 
     def token_plan(self, admin: InfisicalAdmin) -> list[TokenPlan]:
         """For each token km records, its identity and old token records.

@@ -11,7 +11,11 @@ which outlive the secret, as Infisical's do.
 
 from __future__ import annotations
 
+import warnings
 from typing import Any
+
+import jwt
+from jwt.warnings import InsecureKeyLengthWarning
 
 from km.infisical import (
     Bootstrap,
@@ -94,7 +98,10 @@ class FakeAdmin:
             raise RuntimeError(f"{email} has MFA, so Infisical issues km no token")
         if not user["super_admin"]:
             raise RuntimeError(f"{email} is not an instance admin")
-        token = f"user-{len(self.user_tokens)}-{self.auth_secret}"
+        # Signed with the secret the instance runs on, as Infisical's are.
+        with warnings.catch_warnings():  # the first secret is a short label
+            warnings.simplefilter("ignore", InsecureKeyLengthWarning)
+            token = jwt.encode({"n": len(self.user_tokens)}, self.auth_secret, algorithm="HS256")
         self.user_tokens.add(token)
         return token
 
@@ -219,7 +226,7 @@ _UNAUTHENTICATED = frozenset({"is_initialized", "bootstrap", "login", "wait_read
 class _Session:
     def __init__(self, fake: FakeAdmin, token: str | None) -> None:
         self._fake = fake
-        self._token = token
+        self.token = token  # as InfisicalAdmin.token
 
     def __enter__(self):
         return self
@@ -230,18 +237,15 @@ class _Session:
     def close(self) -> None:
         pass
 
-    def refuses_token(self) -> bool:
-        return self._token not in self._fake.tokens and self._token not in self._fake.user_tokens
-
     def __getattr__(self, name: str) -> Any:
         attr = getattr(self._fake, name)
         if name in _UNAUTHENTICATED or not callable(attr):
             return attr
 
         def call(*args: Any, **kw: Any) -> Any:
-            if self._token is None:
+            if self.token is None:
                 raise RuntimeError(f"401 {name} needs a token")
-            self._fake.authorize(self._token)
+            self._fake.authorize(self.token)
             return attr(*args, **kw)
 
         return call

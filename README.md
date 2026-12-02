@@ -496,12 +496,12 @@ The commands need:
    records of each identity. Infisical lists at most 200 records of an
    identity, so with 200 or more the command stops here.
 2. Records a new secret (base64 of 32 bytes), then publishes it as
-   above. Every token the instance issued before is then invalid: the
-   command checks that Infisical refuses its login token from step 1,
-   and stops if Infisical still accepts it.
-3. Logs in again, mints a new token for each identity and records each
-   one at once, then publishes `values.services_token` (the client env
-   file).
+   above. Every token the instance issued before is then invalid.
+3. Logs in again and checks that Infisical signed the new login token
+   with the recorded secret, which proves that it runs on that secret;
+   if not, it stops. Then it mints a new token for each identity and
+   records each one at once, then publishes `values.services_token` (the
+   client env file).
 4. Checks that each token km records reads each env of the project,
    then revokes the records that step 1 found live.
 
