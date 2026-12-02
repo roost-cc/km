@@ -52,6 +52,7 @@ from urllib.parse import quote
 import httpx
 
 from km.errors import describe_error
+from km.http_auth import header_token
 from km.manifest_io import parse_secret_ref, read_secret_ref
 from km.publishers import (
     CollectedEntry,
@@ -190,13 +191,8 @@ class CloudflareWorkerPublisher(Publisher):
             raise RuntimeError(
                 f"cloudflare_worker publisher: api_token {describe_error(err)}"
             ) from err
-        if not all("!" <= c <= "~" for c in token):
-            slug, secret = self._token_ref
-            raise RuntimeError(
-                f"cloudflare_worker publisher: api_token `{slug}:{secret}` holds a character "
-                "that is not visible ASCII"
-            )
-        return token
+        slug, secret = self._token_ref
+        return header_token(token, f"cloudflare_worker publisher: api_token `{slug}:{secret}`")
 
     def _http(self) -> httpx.Client:
         if self._client is None:
