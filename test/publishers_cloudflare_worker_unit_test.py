@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -251,6 +252,58 @@ def test_dot_worker_is_not_an_address(worker: str) -> None:
 def test_dot_account_id_is_rejected(account_id: str) -> None:
     with pytest.raises(ValueError, match="config.account_id"):
         CloudflareWorkerPublisher({"account_id": account_id, "api_token": "a:b"})
+
+
+def _echo(request: httpx.Request) -> str:
+    """An error text that echoes the request's value and token."""
+    value = json.loads(request.content)["text"] if request.content else ""
+    return f"rejected {value} and {request.headers['Authorization']}"
+
+
+def _echo_error(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(400, json={"success": False, "errors": [{"message": _echo(request)}]})
+
+
+def _echo_exception(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError(_echo(request))
+
+
+@pytest.mark.parametrize(
+    ("response", "detail"),
+    [
+        ({"json": {"success": False, "errors": 5}}, "no error message"),
+        ({"json": {"success": False, "errors": "boom"}}, "no error message"),
+        ({"json": {"success": False, "errors": {"message": "x"}}}, "no error message"),
+        ({"json": {"success": False, "errors": [5, None, "x"]}}, "no error message"),
+        ({"json": {"success": False, "errors": [{"message": 5}, {"code": 1}]}}, "no error message"),
+        ({"json": ["not", "a", "mapping"]}, "no error message"),
+        ({"text": "<html>bad gateway"}, "no error message"),
+        ({"callback": _echo_error}, "rejected <redacted> and Bearer <redacted>"),
+        ({"callback": _echo_exception}, "ConnectError: rejected <redacted> and Bearer <redacted>"),
+    ],
+)
+def test_api_failure_shapes_and_redaction(
+    tmp_path: Path, httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str], response, detail
+) -> None:
+    """Every failed PUT counts once, the next PUT still runs, and stderr
+    holds neither the value sent nor the token; a failed GET raises a
+    RuntimeError that holds no token either."""
+    if "callback" in response:
+        httpx_mock.add_callback(response["callback"], is_reusable=True)
+    else:
+        httpx_mock.add_response(status_code=400, is_reusable=True, **response)
+    pub = _publisher(tmp_path)
+    result = _publish(pub, tmp_path)
+    assert (result.written, result.failed) == (0, 2)
+    assert [r.method for r in httpx_mock.get_requests()] == ["PUT", "PUT"]
+    err = capsys.readouterr().err
+    assert detail in err
+    assert "KEY-VALUE" not in err and "JWT-VALUE" not in err and TOKEN not in err
+    # A GET sends no value, so only the token is echoed.
+    get_detail = detail.replace("rejected <redacted>", "rejected ")
+    with pytest.raises(RuntimeError, match=re.escape(get_detail)) as ei:
+        _collect(pub, tmp_path)
+    assert TOKEN not in str(ei.value)
 
 
 @pytest.mark.parametrize("dry_run", [False, True])

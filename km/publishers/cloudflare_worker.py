@@ -159,12 +159,15 @@ class CloudflareWorkerPublisher(Publisher):
     def _call(self, method: str, worker: str, json: Mapping[str, Any] | None = None) -> Any:
         """``result`` of one request on the Worker's secrets; RuntimeError
         naming the method, the Worker, the status and Cloudflare's error
-        messages (never the token or a value) unless it succeeded."""
+        messages unless it succeeded. The message never holds the token or
+        the value sent, even when Cloudflare or the transport echoes them."""
         path = f"/accounts/{_segment(self._account_id)}/workers/scripts/{_segment(worker)}/secrets"
         try:
             resp = self._http().request(method, path, json=json)
         except httpx.HTTPError as err:
-            raise RuntimeError(f"{method} {worker}: {type(err).__name__}: {err}") from err
+            raise RuntimeError(
+                self._redact(f"{method} {worker}: {type(err).__name__}: {err}", json)
+            ) from err
         try:
             body = resp.json()
         except ValueError:
@@ -174,10 +177,21 @@ class CloudflareWorkerPublisher(Publisher):
             return body.get("result")
         errors = body.get("errors") if isinstance(body, Mapping) else None
         messages = [
-            str(e.get("message")) for e in errors or [] if isinstance(e, Mapping) and "message" in e
+            e["message"]
+            for e in (errors if isinstance(errors, list) else [])
+            if isinstance(e, Mapping) and isinstance(e.get("message"), str)
         ]
         detail = "; ".join(messages) or "no error message"
-        raise RuntimeError(f"{method} {worker}: HTTP {resp.status_code}: {detail}")
+        raise RuntimeError(
+            self._redact(f"{method} {worker}: HTTP {resp.status_code}: {detail}", json)
+        )
+
+    def _redact(self, text: str, json: Mapping[str, Any] | None) -> str:
+        """``text`` with the token and the value in ``json`` replaced."""
+        for secret in (self._token(), (json or {}).get("text")):
+            if isinstance(secret, str) and secret:
+                text = text.replace(secret, "<redacted>")
+        return text
 
     # --- validate ---
 
