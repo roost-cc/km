@@ -8,6 +8,7 @@ HTTP — the CLI is linear so there's no throughput gain from asyncio.
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlencode, urljoin
@@ -292,6 +293,51 @@ class Identity:
     auth_methods: list[str]
 
 
+@dataclass
+class Token:
+    """A Token Auth token that :meth:`InfisicalAdmin.create_token` minted."""
+
+    id: str  # the token record's id (``tokenData.id``)
+    access_token: str  # the JWT
+
+
+@dataclass
+class TokenRecord:
+    """One Token Auth token record of an identity (no JWT: Infisical shows
+    a token once, when it is minted)."""
+
+    id: str
+    name: str
+    revoked: bool
+
+
+@dataclass
+class RootKey:
+    """The instance's root-key labels (``GET /api/v1/admin/encryption/root-key``).
+
+    ``active`` wraps the KMS root key now; ``staged`` is a rotation that no
+    instance has started with yet; ``expiring`` is the key the last
+    promotion replaced, which an instance can still start with until
+    ``expiring_expires_at``.
+    """
+
+    active_label: str | None
+    staged_label: str | None
+    expiring_label: str | None
+    expiring_expires_at: str | None
+
+
+@dataclass
+class RootKeyRotation:
+    """A new ``ENCRYPTION_KEY`` (``POST …/root-key/rotations``). Infisical
+    returns ``key`` once; ``removes_label`` is the expiring key that the
+    promotion of this one removes."""
+
+    label: str
+    key: str
+    removes_label: str | None
+
+
 class InfisicalAdmin:
     """Instance and organisation calls: no fixed project or environment.
 
@@ -427,15 +473,130 @@ class InfisicalAdmin:
             },
         )
 
-    def create_token(self, identity_id: str, name: str) -> str:
-        """Mint a Token Auth token for the identity; return the JWT."""
+    def create_token(self, identity_id: str, name: str) -> Token:
+        """Mint a Token Auth token for the identity."""
         data = self._call(
             "POST",
             f"/api/v1/auth/token-auth/identities/{quote(identity_id, safe='')}/tokens",
             "create a Token Auth token",
             json={"name": name},
         )
-        return data["accessToken"]
+        return Token(id=data["tokenData"]["id"], access_token=data["accessToken"])
+
+    def list_tokens(self, identity_id: str) -> list[TokenRecord]:
+        """Every Token Auth token record of the identity, revoked ones too
+        (Infisical keeps a revoked record and marks it). Infisical accepts
+        an offset of at most 100, so an identity with more than 200
+        records fails here."""
+        out: list[TokenRecord] = []
+        page = 100
+        while True:
+            data = self._call(
+                "GET",
+                f"/api/v1/auth/token-auth/identities/{quote(identity_id, safe='')}/tokens",
+                "list Token Auth tokens",
+                params={"limit": page, "offset": len(out)},
+            )
+            batch = data.get("tokens") or []
+            out.extend(
+                TokenRecord(
+                    id=t["id"],
+                    name=t.get("name") or "",
+                    revoked=bool(t.get("isAccessTokenRevoked")),
+                )
+                for t in batch
+            )
+            if len(batch) < page:
+                return out
+
+    def revoke_token(self, token_id: str) -> None:
+        self._call(
+            "POST",
+            f"/api/v1/auth/token-auth/tokens/{quote(token_id, safe='')}/revoke",
+            "revoke a Token Auth token",
+        )
+
+    # --- instance admin (a user token from :meth:`login`) ---
+
+    def login(self, email: str, password: str, org_id: str) -> str:
+        """Log in as an instance admin; return a token scoped to ``org_id``.
+
+        The login token carries no organisation, and the root-key and
+        Token Auth routes refuse such a token, so km selects the
+        organisation with it. Raises :class:`RuntimeError` naming
+        ``email`` when the user has MFA (Infisical then issues no usable
+        token) or is not an instance admin.
+        """
+        login = self._call(
+            "POST",
+            "/api/v3/auth/login",
+            f"log in as {email}",
+            json={"email": email, "password": password},
+        )
+        auth = {"Authorization": f"Bearer {login['accessToken']}"}
+        selected = self._call(
+            "POST",
+            "/api/v3/auth/select-organization",
+            f"select organisation {org_id} as {email}",
+            json={"organizationId": org_id},
+            headers=auth,
+        )
+        if selected.get("isMfaEnabled"):
+            raise RuntimeError(
+                f"{email} has MFA, so Infisical issues km no token; "
+                "km needs an instance admin without MFA"
+            )
+        token = selected["token"]
+        user = self._call(
+            "GET",
+            "/api/v1/user",
+            f"read the user {email}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        if not (user.get("user") or {}).get("superAdmin"):
+            raise RuntimeError(f"{email} is not an instance admin of {self.host}")
+        return token
+
+    def wait_ready(self, timeout_s: float) -> None:
+        """Poll ``GET /api/status`` until it answers 200."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            try:
+                if self._client.get(self._url("/api/status"), timeout=5.0).status_code == 200:
+                    return
+            except httpx.HTTPError:
+                pass
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"Infisical at {self.host} was not ready after {timeout_s:.0f}s")
+            time.sleep(2)
+
+    def root_key(self) -> RootKey:
+        data = self._call("GET", "/api/v1/admin/encryption/root-key", "read the root key")
+        root = data.get("rootKey") or {}
+        active = root.get("active") or {}
+        staged = root.get("staged") or {}
+        expiring = root.get("expiring") or {}
+        return RootKey(
+            active_label=active.get("label"),
+            staged_label=staged.get("label"),
+            expiring_label=expiring.get("label"),
+            expiring_expires_at=expiring.get("expiresAt"),
+        )
+
+    def rotate_root_key(self) -> RootKeyRotation:
+        """Create a new ``ENCRYPTION_KEY``; it replaces a staged one."""
+        data = self._call(
+            "POST",
+            "/api/v1/admin/encryption/root-key/rotations",
+            "create a root-key rotation",
+            json={"replaceStaged": True},
+        )
+        rotation = data["rotation"]
+        return RootKeyRotation(
+            label=rotation["label"],
+            key=rotation["key"],
+            removes_label=(rotation.get("removesExpiringKey") or {}).get("label"),
+        )
 
     def project_identity_roles(self, project_id: str) -> dict[str, list[str]]:
         """identity id → its role slugs in the project."""

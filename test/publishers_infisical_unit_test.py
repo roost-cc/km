@@ -12,9 +12,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+from _fake_infisical import FakeAdmin
 
 from km import targets as targets_mod
-from km.infisical import Bootstrap, Identity, SecretInfo, SecretMetadata
+from km.infisical import Identity, SecretInfo, SecretMetadata
 from km.publishers import CollectResult, ManifestRef
 from km.publishers.infisical import InfisicalPublisher
 
@@ -330,74 +331,6 @@ class _FolderAdapter(_FakeAdapter):
         self.folders.add(path)
 
 
-class _FakeAdmin:
-    """In-memory instance: the :class:`InfisicalAdmin` surface ensure uses."""
-
-    def __init__(self, *, initialized: bool = False) -> None:
-        self.initialized = initialized
-        self.projects: dict[str, set[str]] = {}
-        self.identities: dict[str, Identity] = {}
-        self.roles: dict[tuple[str, str], list[str]] = {}
-        self.tokens: dict[str, str] = {}  # token → identity id
-        self.calls: list[str] = []  # mutating calls, in order
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        pass
-
-    def is_initialized(self) -> bool:
-        return self.initialized
-
-    def bootstrap(self, *, email: str, password: str, organization: str) -> Bootstrap:
-        assert not self.initialized
-        assert len(password) >= 14
-        self.initialized = True
-        self.calls.append(f"bootstrap {email} {organization}")
-        self.tokens["admin-tok"] = "admin-id"
-        return Bootstrap(org_id="org-1", token="admin-tok")
-
-    def create_project(self, name: str) -> str:
-        pid = f"proj-{len(self.projects) + 1}"
-        self.projects[pid] = {"dev", "staging", "prod"}
-        self.calls.append(f"project {name}")
-        return pid
-
-    def list_environments(self, project_id: str) -> list[str]:
-        return sorted(self.projects[project_id])
-
-    def create_environment(self, project_id: str, slug: str) -> None:
-        self.projects[project_id].add(slug)
-        self.calls.append(f"env {slug}")
-
-    def list_identities(self, org_id: str) -> list[Identity]:
-        return list(self.identities.values())
-
-    def create_identity(self, name: str, org_id: str) -> str:
-        iid = f"id-{name}"
-        self.identities[iid] = Identity(id=iid, name=name, auth_methods=[])
-        self.calls.append(f"identity {name}")
-        return iid
-
-    def attach_token_auth(self, identity_id: str) -> None:
-        self.identities[identity_id].auth_methods.append("token-auth")
-        self.calls.append(f"token-auth {identity_id}")
-
-    def create_token(self, identity_id: str, name: str) -> str:
-        tok = f"tok-{identity_id}-{len(self.tokens)}"
-        self.tokens[tok] = identity_id
-        self.calls.append(f"token {identity_id}")
-        return tok
-
-    def project_identity_roles(self, project_id: str) -> dict[str, list[str]]:
-        return {i: r for (p, i), r in self.roles.items() if p == project_id}
-
-    def add_identity_to_project(self, project_id: str, identity_id: str, role: str) -> None:
-        self.roles[(project_id, identity_id)] = [role]
-        self.calls.append(f"member {identity_id} {role}")
-
-
 _ENSURE_CONFIG = {
     "host": "http://x",
     "admin_email": "admin@example.com",
@@ -420,7 +353,7 @@ _REFS = [
 
 def _ensure_pub(
     target_file: Path,
-    admin: _FakeAdmin,
+    admin: FakeAdmin,
     folders: dict[str, _FolderAdapter] | None = None,
     config: Mapping | None = None,
 ) -> InfisicalPublisher:
@@ -445,7 +378,7 @@ def _ensure_pub(
 
 def test_ensure_from_an_empty_instance_creates_everything(tmp_path: Path) -> None:
     target_file = tmp_path / "targets" / "t.yaml"
-    admin = _FakeAdmin()
+    admin = FakeAdmin()
     pub = _ensure_pub(target_file, admin)
     dev = pub.ensure(env="dev", manifests=_REFS, dry_run=False)
     test = pub.ensure(env="test", manifests=_REFS, dry_run=False)
@@ -512,7 +445,7 @@ def test_ensure_keeps_a_way_back_when_recording_fails_after_the_instance_changed
 
     monkeypatch.setattr(targets_mod, "update", update)
     target_file = tmp_path / "targets" / "t.yaml"
-    admin = _FakeAdmin()
+    admin = FakeAdmin()
     pub = _ensure_pub(target_file, admin)
     with pytest.raises(Exception, match=message):
         pub.ensure(env="dev", manifests=_REFS, dry_run=False)
@@ -549,7 +482,7 @@ def test_ensure_retry_after_a_failed_record_uses_only_recorded_credentials(
 
     monkeypatch.setattr(targets_mod, "update", update)
     target_file = tmp_path / "targets" / "t.yaml"
-    admin = _FakeAdmin()
+    admin = FakeAdmin()
     pub = _ensure_pub(target_file, admin)
     tv = pub.target_values
 
@@ -587,7 +520,7 @@ def test_concurrent_ensure_of_one_instance_creates_and_records_everything_once(
 
     both_checked = threading.Barrier(2)
 
-    class _Admin(_FakeAdmin):
+    class _Admin(FakeAdmin):
         def is_initialized(self) -> bool:
             with contextlib.suppress(threading.BrokenBarrierError):
                 both_checked.wait(timeout=0.5)
@@ -629,7 +562,7 @@ def test_a_second_ensure_creates_nothing_and_leaves_the_file_byte_identical(
     tmp_path: Path,
 ) -> None:
     target_file = tmp_path / "targets" / "t.yaml"
-    admin = _FakeAdmin()
+    admin = FakeAdmin()
     folders: dict[str, _FolderAdapter] = {}
     first = _ensure_pub(target_file, admin, folders)
     for env in ("dev", "test"):
@@ -650,7 +583,7 @@ def test_ensure_half_done_creates_only_the_missing_identity(tmp_path: Path) -> N
     """Project and km's identity exist; the services identity was never made."""
     target_file = tmp_path / "targets" / "t.yaml"
     target_file.parent.mkdir()
-    admin = _FakeAdmin(initialized=True)
+    admin = FakeAdmin(initialized=True)
     admin.projects["proj-1"] = {"dev", "test"}
     admin.identities["id-km"] = Identity(id="id-km", name="km", auth_methods=["token-auth"])
     admin.roles[("proj-1", "id-km")] = ["admin"]
@@ -690,7 +623,7 @@ def test_ensure_half_done_creates_only_the_missing_identity(tmp_path: Path) -> N
 def test_ensure_reuses_an_identity_whose_token_was_lost(tmp_path: Path) -> None:
     target_file = tmp_path / "targets" / "t.yaml"
     target_file.parent.mkdir()
-    admin = _FakeAdmin(initialized=True)
+    admin = FakeAdmin(initialized=True)
     admin.projects["proj-1"] = {"dev"}
     for name, role in (("km", "admin"), ("services", "viewer")):
         admin.identities[f"id-{name}"] = Identity(
@@ -709,7 +642,7 @@ def test_ensure_reuses_an_identity_whose_token_was_lost(tmp_path: Path) -> None:
 
 def test_ensure_on_a_bootstrapped_instance_without_a_target_file_fails(tmp_path: Path) -> None:
     target_file = tmp_path / "targets" / "t.yaml"
-    admin = _FakeAdmin(initialized=True)
+    admin = FakeAdmin(initialized=True)
     pub = _ensure_pub(target_file, admin)
     with pytest.raises(RuntimeError) as err:
         pub.ensure(env="dev", manifests=_REFS, dry_run=False)
@@ -727,7 +660,7 @@ def test_ensure_on_an_empty_instance_with_an_old_target_file_fails(tmp_path: Pat
         "_publishers:\n  infisical: {project_id: proj-1, token: km-tok, services_token: s}\n"
     )
     before = target_file.read_bytes()
-    admin = _FakeAdmin()
+    admin = FakeAdmin()
     pub = _ensure_pub(target_file, admin, config={"host": "http://x"})
     with pytest.raises(RuntimeError, match="belongs to an earlier instance"):
         pub.ensure(env="dev", manifests=_REFS, dry_run=False)
@@ -735,14 +668,14 @@ def test_ensure_on_an_empty_instance_with_an_old_target_file_fails(tmp_path: Pat
 
 
 def test_ensure_without_bootstrap_config_names_the_missing_keys(tmp_path: Path) -> None:
-    pub = _ensure_pub(tmp_path / "targets" / "t.yaml", _FakeAdmin(), config={"host": "http://x"})
+    pub = _ensure_pub(tmp_path / "targets" / "t.yaml", FakeAdmin(), config={"host": "http://x"})
     with pytest.raises(RuntimeError, match="config.admin_email and config.org_name"):
         pub.ensure(env="dev", manifests=_REFS, dry_run=False)
 
 
 def test_ensure_dry_run_on_an_empty_instance_creates_and_writes_nothing(tmp_path: Path) -> None:
     target_file = tmp_path / "targets" / "t.yaml"
-    admin = _FakeAdmin()
+    admin = FakeAdmin()
     pub = _ensure_pub(target_file, admin)
     dev = pub.ensure(env="dev", manifests=_REFS, dry_run=True)
     test = pub.ensure(env="test", manifests=_REFS, dry_run=True)
@@ -762,7 +695,7 @@ def test_ensure_creates_missing_environments_and_folders_top_down(tmp_path: Path
     target_file.write_text(
         "_publishers:\n  infisical: {project_id: proj-1, token: km-tok, services_token: s}\n"
     )
-    admin = _FakeAdmin(initialized=True)
+    admin = FakeAdmin(initialized=True)
     admin.projects["proj-1"] = {"dev"}
     adapter = _FolderAdapter("dev", {"/jwt"})
     pub = _ensure_pub(target_file, admin, {"dev": adapter, "test": adapter}, {"host": "http://x"})
@@ -802,7 +735,7 @@ def test_ensure_dry_run_of_a_new_environment_does_not_read_its_folders(tmp_path:
     target_file.write_text(
         "_publishers:\n  infisical: {project_id: proj-1, token: km-tok, services_token: s}\n"
     )
-    admin = _FakeAdmin(initialized=True)
+    admin = FakeAdmin(initialized=True)
     admin.projects["proj-1"] = {"dev"}
 
     class _NoEnv(_FolderAdapter):
@@ -826,7 +759,7 @@ def test_ensure_with_root_paths_only_creates_no_folders(tmp_path: Path) -> None:
     target_file.write_text(
         "_publishers:\n  infisical: {project_id: proj-1, token: km-tok, services_token: s}\n"
     )
-    admin = _FakeAdmin(initialized=True)
+    admin = FakeAdmin(initialized=True)
     admin.projects["proj-1"] = {"dev"}
     pub = _ensure_pub(target_file, admin, config={"host": "http://x"})
     refs = [ManifestRef(path=Path("m.yaml"), secrets={"k": "v"}, section={"dev": {"k": "/k"}})]
@@ -843,6 +776,106 @@ def test_provides_and_values_config() -> None:
         InfisicalPublisher({"host": "h", "values": {"project_id": "nocolon"}})
     with pytest.raises(ValueError, match="unknown key"):
         InfisicalPublisher({"host": "h", "values": {"admin_token": "a:b"}})
+
+
+_KEYS_CONFIG = {
+    **_ENSURE_CONFIG,
+    "values": {
+        **_ENSURE_CONFIG["values"],
+        "encryption_key": "infisical-server:encryption_key",
+        "auth_secret": "infisical-server:auth_secret",
+    },
+}
+
+
+def test_provides_leaves_out_the_master_keys() -> None:
+    """Only ensure's values may be empty before a publish: an empty master
+    key still fails `km publish`."""
+    assert InfisicalPublisher(_KEYS_CONFIG).provides() == {
+        ("infisical", "secret_manager_project"),
+        ("infisical", "secret_manager_token"),
+    }
+
+
+def test_value_location_names_the_missing_slot() -> None:
+    pub = InfisicalPublisher(_KEYS_CONFIG)
+    assert pub.value_location("auth_secret") == ("infisical-server", "auth_secret")
+    pub.target_name = "t"
+    with pytest.raises(RuntimeError, match=r"config\.values\.encryption_key"):
+        InfisicalPublisher(_ENSURE_CONFIG).value_location("encryption_key")
+
+
+@pytest.mark.parametrize(
+    ("config", "state", "missing"),
+    [
+        (
+            {"host": "http://x"},
+            {"admin_password": "pw", "org_id": "org-1"},
+            ["config.admin_email"],
+        ),
+        (_ENSURE_CONFIG, {"org_id": "org-1"}, ["_publishers.infisical.admin_password"]),
+        (_ENSURE_CONFIG, {"admin_password": "pw"}, ["_publishers.infisical.org_id"]),
+        (
+            {"host": "http://x"},
+            {},
+            [
+                "config.admin_email",
+                "_publishers.infisical.admin_password",
+                "_publishers.infisical.org_id",
+            ],
+        ),
+    ],
+)
+def test_admin_login_names_each_missing_piece(tmp_path: Path, config, state, missing) -> None:
+    target_file = tmp_path / "targets" / "t.yaml"
+    target_file.parent.mkdir()
+    target_file.write_text(yaml.safe_dump({"_publishers": {"infisical": state}}))
+    admin = FakeAdmin(initialized=True)
+    pub = _ensure_pub(target_file, admin, config=config)
+    with pytest.raises(RuntimeError) as err:
+        pub.admin_login()
+    for piece in missing:
+        assert piece in str(err.value)
+    assert admin.user_tokens == set()
+
+
+def test_reissue_tokens_records_each_token_right_after_it_is_minted(
+    tmp_path: Path, monkeypatch
+) -> None:
+    target_file = tmp_path / "targets" / "t.yaml"
+    admin = FakeAdmin()
+    pub = _ensure_pub(target_file, admin)
+    pub.ensure(env="dev", manifests=_REFS, dry_run=False)
+    events: list[str] = []
+    real_update, real_create = targets_mod.update, admin.create_token
+
+    def update(values, *, manifests=None, publishers=None):
+        keys = set((publishers or {}).get("infisical") or {})
+        keys |= {k for body in (manifests or {}).values() for k in body}
+        events.append(f"record {','.join(sorted(keys))}")
+        return real_update(values, manifests=manifests, publishers=publishers)
+
+    def create_token(identity_id, name):
+        events.append(f"mint {identity_id}")
+        return real_create(identity_id, name)
+
+    monkeypatch.setattr(targets_mod, "update", update)
+    monkeypatch.setattr(admin, "create_token", create_token)
+    minted = pub.reissue_tokens(admin, pub.token_plan(admin))
+
+    assert events == [
+        "mint admin-id",
+        "record admin_token",
+        "mint id-km",
+        "record token",
+        "mint id-services",
+        "record secret_manager_token",
+    ]
+    on_disk = targets_mod.load(tmp_path, "targets", "t")
+    state = on_disk.publishers["infisical"]
+    assert {admin.tokens[state[k]] for k in ("admin_token", "token")} == {"admin-id", "id-km"}
+    assert admin.tokens[on_disk.manifests["infisical"]["secret_manager_token"]] == "id-services"
+    assert set(minted) == {"admin-id", "id-km", "id-services"}
 
 
 @pytest.mark.parametrize(

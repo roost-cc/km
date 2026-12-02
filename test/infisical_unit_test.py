@@ -7,7 +7,15 @@ import json
 import pytest
 from pytest_httpx import HTTPXMock
 
-from km.infisical import Identity, InfisicalAdmin, InfisicalClient
+from km.infisical import (
+    Identity,
+    InfisicalAdmin,
+    InfisicalClient,
+    RootKey,
+    RootKeyRotation,
+    Token,
+    TokenRecord,
+)
 
 
 @pytest.fixture
@@ -453,10 +461,139 @@ def test_admin_create_token(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> Non
     httpx_mock.add_response(
         url=f"{H}/api/v1/auth/token-auth/identities/i-9/tokens",
         method="POST",
-        json={"accessToken": "jwt-9", "expiresIn": 0},
+        json={"accessToken": "jwt-9", "expiresIn": 0, "tokenData": {"id": "t-9"}},
     )
-    assert admin.create_token("i-9", "km-local") == "jwt-9"
+    assert admin.create_token("i-9", "km-local") == Token(id="t-9", access_token="jwt-9")
     assert _body(httpx_mock.get_requests()[0]) == {"name": "km-local"}
+
+
+def test_admin_list_tokens_reads_every_page(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
+    first = [
+        {"id": f"t-{i}", "name": "km-local", "isAccessTokenRevoked": i == 0} for i in range(100)
+    ]
+    url = f"{H}/api/v1/auth/token-auth/identities/i-9/tokens"
+    httpx_mock.add_response(url=f"{url}?limit=100&offset=0", json={"tokens": first})
+    httpx_mock.add_response(
+        url=f"{url}?limit=100&offset=100", json={"tokens": [{"id": "t-100", "name": "x"}]}
+    )
+    tokens = admin.list_tokens("i-9")
+    assert len(tokens) == 101
+    assert tokens[0] == TokenRecord(id="t-0", name="km-local", revoked=True)
+    assert tokens[100] == TokenRecord(id="t-100", name="x", revoked=False)
+
+
+def test_admin_revoke_token(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url=f"{H}/api/v1/auth/token-auth/tokens/t-1/revoke", method="POST", json={"message": "ok"}
+    )
+    admin.revoke_token("t-1")
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def _login_routes(httpx_mock: HTTPXMock, *, mfa: bool = False, super_admin: bool = True) -> None:
+    httpx_mock.add_response(
+        url=f"{H}/api/v3/auth/login", method="POST", json={"accessToken": "login-jwt"}
+    )
+    httpx_mock.add_response(
+        url=f"{H}/api/v3/auth/select-organization",
+        method="POST",
+        json={"token": "" if mfa else "org-jwt", "isMfaEnabled": mfa},
+    )
+    if not mfa:
+        httpx_mock.add_response(url=f"{H}/api/v1/user", json={"user": {"superAdmin": super_admin}})
+
+
+def test_admin_login_selects_the_organisation(httpx_mock: HTTPXMock) -> None:
+    _login_routes(httpx_mock)
+    with InfisicalAdmin(host=H) as anon:
+        assert anon.login("a@example.com", "pw", "org-1") == "org-jwt"
+    login, select, user = httpx_mock.get_requests()
+    assert _body(login) == {"email": "a@example.com", "password": "pw"}
+    assert "authorization" not in login.headers
+    assert _body(select) == {"organizationId": "org-1"}
+    assert select.headers["authorization"] == "Bearer login-jwt"
+    assert user.headers["authorization"] == "Bearer org-jwt"
+
+
+def test_admin_login_refuses_a_user_with_mfa(httpx_mock: HTTPXMock) -> None:
+    _login_routes(httpx_mock, mfa=True)
+    with InfisicalAdmin(host=H) as anon, pytest.raises(RuntimeError, match="a@example.com has MFA"):
+        anon.login("a@example.com", "pw", "org-1")
+
+
+def test_admin_login_refuses_a_user_who_is_not_an_instance_admin(httpx_mock: HTTPXMock) -> None:
+    _login_routes(httpx_mock, super_admin=False)
+    with (
+        InfisicalAdmin(host=H) as anon,
+        pytest.raises(RuntimeError, match="a@example.com is not an instance admin"),
+    ):
+        anon.login("a@example.com", "pw", "org-1")
+
+
+def test_admin_wait_ready(admin: InfisicalAdmin, httpx_mock: HTTPXMock, monkeypatch) -> None:
+    monkeypatch.setattr("km.infisical.time.sleep", lambda _s: None)
+    httpx_mock.add_response(url=f"{H}/api/status", status_code=503)
+    httpx_mock.add_response(url=f"{H}/api/status", json={})
+    admin.wait_ready(60)
+    assert len(httpx_mock.get_requests()) == 2
+
+
+def test_admin_wait_ready_times_out(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(url=f"{H}/api/status", status_code=503)
+    with pytest.raises(RuntimeError, match="not ready after 0s"):
+        admin.wait_ready(0)
+
+
+def test_admin_root_key(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url=f"{H}/api/v1/admin/encryption/root-key",
+        json={
+            "rootKey": {
+                "encryptionStrategy": "SOFTWARE",
+                "active": {"label": "a", "activatedAt": "2026-12-01T00:00:00Z"},
+                "staged": None,
+                "expiring": {"label": "e", "expiresAt": "2026-12-08T00:00:00Z"},
+            }
+        },
+    )
+    assert admin.root_key() == RootKey(
+        active_label="a",
+        staged_label=None,
+        expiring_label="e",
+        expiring_expires_at="2026-12-08T00:00:00Z",
+    )
+
+
+@pytest.mark.parametrize(
+    ("removes", "label"), [(None, None), ({"label": "e", "lastResolvedAt": None}, "e")]
+)
+def test_admin_rotate_root_key(
+    admin: InfisicalAdmin, httpx_mock: HTTPXMock, removes, label
+) -> None:
+    rotation = {"label": "n", "key": "k" * 32}
+    if removes:
+        rotation["removesExpiringKey"] = removes
+    httpx_mock.add_response(
+        url=f"{H}/api/v1/admin/encryption/root-key/rotations",
+        method="POST",
+        status_code=201,
+        json={"rotation": rotation},
+    )
+    assert admin.rotate_root_key() == RootKeyRotation(label="n", key="k" * 32, removes_label=label)
+    assert _body(httpx_mock.get_requests()[0]) == {"replaceStaged": True}
+
+
+def test_admin_rotate_root_key_on_an_hsm_instance_raises(
+    admin: InfisicalAdmin, httpx_mock: HTTPXMock
+) -> None:
+    httpx_mock.add_response(
+        url=f"{H}/api/v1/admin/encryption/root-key/rotations",
+        method="POST",
+        status_code=400,
+        json={"message": "This instance wraps its root key with an HSM"},
+    )
+    with pytest.raises(RuntimeError, match="400 .*HSM"):
+        admin.rotate_root_key()
 
 
 def test_admin_project_identities_and_add(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
