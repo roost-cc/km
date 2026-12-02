@@ -149,6 +149,10 @@ class InfisicalPublisher(Publisher):
       admin's password and the bootstrap identity's token, recorded when
       :meth:`ensure` bootstrapped the instance; the token creates the
       project and the identities.
+    - ``root_key_label``, ``root_key_active``: the label of the
+      ``ENCRYPTION_KEY`` that ``rotate-encryption-key`` recorded, and the
+      label a run last saw active. When they differ, a rerun finishes the
+      earlier run instead of starting a new rotation.
 
     A km environment maps to the Infisical environment slug of the same
     name inside the project. Clients are constructed lazily —
@@ -597,7 +601,7 @@ class InfisicalPublisher(Publisher):
         """Create a new ``ENCRYPTION_KEY`` on the instance and record it at once."""
         rotation = admin.rotate_root_key()
         try:
-            self._set({"encryption_key": rotation.key})
+            self._set({"encryption_key": rotation.key, "root_key_label": rotation.label})
         except Exception as err:
             raise RuntimeError(
                 f"target {self.target_name!r}: Infisical staged root key {rotation.label}, but "
@@ -605,6 +609,16 @@ class InfisicalPublisher(Publisher):
                 "runs on its old key, and a rerun replaces the staged key"
             ) from err
         return rotation
+
+    def unconfirmed_root_key(self) -> str | None:
+        """The label of the recorded ``ENCRYPTION_KEY`` when no run has
+        seen that key active yet; else None."""
+        label = self._get("root_key_label")
+        return label if label and label != self._get("root_key_active") else None
+
+    def confirm_root_key(self, label: str) -> None:
+        """Record that a run saw root key ``label`` active."""
+        self._set({"root_key_active": label})
 
     def record_auth_secret(self, value: str) -> None:
         self._set({"auth_secret": value})

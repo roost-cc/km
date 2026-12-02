@@ -508,7 +508,12 @@ After a good run, run `km validate <target>` and commit
 
 Recovery: when a run stops, it exits 1 and names what is left to do.
 A rerun finishes the rotation: it logs in with the password, whichever
-secret the instance runs, and it replaces a staged key. To go back,
+secret the instance runs, and it replaces a staged key. When the key
+that the stopped run recorded is already active, a rerun of
+`rotate-encryption-key` finishes that run (publish, check) and creates
+no new key, so the expiring key stays usable. km records the key's label
+as `_publishers.infisical.root_key_label`, and the label a run saw
+active as `root_key_active`. To go back,
 restore `targets/<target>.yaml` from the credentials repo's history and
 run `km publish <target> --only <slug>:<secret> --execute`. Within the
 retention window Infisical starts on the old `ENCRYPTION_KEY`; with the

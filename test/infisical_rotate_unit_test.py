@@ -53,6 +53,7 @@ class _Publish:
         self.proj = proj
         self.calls: list[tuple[str, bool]] = []
         self.fail: set[str] = set()  # slots whose publish fails (once each)
+        self.fail_after_restart: set[str] = set()  # ... once each, after it restarted
         self.restart = True
 
     def __call__(self, args: argparse.Namespace) -> int:
@@ -67,6 +68,9 @@ class _Publish:
             self.admin.restart(
                 encryption_key=server["encryption_key"], auth_secret=server["auth_secret"]
             )
+        if only in self.fail_after_restart:  # `apply` failed after the restart
+            self.fail_after_restart.discard(only)
+            return 1
         return 0
 
 
@@ -394,6 +398,67 @@ def test_encryption_key_rerun_after_the_restart_did_not_take_the_key(rig, capsys
     recorder.restart = True
     assert _run(proj, "rotate-encryption-key", execute=True) == 0
     assert admin.active == "label-2"
+
+
+def _fail_publish_after_restart(monkeypatch, admin, recorder) -> None:
+    recorder.fail_after_restart.add(KEY_SLOT)
+
+
+def _fail_readiness(monkeypatch, admin, recorder) -> None:
+    real = InfisicalPublisher.wait_ready
+    failures = [RuntimeError("Infisical at http://x was not ready after 300s")]
+
+    def wait_ready(self):
+        if failures:
+            raise failures.pop()
+        return real(self)
+
+    monkeypatch.setattr(InfisicalPublisher, "wait_ready", wait_ready)
+
+
+def _fail_root_key_read_after_restart(monkeypatch, admin, recorder) -> None:
+    real = admin.root_key
+    reads = []
+
+    def root_key():
+        reads.append(1)
+        if len(reads) == 2:  # the read after the restart
+            raise RuntimeError("Failed to read the root key: 502")
+        return real()
+
+    monkeypatch.setattr(admin, "root_key", root_key)
+
+
+@pytest.mark.parametrize(
+    "break_it",
+    [_fail_publish_after_restart, _fail_readiness, _fail_root_key_read_after_restart],
+)
+def test_encryption_key_retry_after_restart_preserves_expiring_key(
+    rig, monkeypatch, capsys, break_it
+) -> None:
+    """A run fails after Infisical started on its new key: the rerun
+    finishes that run, and keeps the expiring key (the way back)."""
+    proj, admin, recorder = rig
+    assert _run(proj, "rotate-encryption-key", execute=True) == 0  # label-1 active
+    break_it(monkeypatch, admin, recorder)
+    assert _run(proj, "rotate-encryption-key", execute=True) == 1
+    assert (admin.active, admin.expiring) == ("label-2", "label-1")
+    capsys.readouterr()
+
+    assert _run(proj, "rotate-encryption-key", execute=False) == 0
+    assert "would finish the run that recorded root key label-2" in capsys.readouterr().err
+
+    assert _run(proj, "rotate-encryption-key", execute=True) == 0
+    err = capsys.readouterr().err
+    assert "finishing the run that recorded root key label-2" in err
+    assert "root key label-2 is active; label-1 stays usable" in err
+    assert (admin.active, admin.expiring, admin.rotations) == ("label-2", "label-1", 2)
+    assert "label-1" in admin.keys
+    assert recorder.calls[-1] == (KEY_SLOT, True)
+
+    # Once a run saw the key active, the next run rotates again.
+    assert _run(proj, "rotate-encryption-key", execute=True) == 0
+    assert (admin.active, admin.expiring) == ("label-3", "label-2")
 
 
 def _assert_reissued(proj: Path, admin: FakeAdmin) -> None:

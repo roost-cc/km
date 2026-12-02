@@ -100,22 +100,36 @@ def _rotate_encryption_key(args: argparse.Namespace, ld: LoadedDestination) -> i
             f"root key: active={before.active_label} staged={before.staged_label} "
             f"expiring={before.expiring_label}\n"
         )
-        if not args.execute:
-            replaces = (
-                f", replacing staged key {before.staged_label}" if before.staged_label else ""
+        # A run that stopped after the restart left its key recorded and
+        # active: finish that run. A new rotation would remove the expiring
+        # key, which is the way back.
+        label = pub.unconfirmed_root_key()
+        resume = label is not None and label == before.active_label
+        if resume:
+            sys.stderr.write(
+                f"{'[dry-run] would finish' if not args.execute else 'finishing'} the run that "
+                f"recorded root key {label}: it is active, but no run checked it\n"
             )
-            sys.stderr.write(f"[dry-run] would create a root-key rotation{replaces}\n")
-            if before.expiring_label:
-                sys.stderr.write(
-                    f"[dry-run] its promotion would remove expiring key {before.expiring_label}\n"
+        if not args.execute:
+            if not resume:
+                replaces = (
+                    f", replacing staged key {before.staged_label}" if before.staged_label else ""
                 )
-            sys.stderr.write(f"[dry-run] would record it as {where[0]}:{where[1]}, then:\n")
+                sys.stderr.write(f"[dry-run] would create a root-key rotation{replaces}\n")
+                if before.expiring_label:
+                    sys.stderr.write(
+                        f"[dry-run] its promotion would remove expiring key "
+                        f"{before.expiring_label}\n"
+                    )
+                sys.stderr.write(f"[dry-run] would record it as {where[0]}:{where[1]}, then:\n")
             return _publish_value(args, where, execute=False)
 
-        rotation = pub.rotate_encryption_key(admin)
-        sys.stderr.write(f"created and recorded root key {rotation.label}\n")
-        if rotation.removes_label:
-            sys.stderr.write(f"its promotion removes expiring key {rotation.removes_label}\n")
+        if not resume:
+            rotation = pub.rotate_encryption_key(admin)
+            label = rotation.label
+            sys.stderr.write(f"created and recorded root key {label}\n")
+            if rotation.removes_label:
+                sys.stderr.write(f"its promotion removes expiring key {rotation.removes_label}\n")
         if _publish_value(args, where, execute=True) != 0:
             sys.stderr.write(
                 f"error: the new key is recorded, but rendering or restarting failed; rerun "
@@ -125,14 +139,15 @@ def _rotate_encryption_key(args: argparse.Namespace, ld: LoadedDestination) -> i
             return 1
         pub.wait_ready()
         after = admin.root_key()
-        if after.active_label != rotation.label:
+        if after.active_label != label:
             sys.stderr.write(
                 f"error: Infisical runs on root key {after.active_label}, not on the new key "
-                f"{rotation.label}; check that `apply` restarts it with the rendered file\n"
+                f"{label}; check that `apply` restarts it with the rendered file\n"
             )
             return 1
+        pub.confirm_root_key(after.active_label)
     sys.stderr.write(
-        f"root key {rotation.label} is active; {after.expiring_label} stays usable until "
+        f"root key {label} is active; {after.expiring_label} stays usable until "
         f"{after.expiring_expires_at}\n"
     )
     _finish(args)
