@@ -219,7 +219,7 @@ def _rotate_auth_secret(args: argparse.Namespace, ld: LoadedDestination) -> int:
             )
             return 1
         try:
-            pub.check_tokens(ld.destination.envs)
+            pub.check_tokens()
         except (RuntimeError, httpx.HTTPError) as err:
             sys.stderr.write(
                 f"error: a new token does not read the project: {err}; nothing revoked\n"

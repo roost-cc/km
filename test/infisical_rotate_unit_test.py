@@ -653,6 +653,26 @@ def test_auth_secret_revokes_nothing_when_a_new_token_fails_its_check(
     _assert_reissued(proj, admin)
 
 
+@pytest.mark.parametrize("env", ["dev", "test", "staging", "prod"])
+@pytest.mark.parametrize("key", ["admin_token", "token", "services_token"])
+def test_auth_secret_checks_every_project_environment(rig, monkeypatch, capsys, key, env) -> None:
+    """The destination lists dev and test; the project also has staging
+    and prod. A new token that cannot read any of them stops the revoke."""
+    proj, admin, _ = rig
+    assert admin.projects["proj-1"] == {"dev", "test", "staging", "prod"}
+    identity = {"admin_token": "admin-id", "token": "id-km", "services_token": "id-services"}[key]
+
+    def reader(self, token, pid, at):
+        if at == env and token.startswith(f"tok-{identity}-"):
+            raise RuntimeError("Failed to list secrets: 403 forbidden")
+        return admin.reader(token)
+
+    monkeypatch.setattr(InfisicalPublisher, "_project_client", reader)
+    assert _run(proj, "rotate-auth-secret", execute=True) == 1
+    assert f"does not read the project: {key} in env {env}" in capsys.readouterr().err
+    assert not any(c.startswith("revoke") for c in admin.calls)
+
+
 def test_auth_secret_revokes_nothing_when_the_project_lists_no_environments(
     rig, monkeypatch, capsys
 ) -> None:

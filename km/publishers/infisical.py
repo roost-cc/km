@@ -660,10 +660,9 @@ class InfisicalPublisher(Publisher):
                 f"  minted and recorded {entry.key} (identity {entry.identity.name!r})\n"
             )
 
-    def check_tokens(self, envs: Iterable[str]) -> None:
+    def check_tokens(self) -> None:
         """Raise unless km's token reads the project's environments and
-        each token km records lists ``/`` in each of ``envs`` the project
-        has."""
+        each token km records lists ``/`` in each of them."""
         project_id, token = self._credentials()
         with self._admin(token) as km:
             project_envs = km.list_environments(project_id)
@@ -673,9 +672,7 @@ class InfisicalPublisher(Publisher):
             recorded = self._get(key)
             if not recorded:
                 continue
-            for env in envs:
-                if env not in project_envs:
-                    continue
+            for env in project_envs:
                 try:
                     with self._project_client(recorded, project_id, env) as client:
                         client.list("/")
