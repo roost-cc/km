@@ -382,6 +382,39 @@ def test_collect_env_without_mappings_makes_no_request(
     assert httpx_mock.get_requests() == []
 
 
+@pytest.mark.parametrize(
+    "result",
+    [
+        None,
+        {},
+        False,
+        0,
+        "garbage",
+        {"name": "TSA_SIGNING_KEY"},
+        [{"name": None}],
+        [{"name": 5}],
+        [{"name": ""}],
+        [{"type": "secret_text"}],
+        ["TSA_SIGNING_KEY"],
+        [{"name": "TSA_SIGNING_KEY"}, None],
+    ],
+)
+def test_collect_rejects_invalid_result_and_cross_manifest_address_collision(
+    tmp_path: Path, httpx_mock: HTTPXMock, result: object
+) -> None:
+    """Result cases: a successful GET whose result is not a list of
+    named secrets is a collect error, never an empty or partial list."""
+    httpx_mock.add_response(method="GET", url=URL, json=_ok(result))
+    with pytest.raises(RuntimeError, match="GET paraph-tsa: result is not a list of named secrets"):
+        _collect(_publisher(tmp_path), tmp_path)
+
+
+def test_collect_accepts_empty_list(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(method="GET", url=URL, json=_ok([]))
+    entries = _collect(_publisher(tmp_path), tmp_path)
+    assert {e.state for e in entries} == {"manifest_only"}
+
+
 def test_collect_failed_list(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         method="GET",

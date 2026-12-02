@@ -83,6 +83,17 @@ def _split_address(addr: Any) -> tuple[str, str] | None:
     return (worker, var) if _is_segment(worker) and var else None
 
 
+def _secret_names(worker: str, result: Any) -> set[str]:
+    """The secret names in a GET ``result``; RuntimeError unless it is a
+    list of mappings, each with a non-empty string ``name``."""
+    if not isinstance(result, list) or not all(
+        isinstance(item, Mapping) and isinstance(item.get("name"), str) and item["name"]
+        for item in result
+    ):
+        raise RuntimeError(f"GET {worker}: result is not a list of named secrets")
+    return {item["name"] for item in result}
+
+
 def _env_pairs(section: Any, env: str) -> list[tuple[str, str, str]]:
     """``(local_name, worker, VARIABLE)`` for every well-formed entry of
     ``section[env]``."""
@@ -300,12 +311,7 @@ class CloudflareWorkerPublisher(Publisher):
                 mapped.setdefault(worker, {})[var] = (ref, local_name)
         entries: list[CollectedEntry] = []
         for worker in sorted(mapped):
-            result = self._call("GET", worker)
-            present = {
-                str(item["name"])
-                for item in result or []
-                if isinstance(item, Mapping) and "name" in item
-            }
+            present = _secret_names(worker, self._call("GET", worker))
             for var, (ref, local_name) in sorted(mapped[worker].items()):
                 value = ref.secrets.get(local_name)
                 entries.append(
