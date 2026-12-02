@@ -27,6 +27,7 @@ from km.publishers import (
     ManifestRef,
     Publisher,
     PublishResult,
+    describe_error,
 )
 from km.publishers._discovery import LoadedDestination
 
@@ -1218,3 +1219,65 @@ def test_a_target_naming_km_account_fails_to_load_it(tmp_path, capsys):
     assert _validate.run(_validate_args(proj, "dev")) == 2
     out = json.loads(capsys.readouterr().out)
     assert any("no publisher 'km_account' found" in e for e in out["publication"]["reach_errors"])
+
+
+# --- a publisher's exception on stderr (S-1753) ---
+
+_SECRET = "PRE-secret-\ud800-POST"
+
+
+def _encode_error() -> UnicodeEncodeError:
+    """The error a template_file publish raises for a value with a lone
+    surrogate: its repr holds the whole text, secret included."""
+    try:
+        f"key: {_SECRET}\n".encode()
+    except UnicodeEncodeError as err:
+        return err
+    raise AssertionError("a lone surrogate encodes")
+
+
+@pytest.mark.parametrize(
+    "err, expected",
+    [
+        (_encode_error(), "UnicodeEncodeError: surrogates not allowed"),
+        (KeyError("envv"), "KeyError: 'envv'"),
+        (RuntimeError("HTTP 500"), "RuntimeError: HTTP 500"),
+    ],
+)
+def test_describe_error_gives_the_type_and_message_but_never_the_text_a_codec_failed_on(
+    err, expected
+):
+    assert describe_error(err) == expected
+
+
+@pytest.mark.parametrize("step", ["ensure", "publish", "apply"])
+def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(
+    tmp_path, monkeypatch, capsys, step
+):
+    class _Raising(_FakePublisher):
+        def ensure(self, **kw):
+            if step == "ensure":
+                raise _encode_error()
+            return super().ensure(**kw)
+
+        def publish(self, **kw):
+            if step == "publish":
+                raise _encode_error()
+            return super().publish(**kw)
+
+        def apply(self, **kw):
+            if step == "apply":
+                raise _encode_error()
+            return super().apply(**kw)
+
+    _patch_destinations(monkeypatch, _publish, _Raising())
+    proj = _make_project(tmp_path)
+    _write_manifest(proj, "g.yaml", G_MANIFEST)
+
+    assert _publish.run(_publish_args(proj, "dev")) == 1
+    err = capsys.readouterr().err
+    assert "=== t [0:fake] env=dev" in err
+    assert f"ERROR {step} failed" in err
+    assert "UnicodeEncodeError: surrogates not allowed" in err
+    assert "PRE-secret" not in err
+    assert "POST" not in err
