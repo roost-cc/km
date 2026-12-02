@@ -110,8 +110,7 @@ def _rotate_encryption_key(args: argparse.Namespace, ld: LoadedDestination) -> i
                     f"[dry-run] its promotion would remove expiring key {before.expiring_label}\n"
                 )
             sys.stderr.write(f"[dry-run] would record it as {where[0]}:{where[1]}, then:\n")
-            _publish_value(args, where, execute=False)
-            return 0
+            return _publish_value(args, where, execute=False)
 
         rotation = pub.rotate_encryption_key(admin)
         sys.stderr.write(f"created and recorded root key {rotation.label}\n")
@@ -154,8 +153,7 @@ def _rotate_auth_secret(args: argparse.Namespace, ld: LoadedDestination) -> int:
                 f"{len(entry.old_ids)} old token record(s)\n"
             )
         sys.stderr.write(f"[dry-run] would record a new secret as {where[0]}:{where[1]}, then:\n")
-        _publish_value(args, where, execute=False)
-        return 0
+        return _publish_value(args, where, execute=False)
 
     # Recorded before Infisical takes it, as ensure records the admin password.
     pub.record_auth_secret(generate_base64_32())
@@ -174,8 +172,8 @@ def _rotate_auth_secret(args: argparse.Namespace, ld: LoadedDestination) -> int:
             sys.stderr.write(
                 "error: the new tokens are recorded, but rendering or restarting with the "
                 f"services' token failed; run `km publish {args.target} --only "
-                f"{services[0]}:{services[1]} --execute`, then this command again to revoke "
-                "the old tokens\n"
+                f"{services[0]}:{services[1]} --execute`, or rerun this command (it rotates "
+                "the secret again, then revokes every older token)\n"
             )
             return 1
         try:

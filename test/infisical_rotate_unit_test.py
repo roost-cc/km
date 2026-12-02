@@ -240,6 +240,17 @@ def test_auth_secret_execute_reissues_every_token(rig, capsys) -> None:
     assert "km validate t" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("command", "slot"),
+    [("rotate-encryption-key", KEY_SLOT), ("rotate-auth-secret", SECRET_SLOT)],
+)
+def test_a_dry_run_exits_as_its_publish_dry_run_does(rig, command, slot) -> None:
+    proj, admin, recorder = rig
+    recorder.fail.add(slot)
+    assert _run(proj, command, execute=False) == 1
+    assert admin.calls == []
+
+
 # --- stops before any change ---
 
 
