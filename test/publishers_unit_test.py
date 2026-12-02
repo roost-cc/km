@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 import yaml
+from _codec_errors import encode_error
 from _malformed_yaml import PYYAML_SHAPES, SECRET, SHAPES
 
 from km import fileio
@@ -1224,18 +1225,6 @@ def test_a_target_naming_km_account_fails_to_load_it(tmp_path, capsys):
 
 # --- a publisher's exception on stderr (S-1753) ---
 
-_SECRET = "PRE-secret-\ud800-POST"
-
-
-def _encode_error() -> UnicodeEncodeError:
-    """The error a template_file publish raises for a value with a lone
-    surrogate: its repr holds the whole text, secret included."""
-    try:
-        f"key: {_SECRET}\n".encode()
-    except UnicodeEncodeError as err:
-        return err
-    raise AssertionError("a lone surrogate encodes")
-
 
 @pytest.mark.parametrize("step", ["ensure", "publish", "apply"])
 def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(
@@ -1244,17 +1233,17 @@ def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(
     class _Raising(_FakePublisher):
         def ensure(self, **kw):
             if step == "ensure":
-                raise _encode_error()
+                raise encode_error()
             return super().ensure(**kw)
 
         def publish(self, **kw):
             if step == "publish":
-                raise _encode_error()
+                raise encode_error()
             return super().publish(**kw)
 
         def apply(self, **kw):
             if step == "apply":
-                raise _encode_error()
+                raise encode_error()
             return super().apply(**kw)
 
     _patch_destinations(monkeypatch, _publish, _Raising())

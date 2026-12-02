@@ -9,6 +9,8 @@ import pytest
 import ruamel.yaml
 import ruamel.yaml.error
 import yaml
+from _codec_errors import SECRET as _SECRET
+from _codec_errors import decode_error, encode_error
 from _malformed_yaml import PYYAML_SHAPES
 from _malformed_yaml import SECRET as _YAML_SECRET
 from _malformed_yaml import SHAPES as _SHAPES
@@ -16,7 +18,6 @@ from _malformed_yaml import SHAPES as _SHAPES
 import km
 from km.errors import describe_error
 
-_SECRET = "PRE-secret-\ud800-POST"
 _LOADERS = {"pyyaml": yaml.safe_load, "ruamel": lambda text: ruamel.yaml.YAML().load(text)}
 
 
@@ -28,27 +29,11 @@ def _yaml_error(lib: str, text: str) -> Exception:
     raise AssertionError(f"{lib} parses {text!r}")
 
 
-def _encode_error() -> UnicodeEncodeError:
-    try:
-        f"key: {_SECRET}\n".encode()
-    except UnicodeEncodeError as err:
-        return err
-    raise AssertionError("a lone surrogate encodes")
-
-
-def _decode_error() -> UnicodeDecodeError:
-    try:
-        b"key: PRE-secret-\xff-POST\n".decode()
-    except UnicodeDecodeError as err:
-        return err
-    raise AssertionError("a 0xff byte decodes")
-
-
 @pytest.mark.parametrize(
     "err, expected",
     [
-        (_encode_error(), "UnicodeEncodeError: surrogates not allowed"),
-        (_decode_error(), "UnicodeDecodeError: invalid start byte"),
+        (encode_error(), "UnicodeEncodeError: surrogates not allowed"),
+        (decode_error(), "UnicodeDecodeError: invalid start byte"),
         (
             UnicodeTranslateError(_SECRET, 11, 12, "no mapping"),
             "UnicodeTranslateError: no mapping",
