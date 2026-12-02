@@ -409,6 +409,39 @@ def test_collect_rejects_invalid_result_and_cross_manifest_address_collision(
         _collect(_publisher(tmp_path), tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("one", "two", "collides"),
+    [
+        ({"prod": {"a": "w/SHARED"}}, {"prod": {"b": "w/SHARED"}}, True),
+        ({"prod": {"a": "w/SHARED"}}, {"prod": {"a": "w/SHARED"}}, True),
+        ({"prod": {"a": "w/SHARED", "b": "w/SHARED"}}, {}, True),
+        ({"prod": {"a": "w/SHARED"}}, {"prod": {"b": "other/SHARED"}}, False),
+        ({"prod": {"a": "w/SHARED"}}, {"dev": {"b": "w/SHARED"}}, False),
+    ],
+)
+def test_collect_rejects_duplicate_addresses_across_manifests_and_bad_result(
+    tmp_path: Path, httpx_mock: HTTPXMock, one: dict, two: dict, collides: bool
+) -> None:
+    """Collision case: two mappings of one Worker address in one env
+    fail collect before any request; no mapping is dropped."""
+    secrets = {"a": "A", "b": "B"}
+    refs = [
+        ManifestRef(path=tmp_path / "one.yaml", secrets=secrets, section=one),
+        ManifestRef(path=tmp_path / "two.yaml", secrets=secrets, section=two),
+    ]
+    pub = _publisher(tmp_path)
+    if collides:
+        with pytest.raises(RuntimeError, match=r"address w/SHARED \(env=prod\) is mapped by"):
+            pub.collect(env="prod", manifests=refs)
+        assert httpx_mock.get_requests() == []
+        return
+    httpx_mock.add_response(method="GET", json=_listed("SHARED"), is_reusable=True)
+    entries = pub.collect(env="prod", manifests=refs).entries
+    mapped = sorted((e.manifest_path.name, e.local_name) for e in entries if e.manifest_path)
+    want = [("one.yaml", "a")] + ([("two.yaml", "b")] if "prod" in two else [])
+    assert mapped == want
+
+
 def test_collect_accepts_empty_list(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(method="GET", url=URL, json=_ok([]))
     entries = _collect(_publisher(tmp_path), tmp_path)

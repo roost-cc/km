@@ -308,7 +308,14 @@ class CloudflareWorkerPublisher(Publisher):
         mapped: dict[str, dict[str, tuple[ManifestRef, str]]] = {}
         for ref in manifests:
             for local_name, worker, var in _env_pairs(ref.section, env):
-                mapped.setdefault(worker, {})[var] = (ref, local_name)
+                by_var = mapped.setdefault(worker, {})
+                if var in by_var:
+                    other, other_name = by_var[var]
+                    raise RuntimeError(
+                        f"address {worker}/{var} (env={env}) is mapped by "
+                        f"{other.path.name} ({other_name!r}) and {ref.path.name} ({local_name!r})"
+                    )
+                by_var[var] = (ref, local_name)
         entries: list[CollectedEntry] = []
         for worker in sorted(mapped):
             present = _secret_names(worker, self._call("GET", worker))
