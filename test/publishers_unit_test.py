@@ -18,7 +18,13 @@ from typing import Any
 import pytest
 import yaml
 from _codec_errors import encode_error
-from _malformed_yaml import PYYAML_FAILURES, SECRET, text_and_ending
+from _malformed_yaml import (
+    PYYAML_FAILURES,
+    SECRET,
+    TARGETS_FILE_FAILURES,
+    break_targets_file,
+    text_and_ending,
+)
 
 from km import fileio
 from km import targets as targets_mod
@@ -579,6 +585,33 @@ def test_concurrent_ensure_creates_and_records_each_external_resource_once(tmp_p
     assert recorded == "created-1"
     # Each run published the one recorded value, the waiting one included.
     assert [s.store[("dev", "/c/tok")] for s in stores] == ["created-1", "created-1"]
+
+
+@pytest.mark.parametrize("failure", TARGETS_FILE_FAILURES)
+def test_publish_reports_a_failed_ensure_when_the_targets_file_stops_loading(
+    tmp_path, monkeypatch, capsys, failure
+):
+    """`km publish` read the targets file once; when the ensure's re-read
+    under the lock fails, the run reports a failed ensure and its counts."""
+    fake = _FakePublisher()
+
+    def fake_build(cfg, project, target):
+        break_targets_file(target.path, failure)
+        return [
+            LoadedDestination(destination=cfg.target(target.name).destinations[0], publisher=fake)
+        ]
+
+    monkeypatch.setattr(_publish, "build_destinations", fake_build)
+    proj = _make_project(tmp_path)
+    _write_manifest(proj, "g.yaml", G_MANIFEST)
+
+    assert _publish.run(_publish_args(proj, "dev")) == 1
+    err = capsys.readouterr().err
+    path = (proj / "targets" / "t.yaml").resolve()
+    assert f"  ERROR ensure failed: RuntimeError: {path}: " in err
+    assert "failed: 1" in err
+    assert SECRET not in err
+    assert fake.calls == []
 
 
 def test_publish_dry_run_writes_nothing(tmp_path, monkeypatch):
@@ -1296,7 +1329,7 @@ def test_publish_with_a_targets_file_that_does_not_parse_prints_no_secret(
         _publish.run(_publish_args(proj, "dev"))
     assert exit_.value.code == 2
     err = capsys.readouterr().err
-    assert f"error: {proj / 'targets' / 't.yaml'}: " in err
+    assert f"error: RuntimeError: {proj / 'targets' / 't.yaml'}: " in err
     assert ending in err
     assert SECRET not in err
     assert fake.calls == []

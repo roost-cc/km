@@ -1,6 +1,11 @@
 """YAML texts that do not parse, each with a secret on the line the parser
 quotes (F-176 Premise), shared by the describe_error and km publish tests."""
 
+import os
+from pathlib import Path
+
+import pytest
+
 SECRET = "secretsecret"
 
 # shape → (text, the 1-based line and column of the problem mark)
@@ -25,6 +30,26 @@ TAGGED = {
 }
 PYYAML_FAILURES = PYYAML_SHAPES + list(TAGGED)
 FAILURES = list(SHAPES) + list(TAGGED)
+
+
+def break_targets_file(path: Path, failure: str) -> None:
+    """Make the targets file at ``path`` fail to load by ``failure``, one of
+    TARGETS_FILE_FAILURES: each way km.targets rejects a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if failure == "unreadable":
+        if os.geteuid() == 0:
+            pytest.skip("root reads a file of mode 000")
+        path.write_text("x:\n  y: z\n")
+        path.chmod(0)
+    elif failure == "impossible date":
+        path.write_text("x:\n  y: 2026-02-30\n")
+    elif failure == "not a mapping":
+        path.write_text(f"- {SECRET}\n")
+    else:
+        path.write_text(text_and_ending(failure)[0])
+
+
+TARGETS_FILE_FAILURES = [*PYYAML_FAILURES, "impossible date", "not a mapping", "unreadable"]
 
 
 def text_and_ending(shape: str) -> tuple[str, str]:

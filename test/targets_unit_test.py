@@ -5,8 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from _malformed_yaml import SECRET, TARGETS_FILE_FAILURES, break_targets_file
 
 from km import fileio, targets
+from km.errors import describe_error
 
 
 def test_missing_file_is_an_empty_value_set(tmp_path: Path) -> None:
@@ -76,6 +78,35 @@ def test_malformed_file_is_a_hard_error(tmp_path: Path, capsys, body, message) -
     with pytest.raises(SystemExit):
         targets.load(tmp_path, "targets", "local")
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("failure", TARGETS_FILE_FAILURES)
+@pytest.mark.parametrize("reread", ["update", "ensuring"])
+def test_a_targets_file_that_stops_loading_raises_on_the_reread_and_exits_on_the_first_load(
+    tmp_path: Path, capsys, failure, reread
+) -> None:
+    """Only a command's first load exits (2). A later read raises a
+    RuntimeError that names the file, so the caller can still report what
+    it did not record; neither quotes a value of the file."""
+    values = targets.load(tmp_path, "targets", "t")
+    break_targets_file(values.path, failure)
+
+    with pytest.raises(RuntimeError) as caught:
+        if reread == "update":
+            targets.update(values, manifests={"m": {"k": "v"}})
+        else:
+            with targets.ensuring(values):
+                pass
+    message = describe_error(caught.value)
+    assert message.startswith(f"RuntimeError: {values.path}: ")
+    assert SECRET not in message
+    assert capsys.readouterr().err == ""
+
+    with pytest.raises(SystemExit) as exited:
+        targets.load(tmp_path, "targets", "t")
+    assert exited.value.code == 2
+    err = capsys.readouterr().err
+    assert err == f"error: {message}\n"
 
 
 @pytest.mark.parametrize(
@@ -177,7 +208,7 @@ def test_target_values_failed_update_leaves_caller_and_disk_unchanged(
 
             monkeypatch.setattr(Path, "unlink", unlink)
 
-    with pytest.raises((OSError, SystemExit)):
+    with pytest.raises((OSError, RuntimeError)):
         targets.update(
             caller,
             manifests={"base": {"v": "LIVE-ONLY"}, "new": {"t": "LIVE-ONLY"}},
