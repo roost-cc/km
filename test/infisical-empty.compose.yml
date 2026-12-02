@@ -1,8 +1,12 @@
-# A throwaway Infisical with an empty database, for test/ensure_int_test.py.
+# A throwaway Infisical with an empty database, for the integration tests
+# that need one (test/conftest.py `infisical_instance`).
 #
-# The test runs it under its own compose project name (`-p km-ensure-<pid>`)
-# with KM_ENSURE_PORT set to a free port and the instance's keys minted
-# for the run, and removes it with its volumes (`down -v`) on teardown.
+# The test runs it under its own compose project name (`-p km-<test>-<pid>`)
+# with KM_ENSURE_PORT set to a free port and KM_ENSURE_SERVER_ENV naming the
+# server env file (ENCRYPTION_KEY, AUTH_SECRET) it minted for the run, and
+# removes it with its volumes (`down -v`) on teardown. A test that renders a
+# new server env file restarts the instance with
+# `up -d --force-recreate --no-deps --wait infisical`.
 name: km-ensure
 
 services:
@@ -30,10 +34,10 @@ services:
 
   infisical:
     image: infisical/infisical:v0.165.16
+    env_file:
+      # ENCRYPTION_KEY (16 random bytes hex) and AUTH_SECRET (32 random bytes base64).
+      - ${KM_ENSURE_SERVER_ENV:?set by test/conftest.py}
     environment:
-      # Minted per run by the test (16 random bytes hex; 32 random bytes base64).
-      ENCRYPTION_KEY: ${KM_ENSURE_ENCRYPTION_KEY:?set by test/ensure_int_test.py}
-      AUTH_SECRET: ${KM_ENSURE_AUTH_SECRET:?set by test/ensure_int_test.py}
       DB_CONNECTION_URI: postgresql://infisical:infisical@postgres:5432/infisical
       REDIS_URL: redis://redis:6379
       SITE_URL: http://localhost:${KM_ENSURE_PORT:-18888}
@@ -41,6 +45,11 @@ services:
       TELEMETRY_ENABLED: 'false'
     ports:
       - '127.0.0.1:${KM_ENSURE_PORT:-18888}:8080'
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -fSs http://localhost:8080/api/status || exit 1']
+      interval: 2s
+      timeout: 5s
+      retries: 150
     depends_on:
       postgres:
         condition: service_healthy

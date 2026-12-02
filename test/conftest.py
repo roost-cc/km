@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import base64
 import os
+import secrets
+import socket
+import subprocess
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 import pytest
 
 TEST_DIR = Path(__file__).resolve().parent
@@ -50,6 +57,72 @@ _load_dotenv(DOTENV_PATH)
 @pytest.fixture
 def fixtures_dir() -> Path:
     return FIXTURES
+
+
+INFISICAL_COMPOSE = TEST_DIR / "infisical-empty.compose.yml"
+INFISICAL_STARTUP_TIMEOUT_S = 300
+
+
+@dataclass
+class ThrowawayInfisical:
+    """An empty Infisical from ``infisical-empty.compose.yml``."""
+
+    host: str
+    # `docker compose -p <name> -f <file>` with the instance's variables set
+    # by `env`, so it runs the same from a test and from an `apply:`.
+    compose: list[str]
+    # The server env file (ENCRYPTION_KEY, AUTH_SECRET) the instance reads.
+    server_env: Path
+
+
+@pytest.fixture(scope="module")
+def infisical_instance(request, tmp_path_factory):
+    """A throwaway Infisical per test module; removed with its volumes afterwards.
+
+    Needs Docker with the compose plugin; there is no env gate (an
+    integration test that cannot run fails, it does not skip).
+    """
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    name = f"km-{request.module.__name__.replace('_', '-')}-{os.getpid()}"
+    server_env = tmp_path_factory.mktemp("infisical") / "infisical-server.env"
+    server_env.write_text(
+        f"ENCRYPTION_KEY={secrets.token_hex(16)}\n"
+        f"AUTH_SECRET={base64.b64encode(secrets.token_bytes(32)).decode()}\n"
+    )
+    compose = [
+        "env",
+        f"KM_ENSURE_PORT={port}",
+        f"KM_ENSURE_SERVER_ENV={server_env}",
+        "docker",
+        "compose",
+        "-p",
+        name,
+        "-f",
+        str(INFISICAL_COMPOSE),
+    ]
+    host = f"http://127.0.0.1:{port}"
+    try:
+        subprocess.run([*compose, "up", "-d", "--quiet-pull"], check=True)
+        deadline = time.monotonic() + INFISICAL_STARTUP_TIMEOUT_S
+        while True:
+            try:
+                if httpx.get(f"{host}/api/status", timeout=3).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            if time.monotonic() > deadline:
+                logs = subprocess.run(
+                    [*compose, "logs", "--tail", "60", "infisical"], capture_output=True, text=True
+                )
+                pytest.fail(
+                    f"Infisical did not start in {INFISICAL_STARTUP_TIMEOUT_S}s:\n{logs.stdout}"
+                )
+            time.sleep(2)
+        yield ThrowawayInfisical(host=host, compose=compose, server_env=server_env)
+    finally:
+        subprocess.run([*compose, "down", "-v", "--remove-orphans"], check=False)
 
 
 def pytest_collection_modifyitems(config, items):
