@@ -481,3 +481,22 @@ def test_auth_secret_revokes_nothing_when_a_new_token_fails_its_check(
     )
     assert _run(proj, "rotate-auth-secret", execute=True) == 0
     _assert_reissued(proj, admin)
+
+
+@pytest.mark.parametrize(
+    ("key", "identity"),
+    [("admin_token", "admin-id"), ("token", "id-km"), ("services_token", "id-services")],
+)
+def test_auth_secret_checks_each_recorded_token(rig, monkeypatch, capsys, key, identity) -> None:
+    """Each new token km records must read the project before km revokes."""
+    proj, admin, _ = rig
+
+    def reader(self, token, pid, env):
+        if token.startswith(f"tok-{identity}-"):
+            raise RuntimeError("Failed to list secrets: 403 forbidden")
+        return admin.reader(token)
+
+    monkeypatch.setattr(InfisicalPublisher, "_project_client", reader)
+    assert _run(proj, "rotate-auth-secret", execute=True) == 1
+    assert f"does not read the project: {key} in env dev" in capsys.readouterr().err
+    assert not any(c.startswith("revoke") for c in admin.calls)

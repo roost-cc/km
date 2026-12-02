@@ -641,19 +641,24 @@ class InfisicalPublisher(Publisher):
             )
 
     def check_tokens(self, envs: Iterable[str]) -> None:
-        """Raise unless km's token reads the project's environments and the
-        services' token lists ``/`` in each of ``envs`` the project has."""
+        """Raise unless km's token reads the project's environments and
+        each token km records lists ``/`` in each of ``envs`` the project
+        has."""
         project_id, token = self._credentials()
         with self._admin(token) as km:
             project_envs = km.list_environments(project_id)
-        services_token = self._get("services_token")
-        if not services_token:
-            return
-        for env in envs:
-            if env not in project_envs:
+        for key, _name in _TOKENS:
+            recorded = self._get(key)
+            if not recorded:
                 continue
-            with self._project_client(services_token, project_id, env) as client:
-                client.list("/")
+            for env in envs:
+                if env not in project_envs:
+                    continue
+                try:
+                    with self._project_client(recorded, project_id, env) as client:
+                        client.list("/")
+                except RuntimeError as err:
+                    raise RuntimeError(f"{key} in env {env}: {err}") from err
 
     def revoke_old_tokens(self, admin: InfisicalAdmin, plan: list[TokenPlan]) -> None:
         """Revoke the token records that ``plan`` found live before km

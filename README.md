@@ -498,8 +498,8 @@ The commands need:
 3. Logs in again, mints a new token for each identity and records each
    one at once, then publishes `values.services_token` (the client env
    file).
-4. Checks that km's token reads the project and the services' token
-   reads each env, then revokes the records that step 1 found live.
+4. Checks that each token km records reads each env of the project,
+   then revokes the records that step 1 found live.
 
 After a good run, run `km validate <target>` and commit
 `targets/<target>.yaml`.

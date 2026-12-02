@@ -279,6 +279,9 @@ def test_rotate_both_master_keys(infisical_instance, tmp_path, capsys) -> None:
             c.list("/")
     with InfisicalAdmin(host=host, token=new_tokens["token"]) as km:
         assert {"dev", "test"} <= set(km.list_environments(project_id))
+    for token in new_tokens.values():
+        with InfisicalClient(host=host, token=token, project_id=project_id, environment="dev") as c:
+            c.list("/")
     with _admin(host, values) as admin:
         org_id = values["_publishers"]["infisical"]["org_id"]
         identities = {i.name: i.id for i in admin.list_identities(org_id)}
