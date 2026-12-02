@@ -78,18 +78,24 @@ def read_raw(path: Path) -> dict | None:
 def _is_slug(ref: Any) -> bool:
     """True when ``ref`` can name a manifest: a non-empty string with no
     ``/``, ``\\`` or leading ``.``, so it cannot reach outside the
-    manifests directory."""
-    return isinstance(ref, str) and bool(ref) and not any(c in ref for c in "/\\") and ref[0] != "."
+    manifests directory, and not the manifest template's name."""
+    return (
+        isinstance(ref, str)
+        and bool(ref)
+        and not any(c in ref for c in "/\\")
+        and ref[0] != "."
+        and f"{ref}.yaml" not in TEMPLATE_FILENAMES
+    )
 
 
 def slug_path(manifests_dir: Path, ref: Any) -> Path | None:
     """``<manifests_dir>/<ref>.yaml`` when ``ref`` is a slug naming a
-    manifest; None otherwise. A name that is not a slug (:func:`_is_slug`)
-    never resolves, and the manifest template is not a manifest."""
+    manifest; None otherwise. A name that is not a slug (:func:`_is_slug`),
+    such as the manifest template's, never resolves."""
     if not _is_slug(ref):
         return None
     path = manifests_dir / f"{ref}.yaml"
-    return path if path.name not in TEMPLATE_FILENAMES and path.is_file() else None
+    return path if path.is_file() else None
 
 
 def parse_secret_ref(raw: Any) -> tuple[str, str]:

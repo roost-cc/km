@@ -562,7 +562,8 @@ def test_parse_secret_ref_rejects(raw: object) -> None:
 
 
 @pytest.mark.parametrize(
-    "raw", ["../outside:token", "a/b:token", "a\\b:token", ".hidden:token", ".:token"]
+    "raw",
+    ["../outside:token", "a/b:token", "a\\b:token", ".hidden:token", ".:token", "_template:token"],
 )
 def test_parse_secret_ref_rejects_invalid_slug(raw: str) -> None:
     """A slug that slug_path never resolves fails at parse time, so a
