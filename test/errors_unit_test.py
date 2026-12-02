@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 import ruamel.yaml
 import ruamel.yaml.error
@@ -10,6 +13,7 @@ from _malformed_yaml import PYYAML_SHAPES
 from _malformed_yaml import SECRET as _YAML_SECRET
 from _malformed_yaml import SHAPES as _SHAPES
 
+import km
 from km.errors import describe_error
 
 _SECRET = "PRE-secret-\ud800-POST"
@@ -96,3 +100,100 @@ def test_an_exception_with_two_notes_gives_each_after_its_message():
         "RuntimeError: replace failed; "
         "could not remove /p/.f.km-staging: Permission denied; second note"
     )
+
+
+# The guard (F-176 Design D3): in an `except … as <name>` handler, <name>
+# must not reach text except through describe_error(…). An attribute of it
+# (`e.returncode`, `e.stderr`) is another value and is not flagged.
+_KM_DIR = Path(km.__file__).parent
+_TEXT_FUNCS = {"str", "repr", "format", "print"}
+_TEXT_METHODS = {"format", "write"}
+
+
+def _text_expressions(node: ast.AST):
+    """The sub-expressions of ``node`` that it turns into text."""
+    if isinstance(node, ast.FormattedValue):
+        yield node.value
+    elif isinstance(node, ast.Call):
+        func = node.func
+        if (isinstance(func, ast.Name) and func.id in _TEXT_FUNCS) or (
+            isinstance(func, ast.Attribute) and func.attr in _TEXT_METHODS
+        ):
+            yield from node.args
+            yield from (kw.value for kw in node.keywords)
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        yield node.right
+
+
+def _uses(expr: ast.AST, name: str) -> bool:
+    """True when ``name`` appears in ``expr`` outside a describe_error call
+    and not as the object of an attribute."""
+    stack = [expr]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "describe_error":
+            continue
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            continue
+        if isinstance(node, ast.Name) and node.id == name:
+            return True
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _offending_lines(source: str) -> list[int]:
+    """The lines where a handler turns its caught name into text."""
+    lines = set()
+    for handler in ast.walk(ast.parse(source)):
+        if not isinstance(handler, ast.ExceptHandler) or handler.name is None:
+            continue
+        for stmt in handler.body:
+            for node in ast.walk(stmt):
+                for expr in _text_expressions(node):
+                    if _uses(expr, handler.name):
+                        lines.add(expr.lineno)
+    return sorted(lines)
+
+
+def test_no_km_module_turns_a_caught_exception_into_text_without_describe_error():
+    offenders = [
+        f"{path.relative_to(_KM_DIR.parent)}:{line}"
+        for path in sorted(_KM_DIR.rglob("*.py"))
+        if path != _KM_DIR / "errors.py"
+        for line in _offending_lines(path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []
+
+
+_FLAGGED = {
+    "f-string field": 'f"failed: {e}"',
+    "name inside a field": 'f"failed: {stderr or e}"',
+    "str()": "str(e)",
+    "repr()": "repr(e)",
+    "format()": 'format(e, "")',
+    "print()": "print(e)",
+    "%": '"failed: %s" % e',
+    "% tuple": '"%s: %s" % (path, e)',
+    ".format()": '"failed: {}".format(e)',
+    ".write()": "sys.stderr.write(e)",
+}
+_ALLOWED = {
+    "describe_error": 'f"failed: {describe_error(e)}"',
+    "an attribute": 'f"exited {e.returncode}: {e.stderr}"',
+    "no text": "raise Other() from e",
+    "another name": 'f"failed: {path}"',
+}
+
+
+def _handler(expr: str) -> str:
+    return f"try:\n    pass\nexcept Exception as e:\n    {expr}\n"
+
+
+@pytest.mark.parametrize("expr", _FLAGGED.values(), ids=_FLAGGED.keys())
+def test_the_guard_flags_a_caught_name_turned_into_text(expr):
+    assert _offending_lines(_handler(expr)) == [4]
+
+
+@pytest.mark.parametrize("expr", _ALLOWED.values(), ids=_ALLOWED.keys())
+def test_the_guard_allows_describe_error_and_attributes(expr):
+    assert _offending_lines(_handler(expr)) == []
