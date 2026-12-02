@@ -774,6 +774,8 @@ def test_provides_and_values_config() -> None:
     assert InfisicalPublisher({"host": "h"}).provides() == set()
     with pytest.raises(ValueError, match="<manifest slug>:<secret>"):
         InfisicalPublisher({"host": "h", "values": {"project_id": "nocolon"}})
+    with pytest.raises(ValueError, match="<manifest slug>:<secret>"):
+        InfisicalPublisher({"host": "h", "values": {"project_id": "../outside:id"}})
     with pytest.raises(ValueError, match="unknown key"):
         InfisicalPublisher({"host": "h", "values": {"admin_token": "a:b"}})
 

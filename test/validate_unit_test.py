@@ -594,3 +594,30 @@ def test_validate_file_returns_none_for_non_mapping_top_level(tmp_path: Path) ->
     errs, parsed = _validate_file(p, proj, cfg=cfg)
     assert errs
     assert parsed is None
+
+
+def test_cloudflare_worker_section_checked_without_a_destination(tmp_path: Path) -> None:
+    # S-1752: the section is checked also when the target has no
+    # cloudflare_worker destination (no target publishers at all).
+    proj, cfg = _project(tmp_path)
+    p = _write(
+        proj,
+        "tsa.yaml",
+        "secrets:\n"
+        "  signing_key: K\n"
+        "publishers:\n"
+        "  cloudflare_worker:\n"
+        "    prod:\n"
+        "      signing_key: TSA_SIGNING_KEY\n"
+        "rotation:\n"
+        "  runbook: r.md\n"
+        "  groups:\n"
+        "    tsa:\n"
+        "      max_age_days: 0\n"
+        "      producer: static\n"
+        "      secrets: [signing_key]\n",
+    )
+    errs, _parsed = _validate_file(p, proj, cfg=cfg)
+    assert len(errs) == 1, errs
+    assert "cloudflare_worker" in errs[0]
+    assert "<worker>/<VARIABLE>" in errs[0]
