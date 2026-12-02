@@ -374,6 +374,22 @@ def test_collect_warns_when_render_fails_but_file_exists(repo: Path, capsys) -> 
     assert "postgresql.yaml" in err
 
 
+def test_collect_render_failure_does_not_quote_the_secret(repo: Path, capsys) -> None:
+    """A secret with a lone surrogate makes the expected render fail to
+    encode; the warning names the error type and reason, not the secret."""
+    (repo / "secrets" / "infisical.dev.env").write_text("DB_CONNECTION_URI=anything\n")
+    ref = ManifestRef(
+        path=repo / "roost" / "internal" / "postgresql.yaml",
+        secrets={"infisical_password": "PRE-secret-\ud800-POST"},
+        section=_section(),
+    )
+    res = _pub(repo).collect(env="dev", manifests=[ref])
+    assert res.entries[0].state == "differs"
+    err = capsys.readouterr().err
+    assert "UnicodeEncodeError: surrogates not allowed" in err
+    assert "ud800" not in err
+
+
 # --- ensure ---
 
 
