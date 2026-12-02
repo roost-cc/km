@@ -1,36 +1,63 @@
 # Running the integration tests
 
-`test/ensure_int_test.py` brings up its own Infisical; three more test
-modules talk to the Infisical instance `INFISICAL_HOST` names.
+`test/ensure_int_test.py` and `test/infisical_rotate_int_test.py` each
+bring up their own Infisical; three more test modules talk to the
+Infisical instance `INFISICAL_HOST` names.
 
-## The throwaway-instance test
+## The throwaway-instance tests
+
+Each module's instance comes from the `infisical_instance` fixture in
+`test/conftest.py`. It starts `infisical/infisical:v0.165.16` with its
+postgres and redis from `test/infisical-empty.compose.yml`, under its
+own compose project name (`km-<module>-<pid>`) on a free `127.0.0.1`
+port, and waits for `/api/status`. The instance reads `ENCRYPTION_KEY`
+and `AUTH_SECRET` from a server env file that the fixture writes, so a
+test can render a new one and restart the instance. Teardown removes the
+compose project with its volumes (`docker compose down -v`), pass or
+fail.
 
 `test/ensure_int_test.py` checks that `km publish` takes an Infisical
 from an empty database to complete, with no UI step (F-54 S-958):
 
-1. It starts `infisical/infisical:v0.165.16` with its postgres and
-   redis from `test/infisical-empty.compose.yml`, under its own compose
-   project name (`km-ensure-<pid>`) on a free `127.0.0.1` port, and
-   waits for `/api/status`.
-2. In a fixture project whose target `t` is a rendered client file
+1. In a fixture project whose target `t` is a rendered client file
    followed by that Infisical, `km publish t dev test --all --execute`
    bootstraps the instance, creates the project, the `test`
    environment, the folders, the `km` and `services` identities and
    their tokens, mints the empty generated secrets and writes
    `targets/t.yaml`; the client file is re-rendered with the new
    project id and services token.
-3. Every manifest address resolves, read with the services' token, and
+2. Every manifest address resolves, read with the services' token, and
    `km validate t dev test` is green.
-4. A second publish creates nothing, leaves `targets/t.yaml`
+3. A second publish creates nothing, leaves `targets/t.yaml`
    byte-identical, and validate is still green.
-5. Teardown removes the compose project with its volumes
-   (`docker compose down -v`), pass or fail.
 
-It needs only Docker with the compose plugin: no `test/.env`, no
-running Infisical, no token. It takes about 20 seconds once the images are pulled.
+`test/infisical_rotate_int_test.py` checks that `km infisical
+rotate-encryption-key` and `rotate-auth-secret` rotate both master keys
+(S-853). Its fixture project's target `t` renders the instance's server
+env file and a client env file, with an `apply:` that restarts the
+instance (`up -d --force-recreate --no-deps --wait infisical`), then
+publishes to that Infisical:
+
+1. `km publish t --all --execute` bootstraps the instance.
+2. Each command's dry run changes nothing: the root-key labels and
+   `targets/t.yaml` stay the same.
+3. After `rotate-encryption-key --execute`, the label the command printed
+   is active and the old one expiring; the target file and the rendered
+   server file hold the new key.
+4. After `rotate-auth-secret --execute`, the target file holds a new
+   secret, every recorded token is new and reads the project, every old
+   token is refused, each identity keeps one live token, and the client
+   file holds the new services' token.
+5. Every secret reads back with the new services' token, and
+   `km validate t` is green.
+
+The tests need only Docker with the compose plugin: no `test/.env`, no
+running Infisical, no token. Once the images are pulled, the ensure test
+takes about 20 seconds and the rotate test about 70, because every
+render restarts the instance.
 
 ```sh
-uv run pytest test/ensure_int_test.py
+uv run pytest test/ensure_int_test.py test/infisical_rotate_int_test.py
 ```
 
 ## The live-instance tests

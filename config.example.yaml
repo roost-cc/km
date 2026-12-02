@@ -42,6 +42,10 @@ targets:
         values:
           project_id: infisical:secret_manager_project
           services_token: infisical:secret_manager_token
+          # Where `km infisical rotate-encryption-key` and `rotate-auth-secret`
+          # record the instance's ENCRYPTION_KEY and AUTH_SECRET.
+          encryption_key: infisical-server:encryption_key
+          auth_secret: infisical-server:auth_secret
       - publisher: postgresql
         envs: [dev]
         dev:
