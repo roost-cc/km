@@ -173,7 +173,6 @@ def _rotate_auth_secret(args: argparse.Namespace, ld: LoadedDestination) -> int:
     pub = ld.publisher
     assert isinstance(pub, InfisicalPublisher)
     where = pub.value_location("auth_secret")
-    # The token of this login was signed with the secret Infisical runs now.
     with pub.admin_login() as before:
         plan = pub.token_plan(before)
         if not args.execute:
