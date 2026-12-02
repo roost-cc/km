@@ -304,9 +304,20 @@ class Publisher(ABC):
         return out
 
 
+def describe_error(err: BaseException) -> str:
+    """``err`` as km prints it: its type and its message. The message of a
+    Unicode encode, decode or translate error quotes the text it failed
+    on, which can be a secret, so for one of those only its reason is
+    given."""
+    if isinstance(err, (UnicodeEncodeError, UnicodeDecodeError, UnicodeTranslateError)):
+        return f"{type(err).__name__}: {err.reason}"
+    return f"{type(err).__name__}: {err}"
+
+
 __all__ = [
     "CollectedEntry",
     "CollectResult",
+    "describe_error",
     "EnsureResult",
     "ManifestRef",
     "Publisher",

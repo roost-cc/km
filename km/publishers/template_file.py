@@ -84,6 +84,7 @@ from km.publishers import (
     ManifestRef,
     Publisher,
     PublishResult,
+    describe_error,
 )
 
 _REQUIRED_SPEC_KEYS = frozenset({"template", "output", "envs"})
@@ -604,7 +605,7 @@ class TemplateFilePublisher(Publisher):
                             Template(template_text).substitute(template_vars).encode("utf-8")
                         )
                 except (OSError, KeyError, ValueError) as err:
-                    render_error = f"{type(err).__name__}: {err}"
+                    render_error = describe_error(err)
                     expected_bytes = None
 
                 # A remote destination is read back through the transport

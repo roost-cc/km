@@ -65,6 +65,7 @@ from km.loader import load_producer
 from km.manifest_io import load_manifest, write_secrets
 from km.producers.contract import ManifestEntry, ProduceContext, ProduceResult, Secret
 from km.project import Project, load_project
+from km.publishers import describe_error
 from km.publishers._discovery import (
     LoadedDestination,
     build_destinations,
@@ -377,7 +378,9 @@ def run(args: argparse.Namespace) -> int:
                         with lock as reread:
                             ensured = pub.ensure(env=env, manifests=env_refs, dry_run=dry_run)
                     except Exception as err:  # noqa: BLE001
-                        sys.stderr.write(f"  ERROR ensure failed: {err}; skipping publish\n")
+                        sys.stderr.write(
+                            f"  ERROR ensure failed: {describe_error(err)}; skipping publish\n"
+                        )
                         totals["failed"] += 1
                         continue
                     totals["created"] += len(ensured.created)
@@ -404,7 +407,9 @@ def run(args: argparse.Namespace) -> int:
                         )
                     except Exception as err:  # noqa: BLE001
                         rel = ref.path.relative_to(project.dir).as_posix()
-                        sys.stderr.write(f"  ERROR publish failed for {rel}: {err!r}\n")
+                        sys.stderr.write(
+                            f"  ERROR publish failed for {rel}: {describe_error(err)}\n"
+                        )
                         failed += 1
                         continue
                     written += result.written
@@ -428,7 +433,7 @@ def run(args: argparse.Namespace) -> int:
                 try:
                     pub.apply(env=env, dry_run=dry_run)
                 except Exception as err:  # noqa: BLE001
-                    sys.stderr.write(f"  ERROR apply failed: {err}\n")
+                    sys.stderr.write(f"  ERROR apply failed: {describe_error(err)}\n")
                     totals["failed"] += 1
 
         for ld in loaded:

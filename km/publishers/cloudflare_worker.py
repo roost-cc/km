@@ -59,6 +59,7 @@ from km.publishers import (
     ManifestRef,
     Publisher,
     PublishResult,
+    describe_error,
 )
 
 API_BASE = "https://api.cloudflare.com/client/v4"
@@ -221,7 +222,7 @@ class CloudflareWorkerPublisher(Publisher):
             raise RuntimeError(f"{method} {worker}: the request cannot be encoded") from None
         except httpx.HTTPError as err:
             raise RuntimeError(
-                self._redact(f"{method} {worker}: {type(err).__name__}: {err}", json)
+                self._redact(f"{method} {worker}: {describe_error(err)}", json)
             ) from err
         try:
             body = resp.json()
