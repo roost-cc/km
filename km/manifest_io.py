@@ -23,7 +23,7 @@ import datetime as dt
 import io
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from ruamel.yaml import YAML
@@ -31,6 +31,9 @@ from ruamel.yaml import YAML
 from km import fileio
 from km._envexpand import expand as _expand_env_vars
 from km.manifest import TEMPLATE_FILENAMES
+
+if TYPE_CHECKING:
+    from km.targets import TargetValues
 
 # Top-level manifest keys whose sub-trees are NOT env-expanded. These
 # hold operator-controlled values where a literal ``$`` could be
@@ -72,15 +75,67 @@ def read_raw(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _is_slug(ref: Any) -> bool:
+    """True when ``ref`` can name a manifest: a non-empty string with no
+    ``/``, ``\\`` or leading ``.``, so it cannot reach outside the
+    manifests directory, and not the manifest template's name."""
+    return (
+        isinstance(ref, str)
+        and bool(ref)
+        and not any(c in ref for c in "/\\")
+        and ref[0] != "."
+        and f"{ref}.yaml" not in TEMPLATE_FILENAMES
+    )
+
+
 def slug_path(manifests_dir: Path, ref: Any) -> Path | None:
     """``<manifests_dir>/<ref>.yaml`` when ``ref`` is a slug naming a
-    manifest; None otherwise. A name with ``/``, ``\\`` or a leading
-    ``.`` never resolves, so it cannot reach outside the directory, and
-    the manifest template is not a manifest."""
-    if not isinstance(ref, str) or not ref or "/" in ref or "\\" in ref or ref.startswith("."):
+    manifest; None otherwise. A name that is not a slug (:func:`_is_slug`),
+    such as the manifest template's, never resolves."""
+    if not _is_slug(ref):
         return None
     path = manifests_dir / f"{ref}.yaml"
-    return path if path.name not in TEMPLATE_FILENAMES and path.is_file() else None
+    return path if path.is_file() else None
+
+
+def parse_secret_ref(raw: Any) -> tuple[str, str]:
+    """``(slug, secret)`` from a ``<manifest slug>:<secret>`` reference.
+
+    Raises :class:`ValueError` unless ``raw`` is a string with a slug
+    that can name a manifest (:func:`_is_slug`), one ``:`` and a
+    non-empty secret name."""
+    slug, sep, secret = raw.partition(":") if isinstance(raw, str) else ("", "", "")
+    if not sep or not _is_slug(slug) or not secret or ":" in secret:
+        raise ValueError(f"expected `<manifest slug>:<secret>` (got {raw!r})")
+    return slug, secret
+
+
+def read_secret_ref(manifests_dir: Path, ref: tuple[str, str], target: TargetValues | None) -> str:
+    """The value of the secret ``ref`` names: ``secrets.<secret>`` of
+    ``<manifests_dir>/<slug>.yaml`` as written (no env expansion, like
+    ``login.from``), with ``target``'s per-target values for that slug
+    laid over it. Raises :class:`ValueError` naming the reference, never
+    a value, when the manifest is absent, the manifest does not declare
+    the secret (a per-target value alone does not declare it), or the
+    value is empty or not a string or number."""
+    slug, secret = ref
+    label = f"`{slug}:{secret}`"
+    path = slug_path(manifests_dir, slug)
+    data = None if path is None else read_raw(path)
+    if data is None:
+        raise ValueError(f"{label} names no manifest")
+    secrets = data.get("secrets")
+    secrets = dict(secrets) if isinstance(secrets, Mapping) else {}
+    if secret not in secrets:
+        raise ValueError(f"{label} names no secret of manifest `{slug}`")
+    if target is not None:
+        secrets, _ = target.overlay(slug, secrets)
+    value = secrets[secret]
+    if value is None or value == "":
+        raise ValueError(f"{label} is empty")
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError(f"{label} is not a string or number")
+    return str(value)
 
 
 def _inline_login_errors(login: Mapping, secrets: Any) -> list[str]:

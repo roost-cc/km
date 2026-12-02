@@ -9,7 +9,15 @@ from pathlib import Path
 import pytest
 import yaml
 
-from km.manifest_io import effective_login, load_manifest, login_errors, write_secrets
+from km.manifest_io import (
+    effective_login,
+    load_manifest,
+    login_errors,
+    parse_secret_ref,
+    read_secret_ref,
+    write_secrets,
+)
+from km.targets import TargetValues
 
 SAMPLE_MANIFEST = """# top-level comment
 service: acme
@@ -538,3 +546,98 @@ def test_write_secrets_keeps_replace_error_when_cleanup_fails(
     monkeypatch.undo()
     assert any("cleanup failed" in note for note in getattr(ei.value, "__notes__", []))
     assert "OLD_KEY" in manifest.read_text()
+
+
+# --- parse_secret_ref / read_secret_ref (S-1752) ---
+
+
+def test_parse_secret_ref_good() -> None:
+    assert parse_secret_ref("cloudflare-workers:api_token") == ("cloudflare-workers", "api_token")
+
+
+@pytest.mark.parametrize("raw", ["noseparator", ":secret", "slug:", "a:b:c", 42, None])
+def test_parse_secret_ref_rejects(raw: object) -> None:
+    with pytest.raises(ValueError, match="<manifest slug>:<secret>"):
+        parse_secret_ref(raw)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["../outside:token", "a/b:token", "a\\b:token", ".hidden:token", ".:token", "_template:token"],
+)
+def test_parse_secret_ref_rejects_invalid_slug(raw: str) -> None:
+    """A slug that slug_path never resolves fails at parse time, so a
+    publisher constructor raises before any write."""
+    with pytest.raises(ValueError, match="<manifest slug>:<secret>"):
+        parse_secret_ref(raw)
+
+
+def _token_manifest(tmp_path: Path, value: str = "TOKEN-IN-MANIFEST") -> Path:
+    d = tmp_path / "manifests"
+    d.mkdir(exist_ok=True)
+    (d / "cf.yaml").write_text(f"secrets:\n  api_token: {value}\n  empty: ''\n")
+    return d
+
+
+def _target(tmp_path: Path, values: dict[str, dict[str, str]]) -> TargetValues:
+    return TargetValues(name="t", path=tmp_path / "targets" / "t.yaml", manifests=values)
+
+
+def test_read_secret_ref_from_manifest(tmp_path: Path) -> None:
+    d = _token_manifest(tmp_path)
+    assert read_secret_ref(d, ("cf", "api_token"), None) == "TOKEN-IN-MANIFEST"
+    assert read_secret_ref(d, ("cf", "api_token"), _target(tmp_path, {})) == "TOKEN-IN-MANIFEST"
+
+
+def test_read_secret_ref_target_value_wins(tmp_path: Path) -> None:
+    d = _token_manifest(tmp_path)
+    target = _target(tmp_path, {"cf": {"api_token": "TOKEN-IN-TARGET"}})
+    assert read_secret_ref(d, ("cf", "api_token"), target) == "TOKEN-IN-TARGET"
+
+
+@pytest.mark.parametrize(
+    ("body", "overlay", "message"),
+    [
+        # A per-target value alone does not declare the secret.
+        ("secrets:\n  other: present\n", {"api_token": "OVERLAY-TOKEN"}, "names no secret"),
+        ("secrets:\n  api_token: [one, two]\n", None, "is not a string"),
+        ("secrets:\n  api_token: {a: b}\n", None, "is not a string"),
+        ("secrets:\n  api_token: true\n", None, "is not a string"),
+        ("secrets:\n  api_token: declared\n", {"api_token": ["one", "two"]}, "is not a string"),
+        ("secrets:\n  api_token: declared\n", {"api_token": ""}, "is empty"),
+    ],
+)
+def test_token_reference_requires_declared_scalar(
+    tmp_path: Path, body: str, overlay: dict | None, message: str
+) -> None:
+    d = tmp_path / "manifests"
+    d.mkdir()
+    (d / "cf.yaml").write_text(body)
+    target = None if overlay is None else _target(tmp_path, {"cf": overlay})
+    with pytest.raises(ValueError, match=message) as ei:
+        read_secret_ref(d, ("cf", "api_token"), target)
+    assert "OVERLAY-TOKEN" not in str(ei.value) and "one" not in str(ei.value)
+
+
+@pytest.mark.parametrize(("body", "want"), [("12345", "12345"), ("'abc'", "abc")])
+def test_read_secret_ref_scalar_values(tmp_path: Path, body: str, want: str) -> None:
+    d = tmp_path / "manifests"
+    d.mkdir()
+    (d / "cf.yaml").write_text(f"secrets:\n  api_token: {body}\n")
+    assert read_secret_ref(d, ("cf", "api_token"), None) == want
+
+
+@pytest.mark.parametrize(
+    ("ref", "message"),
+    [
+        (("absent", "api_token"), "`absent:api_token` names no manifest"),
+        (("cf", "nope"), "`cf:nope` names no secret of manifest `cf`"),
+        (("cf", "empty"), "`cf:empty` is empty"),
+        (("../cf", "api_token"), "names no manifest"),
+    ],
+)
+def test_read_secret_ref_errors(tmp_path: Path, ref: tuple[str, str], message: str) -> None:
+    d = _token_manifest(tmp_path)
+    with pytest.raises(ValueError, match=re.escape(message)) as ei:
+        read_secret_ref(d, ref, None)
+    assert "TOKEN-IN-MANIFEST" not in str(ei.value)
