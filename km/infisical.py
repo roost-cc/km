@@ -342,6 +342,20 @@ def _token_record(identity_id: str, t: Any) -> TokenRecord:
     return TokenRecord(id=t["id"], name=t.get("name") or "", revoked=t["isAccessTokenRevoked"])
 
 
+class TokenRecordLimit(RuntimeError):
+    """An identity has more Token Auth token records than Infisical lists.
+
+    Infisical deletes revoked records in its resource cleanup, which runs
+    at each full hour, so a retry after it can succeed."""
+
+    def __init__(self, identity_id: str) -> None:
+        super().__init__(
+            f"identity {identity_id} has 200 or more Token Auth token records, and Infisical "
+            "lists at most 200: km cannot see each live token. Infisical deletes revoked "
+            "records at each full hour; rerun this command after the next full hour"
+        )
+
+
 @dataclass
 class RootKey:
     """The instance's root-key labels (``GET /api/v1/admin/encryption/root-key``).
@@ -520,9 +534,9 @@ class InfisicalAdmin:
         (Infisical keeps a revoked record and marks it).
 
         Infisical accepts a limit and an offset of at most 100 each, so km
-        can see at most 200 records. Raises :class:`RuntimeError` when the
-        identity has 200 or more: km cannot tell whether a record it does
-        not see is live."""
+        can see at most 200 records. Raises :class:`TokenRecordLimit` when
+        the identity has 200 or more: km cannot tell whether a record it
+        does not see is live."""
         out: list[TokenRecord] = []
         page = 100
         for offset in (0, page):
@@ -540,10 +554,7 @@ class InfisicalAdmin:
             out.extend(_token_record(identity_id, t) for t in batch)
             if len(batch) < page:
                 return out
-        raise RuntimeError(
-            f"identity {identity_id} has 200 or more Token Auth token records, and Infisical "
-            "lists at most 200: km cannot see each live token"
-        )
+        raise TokenRecordLimit(identity_id)
 
     def revoke_token(self, token_id: str) -> None:
         # An empty body with the client's JSON content type gets a 500.

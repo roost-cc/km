@@ -494,7 +494,10 @@ The commands need:
 1. Logs in and lists the identity of each token km records
    (`admin_token`, `token`, `services_token`), and the live token
    records of each identity. Infisical lists at most 200 records of an
-   identity, so with 200 or more the command stops here.
+   identity, so with 200 or more the command stops here, before any
+   change. Each run adds one record to each identity, so a run at 199
+   records leaves 200. Infisical deletes revoked records at each full
+   hour: rerun the command after the next full hour.
 2. Records a new secret (base64 of 32 bytes), then publishes it as
    above. Every token the instance issued before is then invalid.
 3. Logs in again and checks that Infisical signed the new login token

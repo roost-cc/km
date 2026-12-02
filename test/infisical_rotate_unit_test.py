@@ -294,6 +294,62 @@ def test_auth_secret_finishes_or_stops_before_any_change_by_record_count(
         assert (proj / "targets" / "t.yaml").read_bytes() == before
 
 
+def _fail_call(monkeypatch, obj, name: str, *, at: int) -> None:
+    """Call number ``at`` of ``obj.name`` raises; every other call runs."""
+    real = getattr(obj, name)
+    calls = []
+
+    def call(*args, **kw):
+        calls.append(1)
+        if len(calls) == at:
+            raise RuntimeError(f"{name} failed: 500")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(obj, name, call)
+
+
+@pytest.mark.parametrize(
+    "break_it",
+    [
+        None,  # the run finishes
+        # The first mint (admin_token) takes admin-id to 200 records.
+        lambda mp, admin, rec: _fail_call(mp, admin, "create_token", at=2),
+        lambda mp, admin, rec: _fail_recording(mp, "secret_manager_token"),
+        lambda mp, admin, rec: rec.fail.add((SERVICES_SLOT, True)),
+        lambda mp, admin, rec: _fail_call(mp, InfisicalPublisher, "check_tokens", at=1),
+        lambda mp, admin, rec: _fail_call(mp, admin, "revoke_token", at=1),
+    ],
+    ids=["success", "second-mint", "recording", "services-publish", "token-check", "revoke"],
+)
+def test_auth_secret_rerun_at_the_record_limit_finishes_after_the_hourly_cleanup(
+    rig, monkeypatch, capsys, break_it
+) -> None:
+    """A run at 199 records mints one more (decision 1A, B-6). Whatever
+    happens after that mint, the next run stops before any change and
+    says to wait for Infisical's hourly cleanup; after it, a rerun finishes."""
+    proj, admin, recorder = rig
+    admin.records["admin-id"][:0] = [
+        TokenRecord(id=f"old-{n}", name="old", revoked=True) for n in range(198)
+    ]
+    if break_it is not None:
+        break_it(monkeypatch, admin, recorder)
+    first = _run(proj, "rotate-auth-secret", execute=True)
+    assert first == (0 if break_it is None else 1)
+    assert len(admin.records["admin-id"]) == 200
+    capsys.readouterr()
+    calls, published = list(admin.calls), list(recorder.calls)
+    before = (proj / "targets" / "t.yaml").read_bytes()
+
+    assert _run(proj, "rotate-auth-secret", execute=True) == 1
+    assert "rerun this command after the next full hour" in capsys.readouterr().err
+    assert (admin.calls, recorder.calls) == (calls, published)
+    assert (proj / "targets" / "t.yaml").read_bytes() == before
+
+    admin.cleanup()
+    assert _run(proj, "rotate-auth-secret", execute=True) == 0, capsys.readouterr().err
+    _assert_reissued(proj, admin)
+
+
 @pytest.mark.parametrize(
     ("command", "slot"),
     [("rotate-encryption-key", KEY_SLOT), ("rotate-auth-secret", SECRET_SLOT)],

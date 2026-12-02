@@ -24,6 +24,7 @@ from km.infisical import (
     RootKeyRotation,
     Token,
     TokenRecord,
+    TokenRecordLimit,
 )
 
 ADMIN_IDENTITY = "Instance Admin Identity"
@@ -195,8 +196,13 @@ class FakeAdmin:
     def list_tokens(self, identity_id: str) -> list[TokenRecord]:
         records = list(self.records.get(identity_id, []))
         if len(records) >= 200:  # as InfisicalAdmin.list_tokens: Infisical lists 200 at most
-            raise RuntimeError(f"identity {identity_id} has 200 or more Token Auth token records")
+            raise TokenRecordLimit(identity_id)
         return records
+
+    def cleanup(self) -> None:
+        """Infisical's hourly resource cleanup: it deletes revoked records."""
+        for identity_id, records in self.records.items():
+            self.records[identity_id] = [r for r in records if not r.revoked]
 
     def live_records(self, identity_id: str) -> list[str]:
         return [r.id for r in self.records.get(identity_id, []) if not r.revoked]
