@@ -489,6 +489,37 @@ def test_publish_is_atomic_across_all_files_and_manifest_calls(
     assert sorted(p.name for p in tmp_path.iterdir()) == ["one.yaml", "two.yaml"]
 
 
+def test_a_target_file_that_does_not_parse_drops_the_earlier_manifest_update(
+    tmp_path: Path, capsys
+) -> None:
+    pub, one, two = _two_files(tmp_path)
+    two.write_text(SHAPES["unclosed quote"][0])
+    assert _publish_to(pub, {"dev": {"first": "one:$.value"}}, {"first": "new-one"}).failed == 0
+    bad = _publish_to(pub, {"dev": {"second": "two:$.password"}}, {"second": "new"}, "bad.yaml")
+    assert bad.failed > 0
+    assert "dev" in pub._failed
+    # A later publish to the env writes nothing, and apply writes no earlier update.
+    later = _publish_to(pub, {"dev": {"first": "one:$.value"}}, {"first": "new-one"}, "later.yaml")
+    assert (later.written, later.skipped) == (0, 1)
+    pub.apply(env="dev", dry_run=False)
+    assert one.read_text() == "value: old-one\n"
+    assert SECRET not in capsys.readouterr().err
+
+
+def test_a_target_file_that_stops_parsing_before_apply_writes_nothing(tmp_path: Path) -> None:
+    pub, one, two = _two_files(tmp_path)
+    both = {"dev": {"first": "one:$.value", "second": "two:$.value"}}
+    _publish_to(pub, both, {"first": "new-one", "second": "new-two"})
+    two.write_text(SHAPES["unclosed quote"][0])
+    with pytest.raises(RuntimeError) as ei:
+        pub.apply(env="dev", dry_run=False)
+    msg = str(ei.value)
+    assert msg.startswith("nothing written: ScannerError: line")
+    assert SECRET not in msg
+    assert one.read_text() == "value: old-one\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["one.yaml", "two.yaml"]
+
+
 def test_yaml_publish_preserves_special_mode_on_commit_and_rollback(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -816,8 +847,9 @@ def test_publish_to_a_target_file_that_does_not_parse_prints_no_secret(
 
     assert _run_publish(proj) == 1
     err = capsys.readouterr().err
-    assert "ERROR publish failed for manifests/a.yaml: " in err
+    assert f"ERROR writing {out / 't.dev.yaml'} (env=dev): " in err
     assert f"Error: {where}\n" in err
+    assert "env=dev: no yaml_file written (a write failed)\n" in err
     assert SECRET not in err
     assert (out / "t.dev.yaml").read_text() == text
     assert not marker.exists()
