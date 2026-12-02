@@ -332,7 +332,9 @@ def test_a_failed_write_leaves_the_file_whole(files: Path, monkeypatch, capsys) 
         raise OSError("disk full")
 
     monkeypatch.setattr(yaml_file_mod, "_dump", _dump_then_fail)
-    with pytest.raises(RuntimeError, match="nothing written: OSError: disk full"):
+    with pytest.raises(
+        RuntimeError, match=r"nothing written: \S+/homeserver\.dev\.yaml: OSError: disk full"
+    ):
         _publish(_pub(files), names={"macaroon_secret"})
     assert (files / "synapse" / "homeserver.dev.yaml").read_text() == HOMESERVER_YAML
     assert sorted(p.name for p in (files / "synapse").iterdir()) == [
@@ -541,6 +543,34 @@ def test_any_failed_load_drops_the_earlier_staged_update(tmp_path: Path, text: s
     assert sorted(p.name for p in tmp_path.iterdir()) == ["one.yaml", "two.yaml"]
 
 
+_UNREADABLE = {
+    **{name: text.encode() for name, text in _LOAD_FAILURES.items()},
+    "UnicodeDecodeError": b"value: pass\xe9word\n",
+    "AddressError": b"other: old-two\n",  # the query selects no node
+}
+
+
+@pytest.mark.parametrize("raw", _UNREADABLE.values(), ids=_UNREADABLE.keys())
+def test_a_target_file_that_does_not_parse_is_named_in_apply_and_collect_errors(
+    tmp_path: Path, raw: bytes
+) -> None:
+    both = {"dev": {"first": "one:$.value", "second": "two:$.value"}}
+    pub, one, two = _two_files(tmp_path)
+    _publish_to(pub, both, {"first": "new-one", "second": "new-two"})
+    two.write_bytes(raw)
+    with pytest.raises(RuntimeError) as applied:
+        pub.apply(env="dev", dry_run=False)
+    assert str(applied.value).startswith(f"nothing written: {two}: ")
+
+    if raw == _UNREADABLE["AddressError"]:
+        return  # collect reports a node it does not find as manifest_only
+    ref = ManifestRef(path=Path("m.yaml"), secrets={"first": "a", "second": "b"}, section=both)
+    with pytest.raises(RuntimeError) as collected:
+        pub.collect(env="dev", manifests=[ref])
+    assert str(collected.value).startswith(f"{two}: ")
+    assert SECRET not in str(collected.value) + str(applied.value)
+
+
 def test_a_target_file_that_stops_parsing_before_apply_writes_nothing(tmp_path: Path) -> None:
     pub, one, two = _two_files(tmp_path)
     both = {"dev": {"first": "one:$.value", "second": "two:$.value"}}
@@ -549,7 +579,7 @@ def test_a_target_file_that_stops_parsing_before_apply_writes_nothing(tmp_path: 
     with pytest.raises(RuntimeError) as ei:
         pub.apply(env="dev", dry_run=False)
     msg = str(ei.value)
-    assert msg.startswith("nothing written: ScannerError: line")
+    assert msg.startswith(f"nothing written: {two}: ScannerError: line")
     assert SECRET not in msg
     assert one.read_text() == "value: old-one\n"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["one.yaml", "two.yaml"]
@@ -903,7 +933,7 @@ def test_publish_of_a_value_utf_8_cannot_encode_prints_only_the_codec_reason(
     assert _run_publish(proj) == 1
     err = capsys.readouterr().err
     assert (
-        "ERROR apply failed: RuntimeError: nothing written: "
+        f"ERROR apply failed: RuntimeError: nothing written: {out / 't.dev.yaml'}: "
         "UnicodeEncodeError: surrogates not allowed\n"
     ) in err
     for quoted in ("PRE-secret", "POST", "\\ud800", "\ud800", "position"):

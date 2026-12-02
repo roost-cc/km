@@ -456,7 +456,7 @@ class YamlFilePublisher(Publisher):
                         _dump(yaml, data, out)
                         tmps[path] = fileio.stage_beside(path, out.getvalue(), mode=modes[path])
                 except Exception as err:
-                    raise RuntimeError(f"nothing written: {describe_error(err)}") from err
+                    raise RuntimeError(f"nothing written: {path}: {describe_error(err)}") from err
                 replaced: list[Path] = []
                 try:
                     for path in paths:
@@ -522,16 +522,20 @@ class YamlFilePublisher(Publisher):
         manifests: list[ManifestRef],
     ) -> CollectResult:
         """Read each node back. An address that cannot be read (unknown
-        key, a query matching several nodes or a non-scalar) raises: the
-        destination's state is then unknown."""
+        key, a query matching several nodes or a non-scalar) raises, and so
+        does a target file that does not load (a RuntimeError naming it):
+        the destination's state is then unknown."""
         loaded: dict[str, Any] = {}
 
         def file_data(key: str) -> Any:
             if key not in loaded:
+                path = self._path(key, env)
                 try:
-                    loaded[key] = _load(self._path(key, env))[0]
+                    loaded[key] = _load(path)[0]
                 except FileNotFoundError:
                     loaded[key] = None
+                except Exception as err:
+                    raise RuntimeError(f"{path}: {describe_error(err)}") from err
             return loaded[key]
 
         entries: list[CollectedEntry] = []
