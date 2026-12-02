@@ -31,6 +31,7 @@ from km import targets as targets_mod
 from km.commands import _publish
 from km.config import load as load_config
 from km.config import resolve_config_path
+from km.errors import describe_error
 from km.generators import generate_base64_32
 from km.project import load_project
 from km.publishers._discovery import LoadedDestination, build_destinations, close_all
@@ -62,7 +63,7 @@ def run(args: argparse.Namespace) -> int:
             return rotate(args, found[0])
         except (RuntimeError, OSError, httpx.HTTPError) as err:
             # OSError: the target file could not be written.
-            sys.stderr.write(f"error: {err}\n")
+            sys.stderr.write(f"error: {describe_error(err)}\n")
             return 1
     finally:
         close_all(loaded)
@@ -221,7 +222,8 @@ def _rotate_auth_secret(args: argparse.Namespace, ld: LoadedDestination) -> int:
             pub.check_tokens()
         except (RuntimeError, httpx.HTTPError) as err:
             sys.stderr.write(
-                f"error: a new token does not read the project: {err}; nothing revoked\n"
+                f"error: a new token does not read the project: {describe_error(err)}; "
+                "nothing revoked\n"
             )
             return 1
         pub.revoke_old_tokens(admin, plan)

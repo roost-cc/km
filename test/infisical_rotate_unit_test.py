@@ -725,7 +725,7 @@ def test_auth_secret_checks_every_project_environment(rig, monkeypatch, capsys, 
 
     monkeypatch.setattr(InfisicalPublisher, "_project_client", reader)
     assert _run(proj, "rotate-auth-secret", execute=True) == 1
-    assert f"does not read the project: {key} in env {env}" in capsys.readouterr().err
+    assert f"does not read the project: RuntimeError: {key} in env {env}" in capsys.readouterr().err
     assert not any(c.startswith("revoke") for c in admin.calls)
 
 
@@ -756,5 +756,5 @@ def test_auth_secret_checks_each_recorded_token(rig, monkeypatch, capsys, key, i
 
     monkeypatch.setattr(InfisicalPublisher, "_project_client", reader)
     assert _run(proj, "rotate-auth-secret", execute=True) == 1
-    assert f"does not read the project: {key} in env dev" in capsys.readouterr().err
+    assert f"does not read the project: RuntimeError: {key} in env dev" in capsys.readouterr().err
     assert not any(c.startswith("revoke") for c in admin.calls)

@@ -16,6 +16,8 @@ from urllib.parse import quote, urlencode, urljoin
 import httpx
 import jwt
 
+from km.errors import describe_error
+
 ALREADY_EXISTS_RE = re.compile(r"already exists", re.IGNORECASE)
 
 
@@ -29,7 +31,7 @@ def signed_with(token: str, secret: str) -> bool:
     except jwt.InvalidSignatureError:
         return False
     except jwt.PyJWTError as err:
-        raise RuntimeError(f"Infisical's token is not an HS256 JWT: {err}") from err
+        raise RuntimeError(f"Infisical's token is not an HS256 JWT: {describe_error(err)}") from err
     return True
 
 

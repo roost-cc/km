@@ -35,6 +35,7 @@ import sys
 from collections.abc import Mapping
 from typing import Any
 
+from km.errors import describe_error
 from km.producers.contract import (
     ManifestEntry,
     ProduceContext,
@@ -61,7 +62,7 @@ def _aws(args: list[str], *, profile: str | None) -> dict:
     except subprocess.CalledProcessError as e:
         stderr = (e.stderr or "").strip()
         raise ProducerContractError(
-            f"aws-iam producer: `aws {' '.join(args)}` failed: {stderr or e}"
+            f"aws-iam producer: `aws {' '.join(args)}` failed: {stderr or describe_error(e)}"
         ) from e
     out = (proc.stdout or "").strip()
     if not out:
