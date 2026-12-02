@@ -586,7 +586,7 @@ class InfisicalAdmin:
             json={"email": email, "password": password},
         )
         auth = {
-            "Authorization": f"Bearer {header_token(login['accessToken'], 'Infisical login token')}"
+            "Authorization": f"Bearer {header_token(login['accessToken'], 'the Infisical login token')}"
         }
         selected = self._call(
             "POST",
@@ -606,7 +606,7 @@ class InfisicalAdmin:
             "/api/v1/user",
             f"read the user {email}",
             headers={
-                "Authorization": f"Bearer {header_token(token, 'Infisical organisation token')}"
+                "Authorization": f"Bearer {header_token(token, 'the Infisical organisation token')}"
             },
         )
         if not (user.get("user") or {}).get("superAdmin"):
