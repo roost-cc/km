@@ -11,8 +11,10 @@ Destination configuration (a ``targets.<target>`` entry)::
 ``api_token`` is a ``<manifest slug>:<secret>`` reference to the API
 token km calls Cloudflare with (an account-owned token with
 ``Workers Scripts:Edit``). km reads it from that manifest, which must
-declare it, with the target's per-target values laid over it; the
-manifest need not be in the target's ``manifests:``.
+declare it, with the target's per-target values laid over it. The
+manifest need not be in the target's ``manifests:``, unless the target
+gives the token a per-target value: ``km publish`` rejects a per-target
+value for a manifest the target does not list.
 
 Manifest section shape (env-parent): each env maps a local secret name
 to the address ``<worker>/<VARIABLE>``::
