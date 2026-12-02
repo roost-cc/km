@@ -45,6 +45,7 @@ from typing import Any
 import yaml
 
 from km import fileio
+from km.errors import describe_error, load_yaml
 
 PUBLISHERS_KEY = "_publishers"
 
@@ -92,17 +93,28 @@ def manifest_slug(manifest_path: Path, manifests_dir: Path) -> str:
 def load(project_dir: Path, targets_dir: str, name: str) -> TargetValues:
     """Read ``targets/<name>.yaml``; a missing file is an empty value set.
 
-    A malformed file is a hard error (exit 2) naming the file.
+    A file that cannot be read or is malformed is a hard error (exit 2)
+    naming the file. Only a command's first read exits: :func:`update`
+    and :func:`ensuring` read the file again with :func:`_read`, whose
+    :class:`RuntimeError` their callers report with what was not recorded.
     """
-    path = target_path(project_dir, targets_dir, name)
+    try:
+        return _read(target_path(project_dir, targets_dir, name), name)
+    except RuntimeError as e:
+        sys.stderr.write(f"error: {describe_error(e)}\n")
+        raise SystemExit(2) from e
+
+
+def _read(path: Path, name: str) -> TargetValues:
+    """:func:`load` of the resolved ``path``; raises :class:`RuntimeError`
+    ``<path>: <reason>`` for a file that cannot be read or is malformed."""
     out = TargetValues(name=name, path=path)
     if not path.is_file():
         return out
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = load_yaml(yaml.safe_load, path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as e:
-        sys.stderr.write(f"error: {path}: {e}\n")
-        raise SystemExit(2) from e
+        raise RuntimeError(f"{path}: {describe_error(e)}") from e
     if raw is None:
         return out
     if not isinstance(raw, dict):
@@ -147,7 +159,7 @@ def update(
     credential that was never recorded.
     """
     with fileio.locked([values.path.parent]):
-        current = load(values.path.parent, ".", values.path.stem)
+        current = _read(values.path, values.name)
         for slug, body in (manifests or {}).items():
             current.manifests.setdefault(slug, {}).update(body)
         for pub, body in (publishers or {}).items():
@@ -169,7 +181,7 @@ def ensuring(values: TargetValues) -> Iterator[set[tuple[str, str]]]:
     ``(slug, secret)`` values that re-read changed.
     """
     with fileio.locked([values.path.parent]):
-        current = load(values.path.parent, ".", values.path.stem)
+        current = _read(values.path, values.name)
         changed = {
             (slug, secret)
             for slug, body in current.manifests.items()
@@ -194,8 +206,7 @@ def _replace(values: TargetValues) -> None:
 
 
 def _fail(path: Path, msg: str) -> None:
-    sys.stderr.write(f"error: {path}: {msg}\n")
-    raise SystemExit(2)
+    raise RuntimeError(f"{path}: {msg}")
 
 
 __all__ = [

@@ -70,13 +70,13 @@ import jsonpath_rfc9535 as jsonpath
 from ruamel.yaml import YAML
 
 from km import fileio
+from km.errors import describe_error, load_yaml
 from km.publishers import (
     CollectedEntry,
     CollectResult,
     ManifestRef,
     Publisher,
     PublishResult,
-    describe_error,
 )
 
 _CONFIG_KEYS = ("files", "apply")
@@ -116,7 +116,7 @@ def _round_trip(text: str) -> YAML:
 def _load(path: Path) -> tuple[Any, YAML]:
     text = path.read_text(encoding="utf-8")
     yaml = _round_trip(text)
-    return yaml.load(text), yaml
+    return load_yaml(yaml.load, text), yaml
 
 
 def _dump(yaml: YAML, data: Any, stream: Any) -> None:
@@ -320,12 +320,11 @@ class YamlFilePublisher(Publisher):
                 try:
                     _compile(query)
                 except jsonpath.JSONPathError as err:
-                    first = str(err).splitlines()[0]
-                    errors.append(f"{where}: query {query!r} does not parse: {first}")
+                    errors.append(f"{where}: query {query!r} does not parse: {describe_error(err)}")
                 try:
                     self._check_key(key, where)
                 except AddressError as err:
-                    errors.append(str(err))
+                    errors.append(describe_error(err))
         return errors
 
     # --- publish ---
@@ -357,7 +356,7 @@ class YamlFilePublisher(Publisher):
             try:
                 self._check_key(key, f"{manifest_path.name}: secret {local_name!r}")
             except AddressError as err:
-                sys.stderr.write(f"  ERROR env={env} {err}\n")
+                sys.stderr.write(f"  ERROR env={env} {describe_error(err)}\n")
                 fail += 1
                 continue
             if not self._handles(key):
@@ -402,8 +401,8 @@ class YamlFilePublisher(Publisher):
                             f"  [dry-run] env={env} secrets[{local_name!r}] -> {path}:{query}\n"
                         )
                 ok += len(fields)
-            except (OSError, ValueError, jsonpath.JSONPathError) as err:
-                sys.stderr.write(f"  ERROR writing {path} (env={env}): {err}\n")
+            except Exception as err:  # noqa: BLE001  (any failure fails the env)
+                sys.stderr.write(f"  ERROR writing {path} (env={env}): {describe_error(err)}\n")
                 fail += len(fields)
         if fail:
             # All or nothing: drop what this env staged, write nothing to it.
@@ -437,7 +436,7 @@ class YamlFilePublisher(Publisher):
                         originals[path] = path.read_text(encoding="utf-8")
                         modes[path] = stat.S_IMODE(path.stat().st_mode)
                         yaml = _round_trip(originals[path])
-                        data = yaml.load(originals[path])
+                        data = load_yaml(yaml.load, originals[path])
                         # Re-check what publish checked: a concurrent write
                         # can make a query match more nodes, or two queries
                         # meet on one node.
@@ -455,8 +454,8 @@ class YamlFilePublisher(Publisher):
                         out = io.StringIO()
                         _dump(yaml, data, out)
                         tmps[path] = fileio.stage_beside(path, out.getvalue(), mode=modes[path])
-                except (OSError, ValueError, jsonpath.JSONPathError) as err:
-                    raise RuntimeError(f"nothing written: {err}") from err
+                except Exception as err:
+                    raise RuntimeError(f"nothing written: {path}: {describe_error(err)}") from err
                 replaced: list[Path] = []
                 try:
                     for path in paths:
@@ -469,15 +468,17 @@ class YamlFilePublisher(Publisher):
                         try:
                             fileio.write_replacing(path, originals[path], mode=modes[path])
                         except OSError as undo:
-                            stuck.append(f"{path} ({undo})")
+                            stuck.append(f"{path} ({describe_error(undo)})")
                     if stuck:
                         raise RuntimeError(
-                            f"writing {', '.join(str(p) for p in paths)} failed ({err}) and "
+                            f"writing {', '.join(str(p) for p in paths)} failed ({describe_error(err)}) and "
                             f"putting back the originals failed for {', '.join(stuck)}: "
                             "those files hold the new values, the others the old "
                             "(state indeterminate; re-run the publish)"
                         ) from err
-                    raise RuntimeError(f"nothing written (originals put back): {err}") from err
+                    raise RuntimeError(
+                        f"nothing written (originals put back): {describe_error(err)}"
+                    ) from err
             except BaseException as err:
                 for tmp in tmps.values():
                     fileio.discard(tmp, err)
@@ -507,7 +508,9 @@ class YamlFilePublisher(Publisher):
             raise RuntimeError(f"apply command timed out after {_APPLY_TIMEOUT_S}s") from e
         except subprocess.CalledProcessError as e:
             stderr = (e.stderr or "").strip()
-            raise RuntimeError(f"apply command failed (exit {e.returncode}): {stderr or e}") from e
+            raise RuntimeError(
+                f"apply command failed (exit {e.returncode}): {stderr or describe_error(e)}"
+            ) from e
 
     # --- collect ---
 
@@ -518,16 +521,20 @@ class YamlFilePublisher(Publisher):
         manifests: list[ManifestRef],
     ) -> CollectResult:
         """Read each node back. An address that cannot be read (unknown
-        key, a query matching several nodes or a non-scalar) raises: the
-        destination's state is then unknown."""
+        key, a query matching several nodes or a non-scalar) raises, and so
+        does a target file that does not load (a RuntimeError naming it):
+        the destination's state is then unknown."""
         loaded: dict[str, Any] = {}
 
         def file_data(key: str) -> Any:
             if key not in loaded:
+                path = self._path(key, env)
                 try:
-                    loaded[key] = _load(self._path(key, env))[0]
+                    loaded[key] = _load(path)[0]
                 except FileNotFoundError:
                     loaded[key] = None
+                except Exception as err:
+                    raise RuntimeError(f"{path}: {describe_error(err)}") from err
             return loaded[key]
 
         entries: list[CollectedEntry] = []

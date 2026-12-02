@@ -20,6 +20,8 @@ import threading
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
+from km.errors import describe_error
+
 _held = threading.local()
 
 
@@ -122,7 +124,7 @@ def _note_failure(err: BaseException, what: str, cleanup: Callable[[], object]) 
     try:
         cleanup()
     except OSError as failure:
-        err.add_note(f"{what} also failed: {failure}")
+        err.add_note(f"{what} also failed: {describe_error(failure)}")
 
 
 @contextlib.contextmanager

@@ -15,6 +15,7 @@ import yaml
 from km import login_menu, logins
 from km.config import load as load_config
 from km.config import resolve_config_path
+from km.errors import describe_error, load_yaml
 from km.manifest_io import effective_login
 from km.project import resolve_project
 
@@ -36,17 +37,17 @@ def run(args: argparse.Namespace, **menu_io) -> int:
         return _error(logins.unknown_message(slug, manifests_dir, None, "logins"))
 
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = load_yaml(yaml.safe_load, path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return _error(f"{path}: cannot read file")
-    except yaml.YAMLError:
-        return _error(f"{path}: yaml parse error")
+    except yaml.YAMLError as err:
+        return _error(f"{path}: {describe_error(err)}")
     if not isinstance(data, dict):
         return _error(f"{path}: not a YAML mapping")
     try:
         login = effective_login(data, manifests_dir)
     except ValueError as e:
-        return _error(f"{path}: {e}")
+        return _error(f"{path}: {describe_error(e)}")
     if login is None:
         return _error(logins.unknown_message(slug, manifests_dir, None, "logins"))
     if not login_menu.usable_fields(login):

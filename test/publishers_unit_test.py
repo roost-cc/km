@@ -17,7 +17,16 @@ from typing import Any
 
 import pytest
 import yaml
+from _codec_errors import encode_error
+from _malformed_yaml import (
+    PYYAML_FAILURES,
+    SECRET,
+    TARGETS_FILE_FAILURES,
+    break_targets_file,
+    text_and_ending,
+)
 
+from km import fileio
 from km import targets as targets_mod
 from km.commands import _publish, _validate
 from km.publishers import (
@@ -27,7 +36,6 @@ from km.publishers import (
     ManifestRef,
     Publisher,
     PublishResult,
-    describe_error,
 )
 from km.publishers._discovery import LoadedDestination
 
@@ -577,6 +585,33 @@ def test_concurrent_ensure_creates_and_records_each_external_resource_once(tmp_p
     assert recorded == "created-1"
     # Each run published the one recorded value, the waiting one included.
     assert [s.store[("dev", "/c/tok")] for s in stores] == ["created-1", "created-1"]
+
+
+@pytest.mark.parametrize("failure", TARGETS_FILE_FAILURES)
+def test_publish_reports_a_failed_ensure_when_the_targets_file_stops_loading(
+    tmp_path, monkeypatch, capsys, failure
+):
+    """`km publish` read the targets file once; when the ensure's re-read
+    under the lock fails, the run reports a failed ensure and its counts."""
+    fake = _FakePublisher()
+
+    def fake_build(cfg, project, target):
+        break_targets_file(target.path, failure)
+        return [
+            LoadedDestination(destination=cfg.target(target.name).destinations[0], publisher=fake)
+        ]
+
+    monkeypatch.setattr(_publish, "build_destinations", fake_build)
+    proj = _make_project(tmp_path)
+    _write_manifest(proj, "g.yaml", G_MANIFEST)
+
+    assert _publish.run(_publish_args(proj, "dev")) == 1
+    err = capsys.readouterr().err
+    path = (proj / "targets" / "t.yaml").resolve()
+    assert f"  ERROR ensure failed: RuntimeError: {path}: " in err
+    assert "failed: 1" in err
+    assert SECRET not in err
+    assert fake.calls == []
 
 
 def test_publish_dry_run_writes_nothing(tmp_path, monkeypatch):
@@ -1223,47 +1258,6 @@ def test_a_target_naming_km_account_fails_to_load_it(tmp_path, capsys):
 
 # --- a publisher's exception on stderr (S-1753) ---
 
-_SECRET = "PRE-secret-\ud800-POST"
-
-
-def _encode_error() -> UnicodeEncodeError:
-    """The error a template_file publish raises for a value with a lone
-    surrogate: its repr holds the whole text, secret included."""
-    try:
-        f"key: {_SECRET}\n".encode()
-    except UnicodeEncodeError as err:
-        return err
-    raise AssertionError("a lone surrogate encodes")
-
-
-def _decode_error() -> UnicodeDecodeError:
-    """The error a template_file publish raises for a template that is not
-    UTF-8: its message quotes the byte it failed on."""
-    try:
-        b"key: PRE-secret-\xff-POST\n".decode()
-    except UnicodeDecodeError as err:
-        return err
-    raise AssertionError("a 0xff byte decodes")
-
-
-@pytest.mark.parametrize(
-    "err, expected",
-    [
-        (_encode_error(), "UnicodeEncodeError: surrogates not allowed"),
-        (_decode_error(), "UnicodeDecodeError: invalid start byte"),
-        (
-            UnicodeTranslateError(_SECRET, 11, 12, "no mapping"),
-            "UnicodeTranslateError: no mapping",
-        ),
-        (KeyError("envv"), "KeyError: 'envv'"),
-        (RuntimeError("HTTP 500"), "RuntimeError: HTTP 500"),
-    ],
-)
-def test_describe_error_gives_the_type_and_message_but_never_the_text_a_codec_failed_on(
-    err, expected
-):
-    assert describe_error(err) == expected
-
 
 @pytest.mark.parametrize("step", ["ensure", "publish", "apply"])
 def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(
@@ -1272,17 +1266,17 @@ def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(
     class _Raising(_FakePublisher):
         def ensure(self, **kw):
             if step == "ensure":
-                raise _encode_error()
+                raise encode_error()
             return super().ensure(**kw)
 
         def publish(self, **kw):
             if step == "publish":
-                raise _encode_error()
+                raise encode_error()
             return super().publish(**kw)
 
         def apply(self, **kw):
             if step == "apply":
-                raise _encode_error()
+                raise encode_error()
             return super().apply(**kw)
 
     _patch_destinations(monkeypatch, _publish, _Raising())
@@ -1296,3 +1290,81 @@ def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(
     assert "UnicodeEncodeError: surrogates not allowed" in err
     assert "PRE-secret" not in err
     assert "POST" not in err
+
+
+# --- a file that does not parse, and an exception's notes (F-176 S-1754) ---
+
+
+@pytest.mark.parametrize("shape", PYYAML_FAILURES)
+def test_publish_of_a_manifest_that_does_not_parse_prints_no_secret(
+    tmp_path, monkeypatch, capsys, shape
+):
+    fake = _FakePublisher()
+    _patch_destinations(monkeypatch, _publish, fake)
+    proj = _make_project(tmp_path)
+    text, ending = text_and_ending(shape)
+    _write_manifest(proj, "g.yaml", text)
+
+    assert _publish.run(_publish_args(proj, "dev")) == 1
+    err = capsys.readouterr().err
+    assert "error: manifests/g.yaml: YAML parse error: " in err
+    assert ending in err
+    assert SECRET not in err
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("shape", PYYAML_FAILURES)
+def test_publish_with_a_targets_file_that_does_not_parse_prints_no_secret(
+    tmp_path, monkeypatch, capsys, shape
+):
+    fake = _FakePublisher()
+    _patch_destinations(monkeypatch, _publish, fake)
+    proj = _make_project(tmp_path)
+    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    text, ending = text_and_ending(shape)
+    (proj / "targets").mkdir()
+    (proj / "targets" / "t.yaml").write_text(text)
+
+    with pytest.raises(SystemExit) as exit_:
+        _publish.run(_publish_args(proj, "dev"))
+    assert exit_.value.code == 2
+    err = capsys.readouterr().err
+    assert f"error: RuntimeError: {proj / 'targets' / 't.yaml'}: " in err
+    assert ending in err
+    assert SECRET not in err
+    assert fake.calls == []
+
+
+def test_publish_prints_the_note_that_names_a_staging_file_km_could_not_remove(
+    tmp_path, monkeypatch, capsys
+):
+    """A publisher's write fails at the replace, and removing its staging
+    file fails too: fileio.discard adds a note, and the error line holds it."""
+    live = tmp_path / "live.env"
+    live.write_text("old\n")
+
+    class _Writing(_FakePublisher):
+        def publish(self, **kw):
+            fileio.write_replacing(live, "new\n", mode=None)
+            return super().publish(**kw)
+
+    def _no_replace(src, dst):
+        raise OSError("replace failed")
+
+    def _no_unlink(self, missing_ok=False):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    _patch_destinations(monkeypatch, _publish, _Writing())
+    proj = _make_project(tmp_path)
+    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    monkeypatch.setattr(fileio.os, "replace", _no_replace)
+    monkeypatch.setattr(Path, "unlink", _no_unlink)
+
+    assert _publish.run(_publish_args(proj, "dev")) == 1
+    err = capsys.readouterr().err
+    (staging,) = (p for p in tmp_path.iterdir() if p.name.startswith(".live.env."))
+    assert (
+        f"ERROR publish failed for manifests/g.yaml: OSError: replace failed; "
+        f"removing the staging file {staging} also failed: "
+        f"PermissionError: [Errno 13] Permission denied: '{staging}'\n"
+    ) in err

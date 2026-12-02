@@ -55,6 +55,7 @@ from km.commands._manifests import (
 )
 from km.config import LoadedConfig, resolve_config_path
 from km.config import load as load_config
+from km.errors import describe_error
 from km.loader import producer_class, schema_publisher
 from km.manifest import enumerate_secret_addresses
 from km.manifest_io import load_manifest, login_errors
@@ -178,9 +179,9 @@ def _validate_file(
     try:
         data = load_manifest(path)
     except yaml.YAMLError as e:
-        return [f"{path.name}: YAML parse error: {e}"], None
+        return [f"{path.name}: YAML parse error: {describe_error(e)}"], None
     except (FileNotFoundError, ValueError) as e:
-        return [f"{path.name}: {e}"], None
+        return [f"{path.name}: {describe_error(e)}"], None
     if data is None:
         return [f"{path.name}: top-level must be a mapping"], None
 
@@ -211,7 +212,7 @@ def _validate_file(
         try:
             publisher = _schema_publisher(pub_name, project, cfg, publishers)
         except Exception as err:  # noqa: BLE001
-            errors.append(f"{loc}: publisher {pub_name!r}: {err}")
+            errors.append(f"{loc}: publisher {pub_name!r}: {describe_error(err)}")
             continue
         if publisher is None:
             continue
@@ -220,7 +221,7 @@ def _validate_file(
     try:
         addresses = enumerate_secret_addresses(data, file_label=loc)
     except ValueError as e:
-        errors.append(str(e))
+        errors.append(describe_error(e))
         addresses = []
 
     if secrets:
@@ -306,7 +307,9 @@ def _validate_file(
             try:
                 producer_class(producer, project, cfg)
             except Exception as err:  # noqa: BLE001
-                errors.append(f"{loc}: group {gname!r}: producer {producer!r}: {err}")
+                errors.append(
+                    f"{loc}: group {gname!r}: producer {producer!r}: {describe_error(err)}"
+                )
         max_age = g.get("max_age_days")
         if not isinstance(max_age, int) or isinstance(max_age, bool) or max_age < 0:
             errors.append(f"{loc}: group '{gname}': max_age_days must be a non-negative int")
@@ -452,7 +455,9 @@ def _check_publication(
             try:
                 result = publisher.collect(env=env, manifests=refs)
             except Exception as err:  # noqa: BLE001
-                reach_errors.append(f"destination {dest.label} env={env!r}: collect failed — {err}")
+                reach_errors.append(
+                    f"destination {dest.label} env={env!r}: collect failed — {describe_error(err)}"
+                )
                 continue
             for row in result.entries:
                 if row.state == "same":
@@ -734,10 +739,10 @@ def run(args: argparse.Namespace) -> int:
             try:
                 data = load_manifest(fp)
             except yaml.YAMLError as e:
-                result.schema_errors[rel] = [f"{rel}: YAML parse error: {e}"]
+                result.schema_errors[rel] = [f"{rel}: YAML parse error: {describe_error(e)}"]
                 continue
             except (FileNotFoundError, ValueError) as e:
-                result.schema_errors[rel] = [f"{rel}: {e}"]
+                result.schema_errors[rel] = [f"{rel}: {describe_error(e)}"]
                 continue
             if data is None:
                 result.schema_errors[rel] = [f"{rel}: top-level must be a mapping"]

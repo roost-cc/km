@@ -6,6 +6,7 @@ import argparse
 import sys
 
 from km import __version__
+from km.errors import describe_error
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -72,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(func(args) or 0)
     except NotImplementedError as e:
-        sys.stderr.write(f"error: {e}\n")
+        sys.stderr.write(f"error: {describe_error(e)}\n")
         return 2
     except KeyboardInterrupt:
         sys.stderr.write("\naborted\n")

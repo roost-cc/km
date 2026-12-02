@@ -51,6 +51,8 @@ from urllib.parse import quote
 
 import httpx
 
+from km.errors import describe_error
+from km.http_auth import header_token
 from km.manifest_io import parse_secret_ref, read_secret_ref
 from km.publishers import (
     CollectedEntry,
@@ -59,7 +61,6 @@ from km.publishers import (
     ManifestRef,
     Publisher,
     PublishResult,
-    describe_error,
 )
 
 API_BASE = "https://api.cloudflare.com/client/v4"
@@ -156,7 +157,9 @@ class CloudflareWorkerPublisher(Publisher):
         try:
             token_ref = parse_secret_ref(config.get("api_token"))
         except ValueError as err:
-            raise ValueError(f"cloudflare_worker publisher: config.api_token {err}") from err
+            raise ValueError(
+                f"cloudflare_worker publisher: config.api_token {describe_error(err)}"
+            ) from err
         self._account_id: str | None = account_id
         self._token_ref: tuple[str, str] | None = token_ref
         self._client: httpx.Client | None = None
@@ -185,14 +188,11 @@ class CloudflareWorkerPublisher(Publisher):
         try:
             token = read_secret_ref(self._manifests_dir, self._token_ref, self.target_values)
         except ValueError as err:
-            raise RuntimeError(f"cloudflare_worker publisher: api_token {err}") from err
-        if not all("!" <= c <= "~" for c in token):
-            slug, secret = self._token_ref
             raise RuntimeError(
-                f"cloudflare_worker publisher: api_token `{slug}:{secret}` holds a character "
-                "that is not visible ASCII"
-            )
-        return token
+                f"cloudflare_worker publisher: api_token {describe_error(err)}"
+            ) from err
+        slug, secret = self._token_ref
+        return header_token(token, f"cloudflare_worker publisher: api_token `{slug}:{secret}`")
 
     def _http(self) -> httpx.Client:
         if self._client is None:
@@ -365,7 +365,9 @@ class CloudflareWorkerPublisher(Publisher):
                 self._call("PUT", worker, {"name": var, "text": str(value), "type": "secret_text"})
                 ok += 1
             except RuntimeError as err:
-                sys.stderr.write(f"  ERROR cloudflare_worker {address} (env={env}): {err}\n")
+                sys.stderr.write(
+                    f"  ERROR cloudflare_worker {address} (env={env}): {describe_error(err)}\n"
+                )
                 failed += 1
         return PublishResult(written=ok, skipped=skipped, failed=failed)
 

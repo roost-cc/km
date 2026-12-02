@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from km import targets as targets_mod
+from km.errors import describe_error
 from km.generators import ALPHANUMERIC, random_string
 from km.infisical import (
     Identity,
@@ -424,7 +425,7 @@ class InfisicalPublisher(Publisher):
                     raise RuntimeError(
                         f"target {self.target_name!r}: created project {self._project_name!r} "
                         f"({project_id}) on {self._host} but could not record it in "
-                        f"{self._target_label()}: {err}; set _publishers.infisical.project_id "
+                        f"{self._target_label()}: {describe_error(err)}; set _publishers.infisical.project_id "
                         f"to {project_id} there before publishing again"
                     ) from err
                 sys.stderr.write(f"  created project {self._project_name!r} ({project_id})\n")
@@ -556,7 +557,7 @@ class InfisicalPublisher(Publisher):
                 sys.stderr.write(f"  created {label}\n")
                 created.append(folder)
             except Exception as err:  # noqa: BLE001
-                sys.stderr.write(f"  ERROR creating {label}: {err}\n")
+                sys.stderr.write(f"  ERROR creating {label}: {describe_error(err)}\n")
                 failed += 1
         return EnsureResult(created=tuple(f"env={env} folder {f}" for f in created), failed=failed)
 
@@ -607,7 +608,7 @@ class InfisicalPublisher(Publisher):
         except Exception as err:
             raise RuntimeError(
                 f"target {self.target_name!r}: Infisical staged root key {rotation.label}, but "
-                f"km could not record it in {self._target_label()}: {err}; the instance still "
+                f"km could not record it in {self._target_label()}: {describe_error(err)}; the instance still "
                 "runs on its old key, and a rerun replaces the staged key"
             ) from err
         return rotation
@@ -678,7 +679,7 @@ class InfisicalPublisher(Publisher):
                     with self._project_client(recorded, project_id, env) as client:
                         client.list("/")
                 except RuntimeError as err:
-                    raise RuntimeError(f"{key} in env {env}: {err}") from err
+                    raise RuntimeError(f"{key} in env {env}: {describe_error(err)}") from err
 
     def revoke_old_tokens(self, admin: InfisicalAdmin, plan: list[TokenPlan]) -> None:
         """Revoke the token records that ``plan`` found live before km
@@ -786,7 +787,9 @@ class InfisicalPublisher(Publisher):
                 self._client_for(env).set(secret_name, str(value), folder)
                 ok += 1
             except Exception as err:
-                sys.stderr.write(f"  ERROR writing {folder}/{secret_name} (env={env}): {err}\n")
+                sys.stderr.write(
+                    f"  ERROR writing {folder}/{secret_name} (env={env}): {describe_error(err)}\n"
+                )
                 fail += 1
 
         return PublishResult(written=ok, skipped=skipped, failed=fail)
@@ -829,7 +832,7 @@ class InfisicalPublisher(Publisher):
                     deleted += 1
                 except Exception as err:
                     sys.stderr.write(
-                        f"  ERROR deleting {folder}/{secret_name} (env={env_name}): {err}\n"
+                        f"  ERROR deleting {folder}/{secret_name} (env={env_name}): {describe_error(err)}\n"
                     )
                     failed += 1
         return PublishResult(written=deleted, skipped=0, failed=failed)

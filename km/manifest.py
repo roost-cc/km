@@ -44,6 +44,8 @@ from pathlib import Path
 
 import yaml
 
+from km.errors import describe_error, load_yaml
+
 TEMPLATE_FILENAMES = frozenset({"_template.yaml"})
 
 
@@ -144,7 +146,7 @@ def enumerate_secret_addresses(
 
 def _read_manifest_file(file_path: Path) -> dict | None:
     raw = file_path.read_text(encoding="utf-8")
-    parsed = yaml.safe_load(raw)
+    parsed = load_yaml(yaml.safe_load, raw)
     if parsed is None or not isinstance(parsed, dict):
         return None
     return parsed
@@ -167,7 +169,7 @@ def _load_project(project_dir: Path, project_name: str) -> list[ManifestEntry]:
         try:
             parsed = _read_manifest_file(file_path)
         except yaml.YAMLError as e:
-            raise ValueError(f"failed to parse {file_path}: {e}") from e
+            raise ValueError(f"failed to parse {file_path}: {describe_error(e)}") from e
         if parsed is None:
             continue
 

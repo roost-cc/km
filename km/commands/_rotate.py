@@ -35,6 +35,7 @@ import yaml
 from km.commands._manifests import manifest_yaml_files, resolve_slug
 from km.config import load as load_config
 from km.config import resolve_config_path
+from km.errors import describe_error
 from km.loader import load_producer
 from km.manifest_io import effective_login, load_manifest, write_secrets
 from km.producers.contract import (
@@ -177,7 +178,7 @@ def _rotate_one_manifest(
     try:
         login = effective_login(parsed, (project.dir / cfg.directories.manifests).resolve())
     except ValueError as err:
-        sys.stderr.write(f"error: {manifest_path}: {err}\n")
+        sys.stderr.write(f"error: {manifest_path}: {describe_error(err)}\n")
         return (0, 1)
 
     rotated_n = 0
@@ -200,7 +201,7 @@ def _rotate_one_manifest(
         try:
             producer = load_producer(producer_name, project, cfg)
         except Exception as err:  # noqa: BLE001
-            sys.stderr.write(f"error: {manifest_path}: group {gname!r}: {err}\n")
+            sys.stderr.write(f"error: {manifest_path}: group {gname!r}: {describe_error(err)}\n")
             failed_n += 1
             continue
 
@@ -222,7 +223,7 @@ def _rotate_one_manifest(
             declared_output_names = producer.output_names(entries, ctx)
         except ProducerContractError as err:
             sys.stderr.write(
-                f"error: {manifest_path}: group {gname!r}: contract violation: {err}\n"
+                f"error: {manifest_path}: group {gname!r}: contract violation: {describe_error(err)}\n"
             )
             failed_n += 1
             continue
@@ -252,12 +253,12 @@ def _rotate_one_manifest(
             raw_result = producer.produce(entries, ctx)
         except ProducerContractError as err:
             sys.stderr.write(
-                f"error: {manifest_path}: group {gname!r}: contract violation: {err}\n"
+                f"error: {manifest_path}: group {gname!r}: contract violation: {describe_error(err)}\n"
             )
             failed_n += 1
             continue
         except Exception as err:  # noqa: BLE001
-            sys.stderr.write(f"error: {manifest_path}: group {gname!r}: {err}\n")
+            sys.stderr.write(f"error: {manifest_path}: group {gname!r}: {describe_error(err)}\n")
             failed_n += 1
             continue
 
@@ -294,7 +295,7 @@ def _rotate_one_manifest(
             )
         except Exception as err:  # noqa: BLE001
             sys.stderr.write(
-                f"error: {manifest_path}: group {gname!r}: failed to write manifest: {err}\n"
+                f"error: {manifest_path}: group {gname!r}: failed to write manifest: {describe_error(err)}\n"
             )
             failed_n += 1
             continue
@@ -321,12 +322,26 @@ def _normalize_produce_result(raw: Any) -> ProduceResult | None:
     return None
 
 
+def _load_or_report(path: Path) -> tuple[bool, dict | None]:
+    """``(True, load_manifest(path))``; on a read or parse error, print the
+    error and give ``(False, None)``."""
+    try:
+        return True, load_manifest(path)
+    except yaml.YAMLError as e:
+        sys.stderr.write(f"error: {path}: yaml parse error: {describe_error(e)}\n")
+    except (FileNotFoundError, ValueError) as e:
+        sys.stderr.write(f"error: {path}: {describe_error(e)}\n")
+    return False, None
+
+
 def _run_single(args: argparse.Namespace) -> int:
     cfg = load_config(resolve_config_path(args.config))
     project = load_project(cfg.project_dir)
     manifest_path = resolve_slug(project, cfg, args.slug)
 
-    parsed = load_manifest(manifest_path)
+    loaded, parsed = _load_or_report(manifest_path)
+    if not loaded:
+        return 2
     if parsed is None:
         sys.stderr.write(f"error: {manifest_path}: top-level must be a mapping\n")
         return 2
@@ -374,14 +389,8 @@ def _run_batch(args: argparse.Namespace) -> int:
     total_rotated = 0
     total_failed = 0
     for f in files:
-        try:
-            parsed = load_manifest(f)
-        except yaml.YAMLError as e:
-            sys.stderr.write(f"error: {f}: yaml parse error: {e}\n")
-            total_failed += 1
-            continue
-        except (FileNotFoundError, ValueError) as e:
-            sys.stderr.write(f"error: {f}: {e}\n")
+        loaded, parsed = _load_or_report(f)
+        if not loaded:
             total_failed += 1
             continue
         if parsed is None:

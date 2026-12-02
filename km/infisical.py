@@ -16,6 +16,9 @@ from urllib.parse import quote, urlencode, urljoin
 import httpx
 import jwt
 
+from km.errors import describe_error
+from km.http_auth import header_token
+
 ALREADY_EXISTS_RE = re.compile(r"already exists", re.IGNORECASE)
 
 
@@ -29,7 +32,7 @@ def signed_with(token: str, secret: str) -> bool:
     except jwt.InvalidSignatureError:
         return False
     except jwt.PyJWTError as err:
-        raise RuntimeError(f"Infisical's token is not an HS256 JWT: {err}") from err
+        raise RuntimeError(f"Infisical's token is not an HS256 JWT: {describe_error(err)}") from err
     return True
 
 
@@ -68,7 +71,7 @@ class InfisicalClient:
         self.environment = environment
         self._client = httpx.Client(
             headers={
-                "Authorization": f"Bearer {token}",
+                "Authorization": f"Bearer {header_token(token, 'the Infisical token')}",
                 "Content-Type": "application/json",
             },
             timeout=30.0,
@@ -398,7 +401,7 @@ class InfisicalAdmin:
         self.token = token
         headers = {"Content-Type": "application/json"}
         if token:
-            headers["Authorization"] = f"Bearer {token}"
+            headers["Authorization"] = f"Bearer {header_token(token, 'the Infisical token')}"
         self._client = httpx.Client(headers=headers, timeout=30.0)
 
     def close(self) -> None:
@@ -582,7 +585,9 @@ class InfisicalAdmin:
             f"log in as {email}",
             json={"email": email, "password": password},
         )
-        auth = {"Authorization": f"Bearer {login['accessToken']}"}
+        auth = {
+            "Authorization": f"Bearer {header_token(login['accessToken'], 'the Infisical login token')}"
+        }
         selected = self._call(
             "POST",
             "/api/v3/auth/select-organization",
@@ -600,7 +605,9 @@ class InfisicalAdmin:
             "GET",
             "/api/v1/user",
             f"read the user {email}",
-            headers={"Authorization": f"Bearer {token}"},
+            headers={
+                "Authorization": f"Bearer {header_token(token, 'the Infisical organisation token')}"
+            },
         )
         if not (user.get("user") or {}).get("superAdmin"):
             raise RuntimeError(f"{email} is not an instance admin of {self.host}")

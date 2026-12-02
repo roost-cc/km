@@ -13,8 +13,10 @@ from pathlib import Path
 import pytest
 import yaml
 from _fake_infisical import FakeAdmin
+from _malformed_yaml import SECRET, TARGETS_FILE_FAILURES, break_targets_file
 
 from km import targets as targets_mod
+from km.errors import describe_error
 from km.infisical import Identity, SecretInfo, SecretMetadata
 from km.publishers import CollectResult, ManifestRef
 from km.publishers.infisical import InfisicalPublisher
@@ -452,6 +454,40 @@ def test_ensure_keeps_a_way_back_when_recording_fails_after_the_instance_changed
     assert admin.calls == instance_calls
     on_disk = yaml.safe_load(target_file.read_text()) if target_file.exists() else {}
     assert set((on_disk.get("_publishers") or {}).get("infisical") or {}) == kept
+
+
+@pytest.mark.parametrize("failure", TARGETS_FILE_FAILURES)
+@pytest.mark.parametrize("site", ["create_project", "rotate_encryption_key"])
+def test_a_targets_file_that_stops_loading_after_a_create_still_names_what_was_not_recorded(
+    tmp_path: Path, capsys, failure, site
+) -> None:
+    """The targets file loaded once, then fails to load when km re-reads it
+    to record what the instance just created: km reports what it created,
+    names the file, and quotes no value of it."""
+    target_file = tmp_path / "targets" / "t.yaml"
+    admin = FakeAdmin()
+    pub = _ensure_pub(target_file, admin)
+    if site == "create_project":
+        real_create = admin.create_project
+
+        def create_project(name: str) -> str:
+            break_targets_file(target_file, failure)
+            return real_create(name)
+
+        admin.create_project = create_project  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError) as caught:
+            pub.ensure(env="dev", manifests=_REFS, dry_run=False)
+        expected = "created project 'roost' (proj-1) on http://x but could not record it in"
+    else:
+        break_targets_file(target_file, failure)
+        with pytest.raises(RuntimeError) as caught:
+            pub.rotate_encryption_key(admin)
+        expected = "Infisical staged root key"
+    message = describe_error(caught.value)
+    assert expected in message and "could not record it in" in message
+    assert f"RuntimeError: {target_file.resolve()}: " in message
+    assert SECRET not in message
+    assert "error:" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

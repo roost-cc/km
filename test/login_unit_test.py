@@ -236,7 +236,7 @@ def test_invalid_mfa_reported_on_t_and_menu_stays_up(capsys) -> None:
     assert result is MenuExit.DONE
     assert clip.copies == ["hunter2"]
     err = capsys.readouterr().err
-    assert "error: aws-sso: mfa secret is not valid base32\n" in err
+    assert "error: aws-sso: OTPSecretError: mfa secret is not valid base32\n" in err
     assert "not!base32" not in err
 
 
@@ -559,6 +559,8 @@ def test_km_login_missing_manifests_dir(project: Path, capsys) -> None:
         ("account: {id: me}\n", "`account:` was renamed to `login:`"),
         (_manifest("{id: me, hint: hunter2}"), "unknown key(s) hint"),
         (_manifest("{from: nope}"), "`login.from` names no manifest"),
+        ("login: {id: !!int hunter2}\n", "YAMLLoadError"),
+        ("login: {id: !!bool hunter2}\n", "YAMLLoadError"),
     ],
 )
 def test_km_login_malformed_login_names_keys_not_values(
@@ -588,7 +590,7 @@ def test_km_login_yaml_parse_error(project: Path, capsys) -> None:
     path.write_text("a: [\n")
     rc, _, _ = _login_run(_args())
     assert rc == 1
-    assert capsys.readouterr().err == f"error: {path.resolve()}: yaml parse error\n"
+    assert capsys.readouterr().err == f"error: {path.resolve()}: ParserError: line 2, column 1\n"
 
 
 @pytest.mark.parametrize(

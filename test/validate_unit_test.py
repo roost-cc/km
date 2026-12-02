@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from _malformed_yaml import FAILURES, PYYAML_FAILURES, SECRET, text_and_ending
 
 from km.commands._validate import _validate_file
 from km.config import Directories, LoadedConfig
@@ -202,6 +203,86 @@ def test_validate_checks_login_schema_for_every_manifest(
         for line in out.splitlines()
     ), out
     assert "HUNTER2" not in out
+
+
+_YAML_FILE_MANIFEST = (
+    "service: x\nsecrets:\n  k: v\npublishers:\n  yaml_file:\n    dev:\n      k: s:$.k\n"
+    "rotation:\n  runbook: r.md\n  groups:\n    g:\n      max_age_days: 0\n"
+    "      producer: static\n      secrets:\n        - name: k\n"
+)
+
+
+def _validate_yaml_file_target(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    manifests: dict[str, str],
+    target_file: str,
+    schema_only: bool = False,
+) -> tuple[int, str]:
+    """Run `km validate local` on a project whose `local` target lists
+    manifest ``x`` and writes ``s`` through yaml_file; give its rc and its
+    stdout and stderr together."""
+    import argparse
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, **manifests)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "s.dev.yaml").write_text(target_file)
+    (proj.dir / "config.yaml").write_text(
+        "environments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
+        "    destinations:\n      - publisher: yaml_file\n        envs: [dev]\n"
+        f"        files:\n          s: {out_dir}/s.{{env}}.yaml\n"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=["dev"],
+            json=False,
+            verbose=False,
+            schema_only=schema_only,
+        )
+    )
+    captured = capsys.readouterr()
+    return rc, captured.out + captured.err
+
+
+@pytest.mark.parametrize("shape", PYYAML_FAILURES)
+@pytest.mark.parametrize("slug", ["x", "unlisted"])
+def test_validate_reports_a_manifest_that_does_not_parse_without_its_secret(
+    tmp_path: Path, monkeypatch, capsys, shape: str, slug: str
+) -> None:
+    """F-176: listed or not, the error gives the YAML error's type and line."""
+    text, ending = text_and_ending(shape)
+    manifests = {"x": _YAML_FILE_MANIFEST, slug: text}
+    rc, output = _validate_yaml_file_target(
+        tmp_path, monkeypatch, capsys, manifests, "k: v\n", schema_only=True
+    )
+    assert rc == 1, output
+    assert SECRET not in output
+    assert f"{slug}.yaml: YAML parse error: " in output
+    assert ending in output
+
+
+@pytest.mark.parametrize("shape", FAILURES)
+def test_validate_reports_a_yaml_file_target_file_that_does_not_parse_without_its_secret(
+    tmp_path: Path, monkeypatch, capsys, shape: str
+) -> None:
+    """F-176: `collect` reads the target file, and its YAML error gives its
+    type and line, never the text it quotes."""
+    text, ending = text_and_ending(shape)
+    rc, output = _validate_yaml_file_target(
+        tmp_path, monkeypatch, capsys, {"x": _YAML_FILE_MANIFEST}, text
+    )
+    assert rc != 0, output
+    assert SECRET not in output
+    assert "collect failed — " in output
+    assert ending in output
 
 
 def test_km_account_publisher_is_unknown(tmp_path: Path) -> None:
@@ -509,7 +590,7 @@ def test_synapse_is_an_unknown_publisher(tmp_path: Path) -> None:
         "service: x\npublishers:\n  synapse:\n    dev:\n      k: homeserver:k\n",
     )
     errs = _errs(p, proj, cfg)
-    assert any("publisher 'synapse': no publisher 'synapse' found" in e for e in errs)
+    assert any("publisher 'synapse': RuntimeError: no publisher 'synapse' found" in e for e in errs)
 
 
 def test_yaml_file_query_parse_error_is_a_schema_error(tmp_path: Path) -> None:

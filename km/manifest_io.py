@@ -30,6 +30,7 @@ from ruamel.yaml import YAML
 
 from km import fileio
 from km._envexpand import expand as _expand_env_vars
+from km.errors import load_yaml
 from km.manifest import TEMPLATE_FILENAMES
 
 if TYPE_CHECKING:
@@ -60,7 +61,7 @@ def load_manifest(path: Path) -> dict | None:
     vars exit with status 2 (consistent with the config loader).
     """
     raw = path.read_text(encoding="utf-8")
-    parsed = yaml.safe_load(raw)
+    parsed = load_yaml(yaml.safe_load, raw)
     if parsed is None or not isinstance(parsed, dict):
         return None
     return _expand_env_vars(parsed, f"manifest {path}", skip_keys=_NO_EXPAND_KEYS)
@@ -69,7 +70,7 @@ def load_manifest(path: Path) -> dict | None:
 def read_raw(path: Path) -> dict | None:
     """The manifest's yaml mapping as written (no env expansion), or None."""
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = load_yaml(yaml.safe_load, path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return None
     return data if isinstance(data, dict) else None
@@ -313,8 +314,7 @@ def _update_secrets(
 ) -> None:
     """:func:`write_secrets`' read, change and write; the caller holds the lock."""
     yaml = _round_trip_yaml()
-    with manifest_path.open("r", encoding="utf-8") as f:
-        data = yaml.load(f)
+    data = load_yaml(yaml.load, manifest_path.read_text(encoding="utf-8"))
     if data is None:
         raise ValueError(f"manifest {manifest_path} is empty")
     remove = set(remove)

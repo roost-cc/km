@@ -20,6 +20,7 @@ from atexit import register as _at_exit
 from collections.abc import Callable
 
 from km import browser, clipboard, otp
+from km.errors import describe_error
 
 # (key, login field, label) in menu order.
 _FIELDS = (
@@ -143,7 +144,7 @@ def run_login_menu(
                         on_wait=lambda remaining: _say(f"waiting {remaining}s for the next code"),
                     )
                 except otp.OTPSecretError as e:
-                    _say(f"error: {label}: {e}")
+                    _say(f"error: {label}: {describe_error(e)}")
                     continue
                 copied_line = f"{name} copied ({seconds_left}s left)"
             else:
