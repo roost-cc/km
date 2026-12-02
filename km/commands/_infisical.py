@@ -143,28 +143,38 @@ def _rotate_auth_secret(args: argparse.Namespace, ld: LoadedDestination) -> int:
     pub = ld.publisher
     assert isinstance(pub, InfisicalPublisher)
     where = pub.value_location("auth_secret")
-    with pub.admin_login() as admin:
-        plan = pub.token_plan(admin)
-    if not args.execute:
-        for entry in plan:
+    # The token of this login was signed with the secret Infisical runs now.
+    with pub.admin_login() as before:
+        plan = pub.token_plan(before)
+        if not args.execute:
+            for entry in plan:
+                sys.stderr.write(
+                    f"[dry-run] would mint token {pub.token_name()!r} for identity "
+                    f"{entry.identity.name!r} ({entry.key}) and revoke its "
+                    f"{len(entry.old_ids)} old token record(s)\n"
+                )
             sys.stderr.write(
-                f"[dry-run] would mint token {pub.token_name()!r} for identity "
-                f"{entry.identity.name!r} ({entry.key}) and revoke its "
-                f"{len(entry.old_ids)} old token record(s)\n"
+                f"[dry-run] would record a new secret as {where[0]}:{where[1]}, then:\n"
             )
-        sys.stderr.write(f"[dry-run] would record a new secret as {where[0]}:{where[1]}, then:\n")
-        return _publish_value(args, where, execute=False)
+            return _publish_value(args, where, execute=False)
 
-    # Recorded before Infisical takes it, as ensure records the admin password.
-    pub.record_auth_secret(generate_base64_32())
-    sys.stderr.write(f"recorded a new AUTH_SECRET as {where[0]}:{where[1]}\n")
-    if _publish_value(args, where, execute=True) != 0:
-        sys.stderr.write(
-            "error: the new secret is recorded, but rendering or restarting failed; rerun this "
-            "command (it logs in with the password, whichever secret Infisical runs)\n"
-        )
-        return 1
-    pub.wait_ready()
+        # Recorded before Infisical takes it, as ensure records the admin password.
+        pub.record_auth_secret(generate_base64_32())
+        sys.stderr.write(f"recorded a new AUTH_SECRET as {where[0]}:{where[1]}\n")
+        if _publish_value(args, where, execute=True) != 0:
+            sys.stderr.write(
+                "error: the new secret is recorded, but rendering or restarting failed; rerun "
+                "this command (it logs in with the password, whichever secret Infisical runs)\n"
+            )
+            return 1
+        pub.wait_ready()
+        if not before.refuses_token():
+            sys.stderr.write(
+                "error: Infisical still accepts a token from before the restart, so it does not "
+                "run on the new AUTH_SECRET; check that `apply` restarts it with the rendered "
+                "file, then rerun this command; nothing minted or revoked\n"
+            )
+            return 1
     with pub.admin_login() as admin:  # the earlier login token is now invalid
         pub.reissue_tokens(admin, plan)
         services = pub.value_slot("services_token")

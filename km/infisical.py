@@ -566,6 +566,18 @@ class InfisicalAdmin:
             raise RuntimeError(f"{email} is not an instance admin of {self.host}")
         return token
 
+    def refuses_token(self) -> bool:
+        """Whether Infisical refuses this client's user token: ``GET
+        /api/v1/user`` answers 401 or 403. Infisical refuses a token that
+        another ``AUTH_SECRET`` signed (v0.165.16 answers 403 "invalid
+        signature")."""
+        res = self._client.get(self._url("/api/v1/user"))
+        if res.status_code in (401, 403):
+            return True
+        if res.status_code >= 400:
+            raise RuntimeError(f"Failed to read the user: {res.status_code} {res.text}")
+        return False
+
     def wait_ready(self, timeout_s: float) -> None:
         """Poll ``GET /api/status`` until it answers 200."""
         deadline = time.monotonic() + timeout_s

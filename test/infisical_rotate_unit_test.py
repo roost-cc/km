@@ -420,6 +420,24 @@ def test_auth_secret_rerun_after_the_record_fails(rig, monkeypatch, capsys) -> N
     _assert_reissued(proj, admin)
 
 
+def test_auth_secret_stops_when_the_restart_keeps_the_old_secret(rig, capsys) -> None:
+    """A publish that exits 0 without a restart leaves the old secret
+    active: km must not report success, mint or revoke."""
+    proj, admin, recorder = rig
+    old = _recorded_tokens(proj)
+    recorder.restart = False
+    assert _run(proj, "rotate-auth-secret", execute=True) == 1
+    assert "still accepts a token from before the restart" in capsys.readouterr().err
+    assert admin.auth_secret == "secret-0"
+    assert not any(c.startswith(("token", "revoke")) for c in admin.calls)
+    assert _recorded_tokens(proj) == old
+
+    recorder.restart = True
+    assert _run(proj, "rotate-auth-secret", execute=True) == 0
+    assert admin.auth_secret == _target(proj).manifests["infisical-server"]["auth_secret"]
+    _assert_reissued(proj, admin)
+
+
 def test_auth_secret_rerun_after_the_publish_fails(rig, capsys) -> None:
     proj, admin, recorder = rig
     recorder.fail.add(SECRET_SLOT)

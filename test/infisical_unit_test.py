@@ -504,6 +504,22 @@ def test_admin_list_tokens_sees_every_record_or_raises(
     assert all("offset=200" not in str(r.url) for r in httpx_mock.get_requests())
 
 
+@pytest.mark.parametrize(("status", "refused"), [(200, False), (401, True), (403, True)])
+def test_admin_refuses_token(
+    admin: InfisicalAdmin, httpx_mock: HTTPXMock, status: int, refused: bool
+) -> None:
+    httpx_mock.add_response(url=f"{H}/api/v1/user", status_code=status, json={})
+    assert admin.refuses_token() is refused
+
+
+def test_admin_refuses_token_raises_on_another_error(
+    admin: InfisicalAdmin, httpx_mock: HTTPXMock
+) -> None:
+    httpx_mock.add_response(url=f"{H}/api/v1/user", status_code=500, text="boom")
+    with pytest.raises(RuntimeError, match="500 boom"):
+        admin.refuses_token()
+
+
 def test_admin_revoke_token(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         url=f"{H}/api/v1/auth/token-auth/tokens/t-1/revoke", method="POST", json={"message": "ok"}

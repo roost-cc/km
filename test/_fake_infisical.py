@@ -230,6 +230,9 @@ class _Session:
     def close(self) -> None:
         pass
 
+    def refuses_token(self) -> bool:
+        return self._token not in self._fake.tokens and self._token not in self._fake.user_tokens
+
     def __getattr__(self, name: str) -> Any:
         attr = getattr(self._fake, name)
         if name in _UNAUTHENTICATED or not callable(attr):
