@@ -226,7 +226,7 @@ def test_transport_error_is_a_failed_write(
     ],
 )
 @pytest.mark.parametrize("method", ["PUT", "GET"])
-def test_call_preserves_path_segments_and_redacts_echoed_secrets(
+def test_call_preserves_path_segments(
     tmp_path: Path, httpx_mock: HTTPXMock, account_id: str, worker: str, raw_path: str, method: str
 ) -> None:
     """Path cases: the account ID and the Worker name each stay one
@@ -494,7 +494,7 @@ def test_collect_env_without_mappings_makes_no_request(
         [{"name": "TSA_SIGNING_KEY"}, None],
     ],
 )
-def test_collect_rejects_invalid_result_and_cross_manifest_address_collision(
+def test_collect_rejects_invalid_result(
     tmp_path: Path, httpx_mock: HTTPXMock, result: object
 ) -> None:
     """Result cases: a successful GET whose result is not a list of
@@ -514,7 +514,7 @@ def test_collect_rejects_invalid_result_and_cross_manifest_address_collision(
         ({"prod": {"a": "w/SHARED"}}, {"dev": {"b": "w/SHARED"}}, False),
     ],
 )
-def test_collect_rejects_duplicate_addresses_across_manifests_and_bad_result(
+def test_collect_rejects_duplicate_addresses(
     tmp_path: Path, httpx_mock: HTTPXMock, one: dict, two: dict, collides: bool
 ) -> None:
     """Collision case: two mappings of one Worker address in one env
