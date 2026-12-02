@@ -68,7 +68,6 @@ from typing import Any
 
 import jsonpath_rfc9535 as jsonpath
 from ruamel.yaml import YAML
-from ruamel.yaml.error import YAMLError
 
 from km import fileio
 from km.errors import describe_error
@@ -82,10 +81,6 @@ from km.publishers import (
 
 _CONFIG_KEYS = ("files", "apply")
 _APPLY_TIMEOUT_S = 300
-# What reading a target file and setting its nodes can raise: publish fails
-# the env on it, and _commit wraps it as "nothing written". ruamel's
-# YAMLError is not a ValueError.
-_WRITE_ERRORS = (OSError, ValueError, YAMLError, jsonpath.JSONPathError)
 
 
 def _guess_indent(text: str) -> tuple[int, int, int]:
@@ -407,7 +402,7 @@ class YamlFilePublisher(Publisher):
                             f"  [dry-run] env={env} secrets[{local_name!r}] -> {path}:{query}\n"
                         )
                 ok += len(fields)
-            except _WRITE_ERRORS as err:
+            except Exception as err:  # noqa: BLE001  (any failure fails the env)
                 sys.stderr.write(f"  ERROR writing {path} (env={env}): {describe_error(err)}\n")
                 fail += len(fields)
         if fail:
@@ -460,7 +455,7 @@ class YamlFilePublisher(Publisher):
                         out = io.StringIO()
                         _dump(yaml, data, out)
                         tmps[path] = fileio.stage_beside(path, out.getvalue(), mode=modes[path])
-                except _WRITE_ERRORS as err:
+                except Exception as err:
                     raise RuntimeError(f"nothing written: {describe_error(err)}") from err
                 replaced: list[Path] = []
                 try:

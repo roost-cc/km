@@ -506,6 +506,41 @@ def test_a_target_file_that_does_not_parse_drops_the_earlier_manifest_update(
     assert SECRET not in capsys.readouterr().err
 
 
+# Target-file texts whose load fails with an error that is not a YAMLError,
+# beside one that is: publish and apply must fail the env on each.
+_LOAD_FAILURES = {
+    "YAMLError": SHAPES["unclosed quote"][0],
+    "KeyError": f"value: !!bool {SECRET}\n",
+    "ValueError": f"value: !!int {SECRET}\n",
+    "IndexError": "value: -_\n",
+    "AttributeError": f"value: old\nx: !!set {SECRET}\n",
+    "RecursionError": "value: old\nx: " + "[" * 3000 + "\n",
+}
+
+
+@pytest.mark.parametrize("text", _LOAD_FAILURES.values(), ids=_LOAD_FAILURES.keys())
+def test_any_failed_load_drops_the_earlier_staged_update(tmp_path: Path, text: str) -> None:
+    # publish: the second manifest's file does not load.
+    pub, one, two = _two_files(tmp_path)
+    two.write_text(text)
+    assert _publish_to(pub, {"dev": {"first": "one:$.value"}}, {"first": "new-one"}).failed == 0
+    bad = _publish_to(pub, {"dev": {"second": "two:$.value"}}, {"second": "new"}, "bad.yaml")
+    assert bad.failed == 1
+    assert "dev" in pub._failed and "dev" not in pub._staged
+    pub.apply(env="dev", dry_run=False)
+    assert one.read_text() == "value: old-one\n"
+
+    # apply: the file stops loading after publish checked it.
+    pub, one, two = _two_files(tmp_path)
+    both = {"dev": {"first": "one:$.value", "second": "two:$.value"}}
+    _publish_to(pub, both, {"first": "new-one", "second": "new-two"})
+    two.write_text(text)
+    with pytest.raises(RuntimeError, match="^nothing written: "):
+        pub.apply(env="dev", dry_run=False)
+    assert one.read_text() == "value: old-one\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["one.yaml", "two.yaml"]
+
+
 def test_a_target_file_that_stops_parsing_before_apply_writes_nothing(tmp_path: Path) -> None:
     pub, one, two = _two_files(tmp_path)
     both = {"dev": {"first": "one:$.value", "second": "two:$.value"}}
