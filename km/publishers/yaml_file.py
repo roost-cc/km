@@ -70,13 +70,13 @@ import jsonpath_rfc9535 as jsonpath
 from ruamel.yaml import YAML
 
 from km import fileio
+from km.errors import describe_error
 from km.publishers import (
     CollectedEntry,
     CollectResult,
     ManifestRef,
     Publisher,
     PublishResult,
-    describe_error,
 )
 
 _CONFIG_KEYS = ("files", "apply")
@@ -320,12 +320,12 @@ class YamlFilePublisher(Publisher):
                 try:
                     _compile(query)
                 except jsonpath.JSONPathError as err:
-                    first = str(err).splitlines()[0]
+                    first = describe_error(err).splitlines()[0]
                     errors.append(f"{where}: query {query!r} does not parse: {first}")
                 try:
                     self._check_key(key, where)
                 except AddressError as err:
-                    errors.append(str(err))
+                    errors.append(describe_error(err))
         return errors
 
     # --- publish ---
@@ -357,7 +357,7 @@ class YamlFilePublisher(Publisher):
             try:
                 self._check_key(key, f"{manifest_path.name}: secret {local_name!r}")
             except AddressError as err:
-                sys.stderr.write(f"  ERROR env={env} {err}\n")
+                sys.stderr.write(f"  ERROR env={env} {describe_error(err)}\n")
                 fail += 1
                 continue
             if not self._handles(key):
@@ -403,7 +403,7 @@ class YamlFilePublisher(Publisher):
                         )
                 ok += len(fields)
             except (OSError, ValueError, jsonpath.JSONPathError) as err:
-                sys.stderr.write(f"  ERROR writing {path} (env={env}): {err}\n")
+                sys.stderr.write(f"  ERROR writing {path} (env={env}): {describe_error(err)}\n")
                 fail += len(fields)
         if fail:
             # All or nothing: drop what this env staged, write nothing to it.
@@ -456,7 +456,7 @@ class YamlFilePublisher(Publisher):
                         _dump(yaml, data, out)
                         tmps[path] = fileio.stage_beside(path, out.getvalue(), mode=modes[path])
                 except (OSError, ValueError, jsonpath.JSONPathError) as err:
-                    raise RuntimeError(f"nothing written: {err}") from err
+                    raise RuntimeError(f"nothing written: {describe_error(err)}") from err
                 replaced: list[Path] = []
                 try:
                     for path in paths:
@@ -469,15 +469,17 @@ class YamlFilePublisher(Publisher):
                         try:
                             fileio.write_replacing(path, originals[path], mode=modes[path])
                         except OSError as undo:
-                            stuck.append(f"{path} ({undo})")
+                            stuck.append(f"{path} ({describe_error(undo)})")
                     if stuck:
                         raise RuntimeError(
-                            f"writing {', '.join(str(p) for p in paths)} failed ({err}) and "
+                            f"writing {', '.join(str(p) for p in paths)} failed ({describe_error(err)}) and "
                             f"putting back the originals failed for {', '.join(stuck)}: "
                             "those files hold the new values, the others the old "
                             "(state indeterminate; re-run the publish)"
                         ) from err
-                    raise RuntimeError(f"nothing written (originals put back): {err}") from err
+                    raise RuntimeError(
+                        f"nothing written (originals put back): {describe_error(err)}"
+                    ) from err
             except BaseException as err:
                 for tmp in tmps.values():
                     fileio.discard(tmp, err)
@@ -507,7 +509,9 @@ class YamlFilePublisher(Publisher):
             raise RuntimeError(f"apply command timed out after {_APPLY_TIMEOUT_S}s") from e
         except subprocess.CalledProcessError as e:
             stderr = (e.stderr or "").strip()
-            raise RuntimeError(f"apply command failed (exit {e.returncode}): {stderr or e}") from e
+            raise RuntimeError(
+                f"apply command failed (exit {e.returncode}): {stderr or describe_error(e)}"
+            ) from e
 
     # --- collect ---
 

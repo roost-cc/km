@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from km.config import Destination, LoadedConfig
+from km.errors import describe_error
 from km.loader import load_publisher
 from km.project import Project
 from km.publishers import Publisher
@@ -45,7 +46,9 @@ def build_destinations(
         try:
             pub = load_publisher(dest, project, cfg, target)
         except Exception as err:  # noqa: BLE001
-            out.append(LoadedDestination(destination=dest, publisher=None, error=str(err)))
+            out.append(
+                LoadedDestination(destination=dest, publisher=None, error=describe_error(err))
+            )
             continue
         if pub.keeps_target_state:
             first = stateful.setdefault(dest.publisher, dest.label)

@@ -61,11 +61,11 @@ from km.commands._manifests import (
 )
 from km.config import LoadedConfig, resolve_config_path
 from km.config import load as load_config
+from km.errors import describe_error
 from km.loader import load_producer
 from km.manifest_io import load_manifest, write_secrets
 from km.producers.contract import ManifestEntry, ProduceContext, ProduceResult, Secret
 from km.project import Project, load_project
-from km.publishers import describe_error
 from km.publishers._discovery import (
     LoadedDestination,
     build_destinations,
@@ -130,10 +130,10 @@ def _load_manifests(
         try:
             parsed = load_manifest(path)
         except yaml.YAMLError as e:
-            errors.append(f"{rel}: YAML parse error: {e}")
+            errors.append(f"{rel}: YAML parse error: {describe_error(e)}")
             continue
         except (FileNotFoundError, ValueError) as e:
-            errors.append(f"{rel}: {e}")
+            errors.append(f"{rel}: {describe_error(e)}")
             continue
         if parsed is None:
             continue
@@ -231,7 +231,7 @@ def _mint(mint: _Mint, project: Project, cfg: LoadedConfig, *, dry_run: bool) ->
             ProduceContext(manifest=m.parsed, current_secrets=dict(m.secrets), group=mint.gdata),
         )
     except Exception as err:  # noqa: BLE001
-        return f"{m.rel}: group {mint.group!r}: minting failed: {err}"
+        return f"{m.rel}: group {mint.group!r}: minting failed: {describe_error(err)}"
     result = raw if isinstance(raw, ProduceResult) else ProduceResult(secrets=tuple(raw))
     values = {s.name: s.value for s in result.secrets if isinstance(s, Secret)}
     if set(values) != set(mint.names):
@@ -252,7 +252,7 @@ def _mint(mint: _Mint, project: Project, cfg: LoadedConfig, *, dry_run: bool) ->
                 last_rotated=last if last is not None else dt.date.today().isoformat(),
             )
         except Exception as err:  # noqa: BLE001
-            return f"{m.rel}: group {mint.group!r}: failed to write minted values: {err}"
+            return f"{m.rel}: group {mint.group!r}: failed to write minted values: {describe_error(err)}"
         sys.stderr.write(f"  minted {m.rel} group={mint.group!r}: {names}\n")
     m.secrets.update(values)
     return None
@@ -308,7 +308,7 @@ def run(args: argparse.Namespace) -> int:
                 unlisted=unlisted,
             )
         except SelectionError as err:
-            sys.stderr.write(f"error: {err}\n")
+            sys.stderr.write(f"error: {describe_error(err)}\n")
             return 2
         manifests = [m for m in manifests if m.slug in selection]
 

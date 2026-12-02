@@ -65,6 +65,7 @@ import psycopg
 from psycopg import sql
 from ruamel.yaml import YAML, YAMLError
 
+from km.errors import describe_error
 from km.publishers import (
     CollectedEntry,
     CollectResult,
@@ -91,7 +92,9 @@ def _read_login_file(env: str, path: str) -> tuple[str, str | None]:
             f"(render it first: km publish km)"
         ) from err
     except (OSError, YAMLError) as err:
-        raise RuntimeError(f"postgresql publisher: env={env} login_file {path}: {err}") from err
+        raise RuntimeError(
+            f"postgresql publisher: env={env} login_file {path}: {describe_error(err)}"
+        ) from err
     user = data.get("user") if isinstance(data, Mapping) else None
     password = data.get("password") if isinstance(data, Mapping) else None
     if (
@@ -293,7 +296,7 @@ class PostgresqlPublisher(Publisher):
                 sys.stderr.write(f"  created {label}\n")
                 created.append(label)
             except Exception as err:  # noqa: BLE001
-                sys.stderr.write(f"  ERROR creating {label}: {err}\n")
+                sys.stderr.write(f"  ERROR creating {label}: {describe_error(err)}\n")
                 failed += 1
         return EnsureResult(created=tuple(created), failed=failed)
 
@@ -355,7 +358,9 @@ class PostgresqlPublisher(Publisher):
                     cur.execute(stmt)
                 ok += 1
             except Exception as err:  # noqa: BLE001
-                sys.stderr.write(f'  ERROR postgresql ALTER USER "{pg_user}" (env={env}): {err}\n')
+                sys.stderr.write(
+                    f'  ERROR postgresql ALTER USER "{pg_user}" (env={env}): {describe_error(err)}\n'
+                )
                 fail += 1
 
         return PublishResult(written=ok, skipped=skipped, failed=fail)
@@ -441,7 +446,7 @@ class PostgresqlPublisher(Publisher):
                         )
                     )
                 except psycopg.OperationalError as err:
-                    msg = str(err).lower()
+                    msg = describe_error(err).lower()
                     if "password authentication failed" in msg or "28p01" in msg:
                         entries.append(
                             CollectedEntry(

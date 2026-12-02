@@ -331,7 +331,7 @@ def test_a_failed_write_leaves_the_file_whole(files: Path, monkeypatch, capsys) 
         raise OSError("disk full")
 
     monkeypatch.setattr(yaml_file_mod, "_dump", _dump_then_fail)
-    with pytest.raises(RuntimeError, match="nothing written: disk full"):
+    with pytest.raises(RuntimeError, match="nothing written: OSError: disk full"):
         _publish(_pub(files), names={"macaroon_secret"})
     assert (files / "synapse" / "homeserver.dev.yaml").read_text() == HOMESERVER_YAML
     assert sorted(p.name for p in (files / "synapse").iterdir()) == [
@@ -480,7 +480,9 @@ def test_publish_is_atomic_across_all_files_and_manifest_calls(
         return real_replace(src, dst)
 
     monkeypatch.setattr(yaml_file_mod.os, "replace", fail_second)
-    with pytest.raises(RuntimeError, match=r"nothing written \(originals put back\): injected"):
+    with pytest.raises(
+        RuntimeError, match=r"nothing written \(originals put back\): OSError: injected"
+    ):
         pub.apply(env="dev", dry_run=False)
     assert (one.read_text(), two.read_text()) == ("value: old-one\n", "value: old-two\n")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["one.yaml", "two.yaml"]
@@ -551,7 +553,7 @@ def test_publish_rollback_failure_reports_indeterminate_state(tmp_path: Path, mo
         pub.apply(env="dev", dry_run=False)
     msg = str(ei.value)
     assert "state indeterminate" in msg
-    assert f"putting back the originals failed for {one} (injected 3)" in msg
+    assert f"putting back the originals failed for {one} (OSError: injected 3)" in msg
     assert (one.read_text(), two.read_text()) == ("value: new-one\n", "value: old-two\n")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["one.yaml", "two.yaml"]
 

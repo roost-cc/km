@@ -45,6 +45,7 @@ from typing import Any
 import yaml
 
 from km import fileio
+from km.errors import describe_error
 
 PUBLISHERS_KEY = "_publishers"
 
@@ -101,7 +102,7 @@ def load(project_dir: Path, targets_dir: str, name: str) -> TargetValues:
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as e:
-        sys.stderr.write(f"error: {path}: {e}\n")
+        sys.stderr.write(f"error: {path}: {describe_error(e)}\n")
         raise SystemExit(2) from e
     if raw is None:
         return out

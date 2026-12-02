@@ -44,6 +44,8 @@ from pathlib import Path
 
 import yaml
 
+from km.errors import describe_error
+
 TEMPLATE_FILENAMES = frozenset({"_template.yaml"})
 
 
@@ -167,7 +169,7 @@ def _load_project(project_dir: Path, project_name: str) -> list[ManifestEntry]:
         try:
             parsed = _read_manifest_file(file_path)
         except yaml.YAMLError as e:
-            raise ValueError(f"failed to parse {file_path}: {e}") from e
+            raise ValueError(f"failed to parse {file_path}: {describe_error(e)}") from e
         if parsed is None:
             continue
 

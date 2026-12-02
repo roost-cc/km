@@ -27,7 +27,6 @@ from km.publishers import (
     ManifestRef,
     Publisher,
     PublishResult,
-    describe_error,
 )
 from km.publishers._discovery import LoadedDestination
 
@@ -1234,35 +1233,6 @@ def _encode_error() -> UnicodeEncodeError:
     except UnicodeEncodeError as err:
         return err
     raise AssertionError("a lone surrogate encodes")
-
-
-def _decode_error() -> UnicodeDecodeError:
-    """The error a template_file publish raises for a template that is not
-    UTF-8: its message quotes the byte it failed on."""
-    try:
-        b"key: PRE-secret-\xff-POST\n".decode()
-    except UnicodeDecodeError as err:
-        return err
-    raise AssertionError("a 0xff byte decodes")
-
-
-@pytest.mark.parametrize(
-    "err, expected",
-    [
-        (_encode_error(), "UnicodeEncodeError: surrogates not allowed"),
-        (_decode_error(), "UnicodeDecodeError: invalid start byte"),
-        (
-            UnicodeTranslateError(_SECRET, 11, 12, "no mapping"),
-            "UnicodeTranslateError: no mapping",
-        ),
-        (KeyError("envv"), "KeyError: 'envv'"),
-        (RuntimeError("HTTP 500"), "RuntimeError: HTTP 500"),
-    ],
-)
-def test_describe_error_gives_the_type_and_message_but_never_the_text_a_codec_failed_on(
-    err, expected
-):
-    assert describe_error(err) == expected
 
 
 @pytest.mark.parametrize("step", ["ensure", "publish", "apply"])

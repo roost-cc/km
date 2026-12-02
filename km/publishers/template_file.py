@@ -77,6 +77,7 @@ from string import Template
 from typing import Any
 
 from km import fileio
+from km.errors import describe_error
 from km.publishers import (
     CollectedEntry,
     CollectResult,
@@ -84,7 +85,6 @@ from km.publishers import (
     ManifestRef,
     Publisher,
     PublishResult,
-    describe_error,
 )
 
 _REQUIRED_SPEC_KEYS = frozenset({"template", "output", "envs"})
@@ -250,13 +250,13 @@ class TemplateFilePublisher(Publisher):
             try:
                 probe_output = output_rel.format(env="_validate")
             except (KeyError, IndexError) as e:
-                errors.append(f"{prefix}.output: format placeholder error: {e}")
+                errors.append(f"{prefix}.output: format placeholder error: {describe_error(e)}")
                 probe_output = None
             if probe_output is not None:
                 try:
                     _check_output(probe_output)
                 except ValueError as e:
-                    errors.append(f"{prefix}.output: {e}")
+                    errors.append(f"{prefix}.output: {describe_error(e)}")
 
         envs = spec.get("envs")
         if not isinstance(envs, Mapping) or not envs:
@@ -270,7 +270,7 @@ class TemplateFilePublisher(Publisher):
             try:
                 template_path = self._resolve_template_path(template_rel)
             except ValueError as e:
-                errors.append(f"{prefix}.template: {e}")
+                errors.append(f"{prefix}.template: {describe_error(e)}")
                 template_path = None
             if template_path is not None:
                 try:
@@ -278,12 +278,12 @@ class TemplateFilePublisher(Publisher):
                 except FileNotFoundError:
                     errors.append(f"{prefix}.template: file does not exist ({template_rel})")
                 except OSError as e:
-                    errors.append(f"{prefix}.template: {e}")
+                    errors.append(f"{prefix}.template: {describe_error(e)}")
         if template_text is not None:
             try:
                 template_vars = _extract_template_vars(template_text)
             except ValueError as e:
-                errors.append(f"{prefix}.template: {e}")
+                errors.append(f"{prefix}.template: {describe_error(e)}")
                 template_text = None
 
         for env_name, env_body in envs.items():
@@ -400,7 +400,7 @@ class TemplateFilePublisher(Publisher):
                 d.mkdir(parents=True, exist_ok=True)
                 created.append(label)
             except OSError as err:
-                sys.stderr.write(f"  ERROR creating {label}: {err}\n")
+                sys.stderr.write(f"  ERROR creating {label}: {describe_error(err)}\n")
                 failed += 1
         return EnsureResult(created=tuple(created), failed=failed)
 
@@ -448,14 +448,18 @@ class TemplateFilePublisher(Publisher):
                 rendered_output = output_rel.format(env=env)
                 output_path = self._output_path(rendered_output)
             except (ValueError, KeyError, IndexError) as err:
-                sys.stderr.write(f"  ERROR rendering {output_rel} (env={env}): {err}\n")
+                sys.stderr.write(
+                    f"  ERROR rendering {output_rel} (env={env}): {describe_error(err)}\n"
+                )
                 fail += 1
                 continue
 
             try:
                 template_text = template_path.read_text(encoding="utf-8")
             except OSError as err:
-                sys.stderr.write(f"  ERROR reading template {template_rel} (env={env}): {err}\n")
+                sys.stderr.write(
+                    f"  ERROR reading template {template_rel} (env={env}): {describe_error(err)}\n"
+                )
                 fail += 1
                 continue
 
@@ -482,7 +486,7 @@ class TemplateFilePublisher(Publisher):
                 rendered = Template(template_text).substitute(template_vars)
             except KeyError as err:
                 sys.stderr.write(
-                    f"  ERROR rendering {output_rel} (env={env}): unresolved template var {err}\n"
+                    f"  ERROR rendering {output_rel} (env={env}): unresolved template var {describe_error(err)}\n"
                 )
                 fail += 1
                 continue
@@ -516,7 +520,9 @@ class TemplateFilePublisher(Publisher):
                 # one, reads these files as another user.
                 fileio.write_replacing(output_path, rendered, mode=None)
             except OSError as err:
-                sys.stderr.write(f"  ERROR writing {output_rel} (env={env}): {err}\n")
+                sys.stderr.write(
+                    f"  ERROR writing {output_rel} (env={env}): {describe_error(err)}\n"
+                )
                 fail += 1
                 continue
             ok += 1
@@ -542,7 +548,9 @@ class TemplateFilePublisher(Publisher):
             raise RuntimeError(f"apply command timed out after {_APPLY_TIMEOUT_S}s") from e
         except subprocess.CalledProcessError as e:
             stderr = (e.stderr or "").strip()
-            raise RuntimeError(f"apply command failed (exit {e.returncode}): {stderr or e}") from e
+            raise RuntimeError(
+                f"apply command failed (exit {e.returncode}): {stderr or describe_error(e)}"
+            ) from e
 
     # --- collect ---
 
@@ -577,7 +585,7 @@ class TemplateFilePublisher(Publisher):
                 except (ValueError, KeyError, IndexError) as err:
                     sys.stderr.write(
                         f"warn: {ref.path}: template_file collect skipped {output_rel} "
-                        f"(env={env}): {err}\n"
+                        f"(env={env}): {describe_error(err)}\n"
                     )
                     continue
 
@@ -622,7 +630,7 @@ class TemplateFilePublisher(Publisher):
                     except OSError as err:
                         sys.stderr.write(
                             f"warn: {ref.path}: template_file collect read "
-                            f"{rendered_output}: {err}\n"
+                            f"{rendered_output}: {describe_error(err)}\n"
                         )
                         actual_sha = None
 
@@ -725,14 +733,14 @@ class TemplateFilePublisher(Publisher):
             stage = self._stage_remote(rendered_output, data)
         except RuntimeError as err:
             sys.stderr.write(
-                f"  ERROR copying {rendered_output} (env={env}) to the target: {err}\n"
+                f"  ERROR copying {rendered_output} (env={env}) to the target: {describe_error(err)}\n"
             )
             return False
         try:
             remote = self._commit_remote(stage, rendered_output)
         except RuntimeError as err:
             sys.stderr.write(
-                f"  ERROR copying {rendered_output} (env={env}) to the target: {err}\n"
+                f"  ERROR copying {rendered_output} (env={env}) to the target: {describe_error(err)}\n"
             )
             self._discard_remote(stage)
             return False
@@ -754,9 +762,11 @@ class TemplateFilePublisher(Publisher):
             raise RuntimeError(f"transport timed out after {_TRANSPORT_TIMEOUT_S}s") from e
         except subprocess.CalledProcessError as e:
             stderr = (e.stderr or b"").decode("utf-8", "replace").strip()
-            raise RuntimeError(f"transport failed (exit {e.returncode}): {stderr or e}") from e
+            raise RuntimeError(
+                f"transport failed (exit {e.returncode}): {stderr or describe_error(e)}"
+            ) from e
         except OSError as e:
-            raise RuntimeError(f"transport could not run: {e}") from e
+            raise RuntimeError(f"transport could not run: {describe_error(e)}") from e
         return done.stdout
 
     def _stage_remote(self, rendered_output: str, data: bytes) -> str:
@@ -788,7 +798,7 @@ class TemplateFilePublisher(Publisher):
             self._run_transport(f"rm -f {shlex.quote(stage)}")
         except RuntimeError as err:
             sys.stderr.write(
-                f"  ERROR removing {stage} from the target (its live file is unchanged): {err}\n"
+                f"  ERROR removing {stage} from the target (its live file is unchanged): {describe_error(err)}\n"
             )
 
     def _remote_sha256(self, rendered_output: str) -> str | None:
