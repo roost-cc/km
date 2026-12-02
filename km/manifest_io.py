@@ -75,12 +75,18 @@ def read_raw(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _is_slug(ref: Any) -> bool:
+    """True when ``ref`` can name a manifest: a non-empty string with no
+    ``/``, ``\\`` or leading ``.``, so it cannot reach outside the
+    manifests directory."""
+    return isinstance(ref, str) and bool(ref) and not any(c in ref for c in "/\\") and ref[0] != "."
+
+
 def slug_path(manifests_dir: Path, ref: Any) -> Path | None:
     """``<manifests_dir>/<ref>.yaml`` when ``ref`` is a slug naming a
-    manifest; None otherwise. A name with ``/``, ``\\`` or a leading
-    ``.`` never resolves, so it cannot reach outside the directory, and
-    the manifest template is not a manifest."""
-    if not isinstance(ref, str) or not ref or "/" in ref or "\\" in ref or ref.startswith("."):
+    manifest; None otherwise. A name that is not a slug (:func:`_is_slug`)
+    never resolves, and the manifest template is not a manifest."""
+    if not _is_slug(ref):
         return None
     path = manifests_dir / f"{ref}.yaml"
     return path if path.name not in TEMPLATE_FILENAMES and path.is_file() else None
@@ -89,10 +95,11 @@ def slug_path(manifests_dir: Path, ref: Any) -> Path | None:
 def parse_secret_ref(raw: Any) -> tuple[str, str]:
     """``(slug, secret)`` from a ``<manifest slug>:<secret>`` reference.
 
-    Raises :class:`ValueError` unless ``raw`` is a string with a
-    non-empty slug, one ``:`` and a non-empty secret name."""
+    Raises :class:`ValueError` unless ``raw`` is a string with a slug
+    that can name a manifest (:func:`_is_slug`), one ``:`` and a
+    non-empty secret name."""
     slug, sep, secret = raw.partition(":") if isinstance(raw, str) else ("", "", "")
-    if not sep or not slug or not secret or ":" in secret:
+    if not sep or not _is_slug(slug) or not secret or ":" in secret:
         raise ValueError(f"expected `<manifest slug>:<secret>` (got {raw!r})")
     return slug, secret
 

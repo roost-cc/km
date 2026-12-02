@@ -65,6 +65,7 @@ def _publish(pub: CloudflareWorkerPublisher, tmp_path: Path, **kw):
         ({"api_token": "a:b"}, "config.account_id"),
         ({"account_id": "", "api_token": "a:b"}, "config.account_id"),
         ({"account_id": "acc", "api_token": "no-colon"}, "config.api_token"),
+        ({"account_id": "acc", "api_token": "../outside:token"}, "config.api_token"),
         ({"account_id": "acc"}, "config.api_token"),
     ],
 )
