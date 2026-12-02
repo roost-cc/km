@@ -57,7 +57,9 @@ def _organisation_token(httpx_mock: HTTPXMock, token: str) -> None:
         anon.login("a@example.com", "pw", "org-1")
 
 
-# Every place km puts a token in an Authorization header, given the token.
+# Every place km/infisical.py puts a token in an Authorization header, given
+# the token. cloudflare_worker has its own test, and producers/sendgrid.py is
+# under the feature's Deferred.
 _SITES = {
     "InfisicalClient": lambda _mock, token: InfisicalClient(
         host=H, token=token, project_id="p", environment="dev"
