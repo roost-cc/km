@@ -20,6 +20,7 @@ from typing import Any
 
 import ruamel.yaml.error
 import yaml
+from jsonpath_rfc9535.exceptions import DetailedJSONPathError
 
 _CODEC_ERRORS = (UnicodeEncodeError, UnicodeDecodeError, UnicodeTranslateError)
 _YAML_ERRORS = (yaml.YAMLError, ruamel.yaml.error.YAMLError)
@@ -57,7 +58,12 @@ def describe_error(err: BaseException) -> str:
       its problem mark, never its problem, context, note or source
       snippet. Without a mark, there is no detail and the text is the
       type alone;
+    - a JSONPath error with context: its message, without the lines that
+      quote the query and point at the fault;
     - any other exception: its message.
+
+    A message or note of several lines gives one line: its lines, each
+    stripped, joined with a space.
 
     A wrapper builds its new message with this, so the text does not
     follow ``__cause__``.
@@ -68,11 +74,15 @@ def describe_error(err: BaseException) -> str:
     elif isinstance(err, _YAML_ERRORS):
         mark = getattr(err, "problem_mark", None)
         text = f"{name}: line {mark.line + 1}, column {mark.column + 1}" if mark else name
+    elif isinstance(err, DetailedJSONPathError):
+        text = f"{name}: {err.message}"
     else:
         text = f"{name}: {err}"
-    for note in getattr(err, "__notes__", ()):
-        text += f"; {note}"
-    return text
+    return "; ".join(_one_line(part) for part in [text, *getattr(err, "__notes__", ())])
+
+
+def _one_line(text: str) -> str:
+    return " ".join(line.strip() for line in str(text).splitlines() if line.strip())
 
 
 __all__ = ["YAMLLoadError", "describe_error", "load_yaml"]

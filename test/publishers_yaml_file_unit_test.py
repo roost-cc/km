@@ -159,6 +159,9 @@ def test_validate_reports_a_query_that_does_not_parse(files: Path) -> None:
     assert len(errs) == 1
     assert "m.yaml" in errs[0] and "'as_token'" in errs[0]
     assert "query '$.as_token[?' does not parse" in errs[0]
+    # A short reason: one line, without the context lines that quote the query again.
+    assert "does not parse: JSONPathSyntaxError: " in errs[0]
+    assert "\n" not in errs[0] and errs[0].count("$.as_token[?") == 1
 
 
 def test_validate_reports_an_unknown_key(files: Path) -> None:

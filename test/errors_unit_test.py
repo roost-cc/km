@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import jsonpath_rfc9535 as jsonpath
 import pytest
 import ruamel.yaml
 import ruamel.yaml.error
@@ -184,6 +185,45 @@ def test_a_yaml_error_with_notes_gives_them_after_its_mark():
     err = _yaml_error("ruamel", _SHAPES["duplicate key"][0])
     err.add_note("in targets/t.yaml")
     assert describe_error(err) == "DuplicateKeyError: line 2, column 1; in targets/t.yaml"
+
+
+def _with_notes(err: BaseException, *notes: str) -> BaseException:
+    for note in notes:
+        err.add_note(note)
+    return err
+
+
+def _jsonpath_error(query: str) -> Exception:
+    try:
+        jsonpath.compile(query)
+    except jsonpath.JSONPathError as err:
+        return err
+    raise AssertionError(f"{query!r} compiles")
+
+
+@pytest.mark.parametrize(
+    "err, expected",
+    [
+        (RuntimeError("first\nsecond"), "RuntimeError: first second"),
+        (
+            RuntimeError("connection failed: refused\n\tIs the server running?"),
+            "RuntimeError: connection failed: refused Is the server running?",
+        ),
+        (RuntimeError("a\r\n\r\nb\n"), "RuntimeError: a b"),
+        (
+            _with_notes(RuntimeError("m"), "note one\nnote two"),
+            "RuntimeError: m; note one note two",
+        ),
+        (
+            _with_notes(RuntimeError("m1\nm2"), "n1\nn2", "n3"),
+            "RuntimeError: m1 m2; n1 n2; n3",
+        ),
+        (_jsonpath_error("$.a["), "JSONPathSyntaxError: unexpected end of query"),
+    ],
+    ids=["message", "tab-indented line", "CR LF and blank lines", "note", "both", "jsonpath"],
+)
+def test_describe_error_gives_one_line_for_a_multi_line_message_and_note(err, expected):
+    assert describe_error(err) == expected
 
 
 def test_an_exception_with_two_notes_gives_each_after_its_message():

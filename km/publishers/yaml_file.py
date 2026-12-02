@@ -320,8 +320,7 @@ class YamlFilePublisher(Publisher):
                 try:
                     _compile(query)
                 except jsonpath.JSONPathError as err:
-                    first = describe_error(err).splitlines()[0]
-                    errors.append(f"{where}: query {query!r} does not parse: {first}")
+                    errors.append(f"{where}: query {query!r} does not parse: {describe_error(err)}")
                 try:
                     self._check_key(key, where)
                 except AddressError as err:
