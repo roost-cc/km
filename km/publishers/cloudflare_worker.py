@@ -40,6 +40,7 @@ a Worker secret no manifest maps for the env is ``store_only``.
 
 from __future__ import annotations
 
+import json as _json
 import sys
 from collections.abc import Collection, Mapping
 from pathlib import Path
@@ -156,6 +157,7 @@ class CloudflareWorkerPublisher(Publisher):
         self._account_id: str | None = account_id
         self._token_ref: tuple[str, str] | None = token_ref
         self._client: httpx.Client | None = None
+        self._sent_token: str | None = None
         self._manifests_dir: Path | None = None
         self._collisions: dict[str, dict[str, str]] = {}
 
@@ -164,7 +166,7 @@ class CloudflareWorkerPublisher(Publisher):
         """An instance with no destination, good for :meth:`validate` only."""
         inst = cls.__new__(cls)
         inst._account_id = inst._token_ref = None
-        inst._client = inst._manifests_dir = None
+        inst._client = inst._sent_token = inst._manifests_dir = None
         inst._collisions = {}
         return inst
 
@@ -174,16 +176,27 @@ class CloudflareWorkerPublisher(Publisher):
     # --- HTTP ---
 
     def _token(self) -> str:
+        """The API token; RuntimeError naming the reference, never the
+        token, unless it resolves to visible ASCII (the only text an HTTP
+        header carries unchanged)."""
         try:
-            return read_secret_ref(self._manifests_dir, self._token_ref, self.target_values)
+            token = read_secret_ref(self._manifests_dir, self._token_ref, self.target_values)
         except ValueError as err:
             raise RuntimeError(f"cloudflare_worker publisher: api_token {err}") from err
+        if not all("!" <= c <= "~" for c in token):
+            slug, secret = self._token_ref
+            raise RuntimeError(
+                f"cloudflare_worker publisher: api_token `{slug}:{secret}` holds a character "
+                "that is not visible ASCII"
+            )
+        return token
 
     def _http(self) -> httpx.Client:
         if self._client is None:
+            self._sent_token = self._token()
             self._client = httpx.Client(
                 base_url=API_BASE,
-                headers={"Authorization": f"Bearer {self._token()}"},
+                headers={"Authorization": f"Bearer {self._sent_token}"},
                 timeout=30.0,
             )
         return self._client
@@ -201,6 +214,9 @@ class CloudflareWorkerPublisher(Publisher):
         path = f"/accounts/{_segment(self._account_id)}/workers/scripts/{_segment(worker)}/secrets"
         try:
             resp = self._http().request(method, path, json=json)
+        except UnicodeError:
+            # The exception's text holds the text it failed to encode.
+            raise RuntimeError(f"{method} {worker}: the request cannot be encoded") from None
         except httpx.HTTPError as err:
             raise RuntimeError(
                 self._redact(f"{method} {worker}: {type(err).__name__}: {err}", json)
@@ -224,10 +240,20 @@ class CloudflareWorkerPublisher(Publisher):
         )
 
     def _redact(self, text: str, json: Mapping[str, Any] | None) -> str:
-        """``text`` with the token and the value in ``json`` replaced."""
-        for secret in (self._token(), (json or {}).get("text")):
-            if isinstance(secret, str) and secret:
-                text = text.replace(secret, "<redacted>")
+        """``text`` with the token sent and the value in ``json`` replaced,
+        each as written and JSON-escaped, longest form first."""
+        forms = {
+            form
+            for secret in (self._sent_token, (json or {}).get("text"))
+            if isinstance(secret, str) and secret
+            for form in (
+                secret,
+                _json.dumps(secret)[1:-1],
+                _json.dumps(secret, ensure_ascii=False)[1:-1],
+            )
+        }
+        for form in sorted(forms, key=len, reverse=True):
+            text = text.replace(form, "<redacted>")
         return text
 
     # --- validate ---

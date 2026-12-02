@@ -308,6 +308,99 @@ def test_api_failure_shapes_and_redaction(
     assert TOKEN not in str(ei.value)
 
 
+def _write_token(tmp_path: Path, token: str) -> None:
+    (tmp_path / "manifests" / "cloudflare-workers.yaml").write_text(
+        yaml.safe_dump({"secrets": {"api_token": token}})
+    )
+
+
+def _echo_body(request: httpx.Request) -> httpx.Response:
+    """An error whose message echoes the raw request body (JSON-escaped)."""
+    message = f"bad body {request.content.decode()}"
+    return httpx.Response(400, json={"success": False, "errors": [{"message": message}]})
+
+
+@pytest.mark.parametrize(
+    "token",
+    [f"{TOKEN}\n", "cf-\ntoken", f"{TOKEN} ", f"{TOKEN}é", f"{TOKEN} ", f"{TOKEN}\t"],
+)
+@pytest.mark.parametrize("call", ["dry_run", "publish", "collect"])
+def test_token_that_cannot_be_sent_is_rejected(
+    tmp_path: Path, httpx_mock: HTTPXMock, token: str, call: str
+) -> None:
+    """Token cases: a token that is not all visible ASCII fails publish
+    (also the dry run) and collect before any request, with an error
+    that names the reference and holds no token."""
+    pub = _publisher(tmp_path)
+    _write_token(tmp_path, token)
+    with pytest.raises(RuntimeError, match="`cloudflare-workers:api_token` holds a char") as ei:
+        if call == "collect":
+            _collect(pub, tmp_path)
+        else:
+            _publish(pub, tmp_path, dry_run=call == "dry_run")
+    assert "cf-" not in repr(ei.value) and "token\n" not in repr(ei.value)
+    assert httpx_mock.get_requests() == []
+
+
+PEM = '-----BEGIN KEY-----\nAAAA"BBBB\\CCCC\n-----END KEY-----\n'
+
+
+@pytest.mark.parametrize(
+    ("value", "callback", "detail"),
+    [
+        # Values km cannot encode: no request, one failed write each.
+        ("BAD\ud800VALUE", None, "PUT paraph-tsa: the request cannot be encoded"),
+        # A multi-line value that the API echoes JSON-escaped.
+        (PEM, _echo_body, 'bad body {"name":"TSA_SIGNING_KEY","text":"<redacted>"'),
+        # A value that contains the token: no part of either prints.
+        (f"PRE{TOKEN}POST", _echo_error, "rejected <redacted> and Bearer <redacted>"),
+        (f"PRE{TOKEN}POST", _echo_body, '"text":"<redacted>"'),
+    ],
+)
+def test_token_or_value_never_printed(
+    tmp_path: Path,
+    httpx_mock: HTTPXMock,
+    capsys: pytest.CaptureFixture[str],
+    value: str,
+    callback,
+    detail: str,
+) -> None:
+    """Value cases: a value km cannot send, or an echo of it in any
+    form, prints neither the value nor the token; the write counts as
+    failed and the next write still runs."""
+    if callback is not None:
+        httpx_mock.add_callback(callback, method="PUT")
+    httpx_mock.add_response(method="PUT", json=_ok())
+    result = _publish(_publisher(tmp_path), tmp_path, secrets={**SECRETS, "signing_key": value})
+    assert (result.written, result.failed) == (1, 1)
+    bodies = [json.loads(r.content) for r in httpx_mock.get_requests()]
+    assert bodies[-1]["name"] == "JWT_KEYS"
+    err = capsys.readouterr().err
+    assert detail in err, err
+    for leak in (TOKEN, "PRE", "POST", "AAAA", "BEGIN", "BAD", "VALUE"):
+        assert leak not in err, (leak, err)
+
+
+@pytest.mark.parametrize("later", ["other-token", None])
+def test_redaction_uses_the_token_sent(
+    tmp_path: Path, httpx_mock: HTTPXMock, later: str | None
+) -> None:
+    """Stale-token cases: a token manifest that changes or goes away
+    after the client is made changes neither the redaction nor the
+    reported status and Cloudflare message."""
+    httpx_mock.add_response(method="GET", json=_listed())
+    httpx_mock.add_callback(_echo_error, method="PUT")
+    pub = _publisher(tmp_path)
+    _collect(pub, tmp_path)  # makes the client with TOKEN
+    if later is None:
+        (tmp_path / "manifests" / "cloudflare-workers.yaml").unlink()
+    else:
+        _write_token(tmp_path, later)
+    with pytest.raises(RuntimeError) as ei:
+        pub._call("PUT", "paraph-tsa", {"name": "V", "text": "VAL", "type": "secret_text"})
+    assert str(ei.value) == "PUT paraph-tsa: HTTP 400: rejected <redacted> and Bearer <redacted>"
+
+
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_unresolvable_token(tmp_path: Path, httpx_mock: HTTPXMock, dry_run: bool) -> None:
     pub = _publisher(tmp_path, token=None)
