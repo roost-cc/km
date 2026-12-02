@@ -166,7 +166,7 @@ def _rotate_auth_secret(args: argparse.Namespace, ld: LoadedDestination) -> int:
         return 1
     pub.wait_ready()
     with pub.admin_login() as admin:  # the earlier login token is now invalid
-        minted = pub.reissue_tokens(admin, plan)
+        pub.reissue_tokens(admin, plan)
         services = pub.value_slot("services_token")
         if services and _publish_value(args, services, execute=True) != 0:
             sys.stderr.write(
@@ -183,7 +183,7 @@ def _rotate_auth_secret(args: argparse.Namespace, ld: LoadedDestination) -> int:
                 f"error: a new token does not read the project: {err}; nothing revoked\n"
             )
             return 1
-        pub.revoke_old_tokens(admin, minted)
+        pub.revoke_old_tokens(admin, plan)
     _finish(args)
     return 0
 

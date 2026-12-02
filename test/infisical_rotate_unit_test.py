@@ -18,6 +18,7 @@ from _fake_infisical import FakeAdmin
 
 from km import targets as targets_mod
 from km.commands import _infisical, _publish
+from km.infisical import TokenRecord
 from km.publishers.infisical import InfisicalPublisher
 
 KEY_SLOT = "infisical-server:encryption_key"
@@ -257,6 +258,30 @@ def test_auth_secret_skips_a_token_the_target_does_not_record(rig, capsys) -> No
     assert "admin_token" not in state
     assert admin.live_records("admin-id") == admin_records
     _assert_reissued(proj, admin)
+
+
+@pytest.mark.parametrize("existing", [1, 99, 100, 198, 199, 200, 250])
+def test_auth_secret_finishes_or_stops_before_any_change_by_record_count(
+    rig, capsys, existing
+) -> None:
+    """km lists token records only before it mints: up to 199 records it
+    finishes (the mint makes 200), from 200 on it stops before any change."""
+    proj, admin, recorder = rig
+    admin.records["admin-id"][:0] = [
+        TokenRecord(id=f"old-{n}", name="old", revoked=True) for n in range(existing - 1)
+    ]
+    before = (proj / "targets" / "t.yaml").read_bytes()
+
+    rc = _run(proj, "rotate-auth-secret", execute=True)
+
+    if existing < 200:
+        assert rc == 0, capsys.readouterr().err
+        _assert_reissued(proj, admin)
+    else:
+        assert rc == 1
+        assert "200 or more Token Auth token records" in capsys.readouterr().err
+        assert recorder.calls == [] and admin.calls == []
+        assert (proj / "targets" / "t.yaml").read_bytes() == before
 
 
 @pytest.mark.parametrize(

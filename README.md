@@ -490,14 +490,16 @@ The commands need:
 `rotate-auth-secret`, in order:
 
 1. Logs in and lists the identity of each token km records
-   (`admin_token`, `token`, `services_token`).
+   (`admin_token`, `token`, `services_token`), and the live token
+   records of each identity. Infisical lists at most 200 records of an
+   identity, so with 200 or more the command stops here.
 2. Records a new secret (base64 of 32 bytes), then publishes it as
    above. Every token the instance issued before is then invalid.
 3. Logs in again, mints a new token for each identity and records each
    one at once, then publishes `values.services_token` (the client env
    file).
 4. Checks that km's token reads the project and the services' token
-   reads each env, then revokes every other token of those identities.
+   reads each env, then revokes the records that step 1 found live.
 
 After a good run, run `km validate <target>` and commit
 `targets/<target>.yaml`.

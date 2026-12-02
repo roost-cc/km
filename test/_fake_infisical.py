@@ -186,7 +186,10 @@ class FakeAdmin:
         return record
 
     def list_tokens(self, identity_id: str) -> list[TokenRecord]:
-        return list(self.records.get(identity_id, []))
+        records = list(self.records.get(identity_id, []))
+        if len(records) >= 200:  # as InfisicalAdmin.list_tokens: Infisical lists 200 at most
+            raise RuntimeError(f"identity {identity_id} has 200 or more Token Auth token records")
+        return records
 
     def live_records(self, identity_id: str) -> list[str]:
         return [r.id for r in self.records.get(identity_id, []) if not r.revoked]

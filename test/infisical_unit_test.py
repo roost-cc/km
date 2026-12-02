@@ -482,6 +482,28 @@ def test_admin_list_tokens_reads_every_page(admin: InfisicalAdmin, httpx_mock: H
     assert tokens[100] == TokenRecord(id="t-100", name="x", revoked=False)
 
 
+@pytest.mark.parametrize("count", [0, 1, 99, 100, 101, 198, 199, 200, 201, 350])
+def test_admin_list_tokens_sees_every_record_or_raises(
+    admin: InfisicalAdmin, httpx_mock: HTTPXMock, count: int
+) -> None:
+    """Infisical accepts an offset of at most 100: km asks for offsets 0
+    and 100 only, and raises when it cannot see past the 200th record."""
+    url = f"{H}/api/v1/auth/token-auth/identities/i-9/tokens"
+    records = [{"id": f"t-{i}", "name": "km-local"} for i in range(count)]
+    for offset in (0, 100):
+        if offset and count < 100:
+            break
+        httpx_mock.add_response(
+            url=f"{url}?limit=100&offset={offset}", json={"tokens": records[offset : offset + 100]}
+        )
+    if count < 200:
+        assert [t.id for t in admin.list_tokens("i-9")] == [r["id"] for r in records]
+    else:
+        with pytest.raises(RuntimeError, match="200 or more Token Auth token records"):
+            admin.list_tokens("i-9")
+    assert all("offset=200" not in str(r.url) for r in httpx_mock.get_requests())
+
+
 def test_admin_revoke_token(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         url=f"{H}/api/v1/auth/token-auth/tokens/t-1/revoke", method="POST", json={"message": "ok"}

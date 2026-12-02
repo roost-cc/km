@@ -861,7 +861,7 @@ def test_reissue_tokens_records_each_token_right_after_it_is_minted(
 
     monkeypatch.setattr(targets_mod, "update", update)
     monkeypatch.setattr(admin, "create_token", create_token)
-    minted = pub.reissue_tokens(admin, pub.token_plan(admin))
+    pub.reissue_tokens(admin, pub.token_plan(admin))
 
     assert events == [
         "mint admin-id",
@@ -875,7 +875,6 @@ def test_reissue_tokens_records_each_token_right_after_it_is_minted(
     state = on_disk.publishers["infisical"]
     assert {admin.tokens[state[k]] for k in ("admin_token", "token")} == {"admin-id", "id-km"}
     assert admin.tokens[on_disk.manifests["infisical"]["secret_manager_token"]] == "id-services"
-    assert set(minted) == {"admin-id", "id-km", "id-services"}
 
 
 @pytest.mark.parametrize(

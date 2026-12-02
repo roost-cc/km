@@ -23,7 +23,6 @@ from km.infisical import (
     InfisicalAdmin,
     InfisicalClient,
     RootKeyRotation,
-    Token,
 )
 from km.publishers import (
     CollectedEntry,
@@ -631,18 +630,15 @@ class InfisicalPublisher(Publisher):
             plan.append(TokenPlan(key=key, identity=ident, old_ids=old))
         return plan
 
-    def reissue_tokens(self, admin: InfisicalAdmin, plan: list[TokenPlan]) -> dict[str, Token]:
+    def reissue_tokens(self, admin: InfisicalAdmin, plan: list[TokenPlan]) -> None:
         """Mint a token for each entry of ``plan``, each recorded the
-        moment Infisical issues it; return identity id → new token."""
-        minted: dict[str, Token] = {}
+        moment Infisical issues it."""
         for entry in plan:
             token = admin.create_token(entry.identity.id, self.token_name())
             self._set({entry.key: token.access_token})
-            minted[entry.identity.id] = token
             sys.stderr.write(
                 f"  minted and recorded {entry.key} (identity {entry.identity.name!r})\n"
             )
-        return minted
 
     def check_tokens(self, envs: Iterable[str]) -> None:
         """Raise unless km's token reads the project's environments and the
@@ -659,15 +655,14 @@ class InfisicalPublisher(Publisher):
             with self._project_client(services_token, project_id, env) as client:
                 client.list("/")
 
-    def revoke_old_tokens(self, admin: InfisicalAdmin, minted: Mapping[str, Token]) -> None:
-        """Revoke every Token Auth token of each identity in ``minted``
-        but the new one."""
-        for identity_id, token in minted.items():
-            for record in admin.list_tokens(identity_id):
-                if record.revoked or record.id == token.id:
-                    continue
-                admin.revoke_token(record.id)
-                sys.stderr.write(f"  revoked token {record.name!r} ({record.id})\n")
+    def revoke_old_tokens(self, admin: InfisicalAdmin, plan: list[TokenPlan]) -> None:
+        """Revoke the token records that ``plan`` found live before km
+        minted the new ones. km lists no records after it mints, so a
+        mint cannot take an identity past what :meth:`token_plan` saw."""
+        for entry in plan:
+            for record_id in entry.old_ids:
+                admin.revoke_token(record_id)
+                sys.stderr.write(f"  revoked token record {record_id} ({entry.key})\n")
 
     def close(self) -> None:
         for c in self._clients.values():

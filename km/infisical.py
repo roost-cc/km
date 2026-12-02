@@ -485,17 +485,20 @@ class InfisicalAdmin:
 
     def list_tokens(self, identity_id: str) -> list[TokenRecord]:
         """Every Token Auth token record of the identity, revoked ones too
-        (Infisical keeps a revoked record and marks it). Infisical accepts
-        an offset of at most 100, so an identity with more than 200
-        records fails here."""
+        (Infisical keeps a revoked record and marks it).
+
+        Infisical accepts a limit and an offset of at most 100 each, so km
+        can see at most 200 records. Raises :class:`RuntimeError` when the
+        identity has 200 or more: km cannot tell whether a record it does
+        not see is live."""
         out: list[TokenRecord] = []
         page = 100
-        while True:
+        for offset in (0, page):
             data = self._call(
                 "GET",
                 f"/api/v1/auth/token-auth/identities/{quote(identity_id, safe='')}/tokens",
                 "list Token Auth tokens",
-                params={"limit": page, "offset": len(out)},
+                params={"limit": page, "offset": offset},
             )
             batch = data.get("tokens") or []
             out.extend(
@@ -508,6 +511,10 @@ class InfisicalAdmin:
             )
             if len(batch) < page:
                 return out
+        raise RuntimeError(
+            f"identity {identity_id} has 200 or more Token Auth token records, and Infisical "
+            "lists at most 200: km cannot see each live token"
+        )
 
     def revoke_token(self, token_id: str) -> None:
         # An empty body with the client's JSON content type gets a 500.
