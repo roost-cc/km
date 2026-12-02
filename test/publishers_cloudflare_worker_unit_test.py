@@ -8,8 +8,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 from pytest_httpx import HTTPXMock
 
+from km.cli import main
 from km.config import Directories, LoadedConfig
 from km.publishers import ManifestRef
 from km.publishers.cloudflare_worker import CloudflareWorkerPublisher
@@ -440,6 +442,83 @@ def test_collect_rejects_duplicate_addresses_across_manifests_and_bad_result(
     mapped = sorted((e.manifest_path.name, e.local_name) for e in entries if e.manifest_path)
     want = [("one.yaml", "a")] + ([("two.yaml", "b")] if "prod" in two else [])
     assert mapped == want
+
+
+def _manifest(secrets: dict, section: dict) -> str:
+    doc = {
+        "secrets": secrets,
+        "publishers": {"cloudflare_worker": section},
+        "rotation": {
+            "runbook": "r.md",
+            "groups": {"g": {"max_age_days": 0, "producer": "static", "secrets": list(secrets)}},
+        },
+    }
+    return yaml.safe_dump(doc)
+
+
+def _km(tmp_path: Path, manifests: dict[str, str], *argv: str) -> int:
+    """``km <argv>`` on a project with target ``t``: ``manifests`` (slug →
+    text) and one cloudflare_worker destination for prod and dev."""
+    (tmp_path / "manifests").mkdir(exist_ok=True)
+    (tmp_path / "config.yaml").write_text(
+        f"environments: [prod, dev]\ntargets:\n  t:\n    manifests: [{', '.join(manifests)}]\n"
+        "    destinations:\n      - publisher: cloudflare_worker\n        envs: [prod, dev]\n"
+        "        account_id: acc\n        api_token: cloudflare-workers:api_token\n"
+    )
+    (tmp_path / "manifests" / "cloudflare-workers.yaml").write_text(
+        f"secrets:\n  api_token: {TOKEN}\n"
+    )
+    for slug, text in manifests.items():
+        (tmp_path / "manifests" / f"{slug}.yaml").write_text(text)
+    try:
+        return main(["--config", str(tmp_path / "config.yaml"), *argv])
+    except SystemExit as e:
+        return int(e.code or 0)
+
+
+@pytest.mark.parametrize("execute", [True, False])
+@pytest.mark.parametrize(
+    ("one", "two", "collides"),
+    [
+        ({"prod": {"a": "w/SHARED"}}, {"prod": {"b": "w/SHARED"}}, True),
+        ({"prod": {"a": "w/SHARED"}}, {"prod": {"a": "w/SHARED"}}, True),
+        ({"prod": {"a": "w/SHARED", "b": "w/SHARED"}}, {"prod": {"c": "w/C"}}, True),
+        ({"prod": {"a": "w/SHARED"}}, {"prod": {"b": "other/SHARED"}}, False),
+        ({"prod": {"a": "w/SHARED"}}, {"dev": {"b": "w/SHARED"}}, False),
+    ],
+)
+def test_publish_rejects_a_second_value_for_one_address(
+    tmp_path: Path,
+    httpx_mock: HTTPXMock,
+    capsys: pytest.CaptureFixture[str],
+    one: dict,
+    two: dict,
+    collides: bool,
+    execute: bool,
+) -> None:
+    """``km publish`` writes no address that two selected mappings name
+    in one env (across manifests and inside one), counts each refused
+    mapping as failed and exits 1, also in a dry run; other addresses
+    are still written."""
+    httpx_mock.add_response(method="PUT", json=_ok(), is_reusable=True, is_optional=True)
+    secrets = {"a": "A", "b": "B", "c": "C"}
+    manifests = {"one": _manifest(secrets, one), "two": _manifest(secrets, two)}
+    rc = _km(tmp_path, manifests, "publish", "t", "--all", *(["--execute"] if execute else []))
+    err = capsys.readouterr().err
+    sent = [
+        (r.url.path.rsplit("/", 2)[-2], json.loads(r.content)["name"])
+        for r in httpx_mock.get_requests()
+    ]
+    if collides:
+        assert rc == 1
+        assert "ERROR cloudflare_worker w/SHARED (env=prod): address w/SHARED (env=prod)" in err
+        assert ("w", "SHARED") not in sent
+        assert ", failed: 2" in err
+        assert sent == ([("w", "C")] if execute and "c" in two["prod"] else [])
+    else:
+        assert rc == 0, err
+        assert len(sent) == (2 if execute else 0)
+        assert "failed: 0" in err
 
 
 def test_collect_accepts_empty_list(tmp_path: Path, httpx_mock: HTTPXMock) -> None:

@@ -52,6 +52,7 @@ from km.manifest_io import parse_secret_ref, read_secret_ref
 from km.publishers import (
     CollectedEntry,
     CollectResult,
+    EnsureResult,
     ManifestRef,
     Publisher,
     PublishResult,
@@ -108,6 +109,29 @@ def _env_pairs(section: Any, env: str) -> list[tuple[str, str, str]]:
     return out
 
 
+def _map_addresses(
+    env: str, manifests: list[ManifestRef]
+) -> tuple[dict[str, dict[str, tuple[ManifestRef, str]]], dict[str, str]]:
+    """``worker → VARIABLE → (ref, local_name)`` for ``env``, keeping the
+    first mapping of each address, and ``address → message`` for every
+    address that a second mapping in ``manifests`` also names."""
+    mapped: dict[str, dict[str, tuple[ManifestRef, str]]] = {}
+    collisions: dict[str, str] = {}
+    for ref in manifests:
+        for local_name, worker, var in _env_pairs(ref.section, env):
+            by_var = mapped.setdefault(worker, {})
+            if var not in by_var:
+                by_var[var] = (ref, local_name)
+                continue
+            other, other_name = by_var[var]
+            collisions.setdefault(
+                f"{worker}/{var}",
+                f"address {worker}/{var} (env={env}) is mapped by "
+                f"{other.path.name} ({other_name!r}) and {ref.path.name} ({local_name!r})",
+            )
+    return mapped, collisions
+
+
 class CloudflareWorkerPublisher(Publisher):
     name = "cloudflare_worker"
 
@@ -133,6 +157,7 @@ class CloudflareWorkerPublisher(Publisher):
         self._token_ref: tuple[str, str] | None = token_ref
         self._client: httpx.Client | None = None
         self._manifests_dir: Path | None = None
+        self._collisions: dict[str, dict[str, str]] = {}
 
     @classmethod
     def schema_instance(cls) -> CloudflareWorkerPublisher:
@@ -140,6 +165,7 @@ class CloudflareWorkerPublisher(Publisher):
         inst = cls.__new__(cls)
         inst._account_id = inst._token_ref = None
         inst._client = inst._manifests_dir = None
+        inst._collisions = {}
         return inst
 
     def bind_config(self, cfg: Any) -> None:
@@ -253,6 +279,18 @@ class CloudflareWorkerPublisher(Publisher):
 
     # --- publish ---
 
+    def ensure(
+        self,
+        *,
+        env: str,
+        manifests: list[ManifestRef],
+        dry_run: bool,
+    ) -> EnsureResult:
+        """Create nothing; remember the addresses that two of ``manifests``
+        map for ``env``, so :meth:`publish` writes none of them."""
+        self._collisions[env] = _map_addresses(env, manifests)[1]
+        return EnsureResult()
+
     def publish(
         self,
         *,
@@ -285,6 +323,11 @@ class CloudflareWorkerPublisher(Publisher):
                 skipped += 1
                 continue
             address = f"{worker}/{var}"
+            collision = self._collisions.get(env, {}).get(address)
+            if collision is not None:
+                sys.stderr.write(f"  ERROR cloudflare_worker {address} (env={env}): {collision}\n")
+                failed += 1
+                continue
             if dry_run:
                 sys.stderr.write(f"  [dry-run] env={env} secrets[{local_name!r}] -> {address}\n")
                 ok += 1
@@ -305,17 +348,9 @@ class CloudflareWorkerPublisher(Publisher):
         env: str,
         manifests: list[ManifestRef],
     ) -> CollectResult:
-        mapped: dict[str, dict[str, tuple[ManifestRef, str]]] = {}
-        for ref in manifests:
-            for local_name, worker, var in _env_pairs(ref.section, env):
-                by_var = mapped.setdefault(worker, {})
-                if var in by_var:
-                    other, other_name = by_var[var]
-                    raise RuntimeError(
-                        f"address {worker}/{var} (env={env}) is mapped by "
-                        f"{other.path.name} ({other_name!r}) and {ref.path.name} ({local_name!r})"
-                    )
-                by_var[var] = (ref, local_name)
+        mapped, collisions = _map_addresses(env, manifests)
+        if collisions:
+            raise RuntimeError(next(iter(collisions.values())))
         entries: list[CollectedEntry] = []
         for worker in sorted(mapped):
             present = _secret_names(worker, self._call("GET", worker))
