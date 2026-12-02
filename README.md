@@ -467,7 +467,9 @@ The commands need:
 
 - `values.encryption_key` and `values.auth_secret` on the `infisical`
   destination: the `<slug>:<secret>` where each key is recorded (see
-  `config.example.yaml`).
+  `config.example.yaml`). The target must list each slot's manifest.
+  Before any change, each command runs the publish dry run of each slot
+  it publishes, and stops if one fails.
 - `admin_email` on the destination, and `admin_password` and `org_id`
   under `_publishers.infisical` in `targets/<target>.yaml` (`ensure`
   records them when it bootstraps an instance). The user must be an

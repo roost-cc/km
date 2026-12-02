@@ -83,6 +83,19 @@ def _publish_value(args: argparse.Namespace, where: tuple[str, str], *, execute:
     )
 
 
+def _publish_dry_runs(args: argparse.Namespace, slots: list[tuple[str, str]]) -> int:
+    """Run the publish dry run of each slot, before any change; return the
+    first non-zero exit, else 0. It rejects a slot whose manifest the
+    target does not list, or whose secret that manifest does not declare."""
+    for where in slots:
+        rc = _publish_value(args, where, execute=False)
+        if rc != 0:
+            if args.execute:
+                sys.stderr.write("error: the publish dry run above fails; nothing changed\n")
+            return rc
+    return 0
+
+
 def _finish(args: argparse.Namespace) -> None:
     sys.stderr.write(
         f"\nnext: km validate {args.target}, then commit targets/{args.target}.yaml "
@@ -122,7 +135,9 @@ def _rotate_encryption_key(args: argparse.Namespace, ld: LoadedDestination) -> i
                         f"{before.expiring_label}\n"
                     )
                 sys.stderr.write(f"[dry-run] would record it as {where[0]}:{where[1]}, then:\n")
-            return _publish_value(args, where, execute=False)
+        rc = _publish_dry_runs(args, [where])
+        if rc != 0 or not args.execute:
+            return rc
 
         if not resume:
             rotation = pub.rotate_encryption_key(admin)
@@ -171,7 +186,10 @@ def _rotate_auth_secret(args: argparse.Namespace, ld: LoadedDestination) -> int:
             sys.stderr.write(
                 f"[dry-run] would record a new secret as {where[0]}:{where[1]}, then:\n"
             )
-            return _publish_value(args, where, execute=False)
+        services = pub.value_slot("services_token")
+        rc = _publish_dry_runs(args, [where, *([services] if services else [])])
+        if rc != 0 or not args.execute:
+            return rc
 
         # Recorded before Infisical takes it, as ensure records the admin password.
         pub.record_auth_secret(generate_base64_32())
@@ -192,7 +210,6 @@ def _rotate_auth_secret(args: argparse.Namespace, ld: LoadedDestination) -> int:
             return 1
     with pub.admin_login() as admin:  # the earlier login token is now invalid
         pub.reissue_tokens(admin, plan)
-        services = pub.value_slot("services_token")
         if services and _publish_value(args, services, execute=True) != 0:
             sys.stderr.write(
                 "error: the new tokens are recorded, but rendering or restarting with the "

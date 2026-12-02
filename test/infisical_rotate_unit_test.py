@@ -52,7 +52,8 @@ class _Publish:
         self.admin = admin
         self.proj = proj
         self.calls: list[tuple[str, bool]] = []
-        self.fail: set[str] = set()  # slots whose publish fails (once each)
+        # (slot, execute) of each publish that fails (once each)
+        self.fail: set[tuple[str, bool]] = set()
         self.fail_after_restart: set[str] = set()  # ... once each, after it restarted
         self.restart = True
 
@@ -60,15 +61,15 @@ class _Publish:
         assert (args.envs, args.all, args.target) == ([], False, "t")
         (only,) = args.only
         self.calls.append((only, args.execute))
-        if only in self.fail:
-            self.fail.discard(only)
+        if (only, args.execute) in self.fail:
+            self.fail.discard((only, args.execute))
             return 1
         if args.execute and only in (KEY_SLOT, SECRET_SLOT) and self.restart:
             server = targets_mod.load(self.proj, "targets", "t").manifests["infisical-server"]
             self.admin.restart(
                 encryption_key=server["encryption_key"], auth_secret=server["auth_secret"]
             )
-        if only in self.fail_after_restart:  # `apply` failed after the restart
+        if args.execute and only in self.fail_after_restart:  # `apply` failed after the restart
             self.fail_after_restart.discard(only)
             return 1
         return 0
@@ -187,7 +188,7 @@ def test_encryption_key_execute_rotates_records_and_restarts(rig, capsys) -> Non
     assert admin.root_key().active_label == "label-1"
     assert admin.root_key().expiring_label == "label-0"
     assert _target(proj).manifests["infisical-server"]["encryption_key"] == "key-1"
-    assert recorder.calls == [(KEY_SLOT, True)]
+    assert recorder.calls == [(KEY_SLOT, False), (KEY_SLOT, True)]
     assert "km validate t" in err
 
 
@@ -206,7 +207,7 @@ def test_encryption_key_on_an_hsm_instance_changes_nothing(rig, capsys) -> None:
     before = (proj / "targets" / "t.yaml").read_bytes()
     assert _run(proj, "rotate-encryption-key", execute=True) == 1
     assert "HSM" in capsys.readouterr().err
-    assert recorder.calls == [] and admin.active == "label-0"
+    assert recorder.calls == [(KEY_SLOT, False)] and admin.active == "label-0"
     assert (proj / "targets" / "t.yaml").read_bytes() == before
 
 
@@ -223,7 +224,7 @@ def test_auth_secret_dry_run_changes_nothing(rig, capsys) -> None:
     for name, key in (("Instance Admin Identity", "admin_token"), ("km", "token")):
         assert f"would mint token 'km-t' for identity {name!r} ({key})" in err
     assert "identity 'services' (services_token) and revoke its 1 old token record(s)" in err
-    assert recorder.calls == [(SECRET_SLOT, False)]
+    assert recorder.calls == [(SECRET_SLOT, False), (SERVICES_SLOT, False)]
     assert admin.calls == [] and admin.auth_secret == "secret-0"
     assert (proj / "targets" / "t.yaml").read_bytes() == before
 
@@ -243,7 +244,12 @@ def test_auth_secret_execute_reissues_every_token(rig, capsys) -> None:
         with pytest.raises(RuntimeError, match="401"):
             admin.authorize(old[key])
     _assert_reissued(proj, admin)  # each accepted, and its identity's only live record
-    assert recorder.calls == [(SECRET_SLOT, True), (SERVICES_SLOT, True)]
+    assert recorder.calls == [
+        (SECRET_SLOT, False),
+        (SERVICES_SLOT, False),
+        (SECRET_SLOT, True),
+        (SERVICES_SLOT, True),
+    ]
     assert "km validate t" in capsys.readouterr().err
 
 
@@ -294,12 +300,48 @@ def test_auth_secret_finishes_or_stops_before_any_change_by_record_count(
 )
 def test_a_dry_run_exits_as_its_publish_dry_run_does(rig, command, slot) -> None:
     proj, admin, recorder = rig
-    recorder.fail.add(slot)
+    recorder.fail.add((slot, False))
     assert _run(proj, command, execute=False) == 1
     assert admin.calls == []
 
 
 # --- stops before any change ---
+
+_REAL_PUBLISH = _publish.run
+
+
+@pytest.mark.parametrize(
+    ("command", "slot"),
+    [
+        ("rotate-encryption-key", KEY_SLOT),
+        ("rotate-auth-secret", SECRET_SLOT),
+        ("rotate-auth-secret", SERVICES_SLOT),
+    ],
+)
+@pytest.mark.parametrize("manifest", ["missing", "unlisted"])
+def test_rotation_rejects_unlisted_manifest_before_write(
+    rig, monkeypatch, capsys, command, slot, manifest
+) -> None:
+    """The real `km publish` dry run of each slot runs before any change,
+    and refuses a slot whose manifest the target does not list."""
+    proj, admin, recorder = rig
+    slug, secret = slot.split(":")
+    if manifest == "unlisted":
+        (proj / "manifests" / f"{slug}.yaml").write_text(
+            f"service: {slug}\nsecrets: {{{secret}: ''}}\n"
+        )
+    monkeypatch.setattr(
+        _publish, "run", lambda args: (_REAL_PUBLISH if args.only == [slot] else recorder)(args)
+    )
+    before = (proj / "targets" / "t.yaml").read_bytes()
+
+    assert _run(proj, command, execute=True) != 0
+
+    err = capsys.readouterr().err
+    assert slug in err and "nothing changed" in err
+    assert admin.calls == [] and (admin.staged, admin.auth_secret) == (None, "secret-0")
+    assert all(not execute for _slot, execute in recorder.calls)
+    assert (proj / "targets" / "t.yaml").read_bytes() == before
 
 
 def _drop_state(proj: Path, key: str) -> None:
@@ -380,7 +422,7 @@ def test_encryption_key_rerun_after_the_record_fails(rig, monkeypatch, capsys) -
 
 def test_encryption_key_rerun_after_the_publish_fails(rig, capsys) -> None:
     proj, admin, recorder = rig
-    recorder.fail.add(KEY_SLOT)
+    recorder.fail.add((KEY_SLOT, True))
     assert _run(proj, "rotate-encryption-key", execute=True) == 1
     assert f"--only {KEY_SLOT} --execute" in capsys.readouterr().err
     assert admin.active == "label-0"
@@ -479,7 +521,8 @@ def test_auth_secret_rerun_after_the_record_fails(rig, monkeypatch, capsys) -> N
     _fail_recording(monkeypatch, "auth_secret")
     assert _run(proj, "rotate-auth-secret", execute=True) == 1
     assert "disk full" in capsys.readouterr().err
-    assert admin.auth_secret == "secret-0" and recorder.calls == []
+    assert admin.auth_secret == "secret-0"
+    assert recorder.calls == [(SECRET_SLOT, False), (SERVICES_SLOT, False)]
 
     assert _run(proj, "rotate-auth-secret", execute=True) == 0
     _assert_reissued(proj, admin)
@@ -505,7 +548,7 @@ def test_auth_secret_stops_when_the_restart_keeps_the_old_secret(rig, capsys) ->
 
 def test_auth_secret_rerun_after_the_publish_fails(rig, capsys) -> None:
     proj, admin, recorder = rig
-    recorder.fail.add(SECRET_SLOT)
+    recorder.fail.add((SECRET_SLOT, True))
     assert _run(proj, "rotate-auth-secret", execute=True) == 1
     assert "rerun this command" in capsys.readouterr().err
 
@@ -536,7 +579,7 @@ def test_auth_secret_rerun_after_a_mint_fails(rig, monkeypatch, capsys) -> None:
 
 def test_auth_secret_rerun_after_the_services_publish_fails(rig, capsys) -> None:
     proj, admin, recorder = rig
-    recorder.fail.add(SERVICES_SLOT)
+    recorder.fail.add((SERVICES_SLOT, True))
     assert _run(proj, "rotate-auth-secret", execute=True) == 1
     assert f"--only {SERVICES_SLOT} --execute" in capsys.readouterr().err
     assert not any(c.startswith("revoke") for c in admin.calls)

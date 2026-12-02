@@ -22,7 +22,7 @@ environments: [dev, test]
 # values (project ids, tokens) live in targets/<target>.yaml.
 targets:
   local:
-    manifests: [infisical, jwt, postgresql, synapse]
+    manifests: [infisical, infisical-server, jwt, postgresql, synapse]
     destinations:
       # Rendered files land under `root` (required; absolute after $VAR
       # expansion, or ./-relative to this file), outside every repo.
