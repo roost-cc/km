@@ -133,10 +133,12 @@ def _target(proj: Path) -> targets_mod.TargetValues:
 
 
 def _recorded_tokens(proj: Path) -> dict[str, str]:
+    """Each token the target file records (a target may lack admin_token)."""
     tv = _target(proj)
     state = tv.publishers["infisical"]
+    tokens = {"admin_token": state["admin_token"]} if "admin_token" in state else {}
     return {
-        "admin_token": state["admin_token"],
+        **tokens,
         "token": state["token"],
         "services_token": tv.manifests["infisical"]["secret_manager_token"],
     }
@@ -238,6 +240,23 @@ def test_auth_secret_execute_reissues_every_token(rig, capsys) -> None:
     _assert_reissued(proj, admin)  # each accepted, and its identity's only live record
     assert recorder.calls == [(SECRET_SLOT, True), (SERVICES_SLOT, True)]
     assert "km validate t" in capsys.readouterr().err
+
+
+def test_auth_secret_skips_a_token_the_target_does_not_record(rig, capsys) -> None:
+    """`local` was set up in the UI: its target file holds no admin_token."""
+    proj, admin, _ = rig
+    _drop_state(proj, "admin_token")
+    admin_records = admin.live_records("admin-id")
+    assert admin_records
+
+    assert _run(proj, "rotate-auth-secret", execute=False) == 0
+    assert "Instance Admin Identity" not in capsys.readouterr().err
+
+    assert _run(proj, "rotate-auth-secret", execute=True) == 0
+    state = _target(proj).publishers["infisical"]
+    assert "admin_token" not in state
+    assert admin.live_records("admin-id") == admin_records
+    _assert_reissued(proj, admin)
 
 
 @pytest.mark.parametrize(
@@ -359,6 +378,8 @@ def _assert_reissued(proj: Path, admin: FakeAdmin) -> None:
         ("token", "id-km"),
         ("services_token", "id-services"),
     ):
+        if key not in tokens:
+            continue
         admin.authorize(tokens[key])
         assert admin.live_records(identity) == [admin.record_of[tokens[key]]]
 
