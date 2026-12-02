@@ -474,7 +474,8 @@ def test_admin_list_tokens_reads_every_page(admin: InfisicalAdmin, httpx_mock: H
     url = f"{H}/api/v1/auth/token-auth/identities/i-9/tokens"
     httpx_mock.add_response(url=f"{url}?limit=100&offset=0", json={"tokens": first})
     httpx_mock.add_response(
-        url=f"{url}?limit=100&offset=100", json={"tokens": [{"id": "t-100", "name": "x"}]}
+        url=f"{url}?limit=100&offset=100",
+        json={"tokens": [{"id": "t-100", "name": "x", "isAccessTokenRevoked": False}]},
     )
     tokens = admin.list_tokens("i-9")
     assert len(tokens) == 101
@@ -489,7 +490,9 @@ def test_admin_list_tokens_sees_every_record_or_raises(
     """Infisical accepts an offset of at most 100: km asks for offsets 0
     and 100 only, and raises when it cannot see past the 200th record."""
     url = f"{H}/api/v1/auth/token-auth/identities/i-9/tokens"
-    records = [{"id": f"t-{i}", "name": "km-local"} for i in range(count)]
+    records = [
+        {"id": f"t-{i}", "name": "km-local", "isAccessTokenRevoked": False} for i in range(count)
+    ]
     for offset in (0, 100):
         if offset and count < 100:
             break
@@ -502,6 +505,55 @@ def test_admin_list_tokens_sees_every_record_or_raises(
         with pytest.raises(RuntimeError, match="200 or more Token Auth token records"):
             admin.list_tokens("i-9")
     assert all("offset=200" not in str(r.url) for r in httpx_mock.get_requests())
+
+
+_LIVE = {"id": "t-1", "name": "km-local", "isAccessTokenRevoked": False}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},  # no `tokens`
+        {"tokens": None},
+        {"tokens": {"t-1": _LIVE}},  # not a list
+        [],  # not a mapping
+        {"tokens": [{**_LIVE, "isAccessTokenRevoked": "false"}]},
+        {"tokens": [{**_LIVE, "isAccessTokenRevoked": None}]},
+        {"tokens": [{k: v for k, v in _LIVE.items() if k != "isAccessTokenRevoked"}]},
+        {"tokens": [{**_LIVE, "id": None}]},
+        {"tokens": [{**_LIVE, "id": ""}]},
+        {"tokens": [{k: v for k, v in _LIVE.items() if k != "id"}]},
+        {"tokens": ["t-1"]},
+    ],
+)
+def test_admin_list_tokens_rejects_a_malformed_answer(
+    admin: InfisicalAdmin, httpx_mock: HTTPXMock, body
+) -> None:
+    """km revokes from this list, so a list it cannot trust is an error,
+    never an empty or a revoked record."""
+    httpx_mock.add_response(
+        url=f"{H}/api/v1/auth/token-auth/identities/i-9/tokens?limit=100&offset=0", json=body
+    )
+    with pytest.raises(RuntimeError, match="identity i-9"):
+        admin.list_tokens("i-9")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"rootKey": None},
+        {"rootKey": {"staged": None, "expiring": None}},  # no `active`
+        {"rootKey": {"active": None, "staged": None, "expiring": None}},
+        [],
+    ],
+)
+def test_admin_root_key_rejects_a_malformed_answer(
+    admin: InfisicalAdmin, httpx_mock: HTTPXMock, body
+) -> None:
+    httpx_mock.add_response(url=f"{H}/api/v1/admin/encryption/root-key", json=body)
+    with pytest.raises(RuntimeError, match="no `rootKey.active`"):
+        admin.root_key()
 
 
 @pytest.mark.parametrize(("status", "refused"), [(200, False), (401, True), (403, True)])

@@ -311,6 +311,22 @@ class TokenRecord:
     revoked: bool
 
 
+def _token_record(identity_id: str, t: Any) -> TokenRecord:
+    """One listed record. km revokes by these, so it refuses a record
+    without a string id or a boolean ``isAccessTokenRevoked``."""
+    if (
+        not isinstance(t, dict)
+        or not isinstance(t.get("id"), str)
+        or not t["id"]
+        or not isinstance(t.get("isAccessTokenRevoked"), bool)
+    ):
+        raise RuntimeError(
+            f"Infisical listed a Token Auth token record of identity {identity_id} without a "
+            "string `id` and a boolean `isAccessTokenRevoked`"
+        )
+    return TokenRecord(id=t["id"], name=t.get("name") or "", revoked=t["isAccessTokenRevoked"])
+
+
 @dataclass
 class RootKey:
     """The instance's root-key labels (``GET /api/v1/admin/encryption/root-key``).
@@ -500,15 +516,12 @@ class InfisicalAdmin:
                 "list Token Auth tokens",
                 params={"limit": page, "offset": offset},
             )
-            batch = data.get("tokens") or []
-            out.extend(
-                TokenRecord(
-                    id=t["id"],
-                    name=t.get("name") or "",
-                    revoked=bool(t.get("isAccessTokenRevoked")),
+            batch = data.get("tokens") if isinstance(data, dict) else None
+            if not isinstance(batch, list):
+                raise RuntimeError(
+                    f"Infisical's token list of identity {identity_id} has no `tokens` list"
                 )
-                for t in batch
-            )
+            out.extend(_token_record(identity_id, t) for t in batch)
             if len(batch) < page:
                 return out
         raise RuntimeError(
@@ -593,8 +606,12 @@ class InfisicalAdmin:
 
     def root_key(self) -> RootKey:
         data = self._call("GET", "/api/v1/admin/encryption/root-key", "read the root key")
-        root = data.get("rootKey") or {}
-        active = root.get("active") or {}
+        root = data.get("rootKey") if isinstance(data, dict) else None
+        # Infisical's schema requires both: without them km would read "no
+        # active key" and start a rotation instead of finishing one.
+        if not isinstance(root, dict) or not isinstance(root.get("active"), dict):
+            raise RuntimeError("Infisical's root-key answer has no `rootKey.active`")
+        active = root["active"]
         staged = root.get("staged") or {}
         expiring = root.get("expiring") or {}
         return RootKey(

@@ -661,6 +661,8 @@ class InfisicalPublisher(Publisher):
         project_id, token = self._credentials()
         with self._admin(token) as km:
             project_envs = km.list_environments(project_id)
+        if not project_envs:  # a check that reads nothing proves nothing
+            raise RuntimeError(f"project {project_id} lists no environments to read")
         for key, _name in _TOKENS:
             recorded = self._get(key)
             if not recorded:

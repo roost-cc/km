@@ -609,6 +609,18 @@ def test_auth_secret_revokes_nothing_when_a_new_token_fails_its_check(
     _assert_reissued(proj, admin)
 
 
+def test_auth_secret_revokes_nothing_when_the_project_lists_no_environments(
+    rig, monkeypatch, capsys
+) -> None:
+    """A malformed environment list reads as empty: the check must not
+    pass by reading nothing."""
+    proj, admin, _ = rig
+    monkeypatch.setattr(admin, "list_environments", lambda project_id: [])
+    assert _run(proj, "rotate-auth-secret", execute=True) == 1
+    assert "lists no environments" in capsys.readouterr().err
+    assert not any(c.startswith("revoke") for c in admin.calls)
+
+
 @pytest.mark.parametrize(
     ("key", "identity"),
     [("admin_token", "admin-id"), ("token", "id-km"), ("services_token", "id-services")],
