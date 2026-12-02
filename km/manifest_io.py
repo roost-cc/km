@@ -109,8 +109,9 @@ def read_secret_ref(manifests_dir: Path, ref: tuple[str, str], target: TargetVal
     ``<manifests_dir>/<slug>.yaml`` as written (no env expansion, like
     ``login.from``), with ``target``'s per-target values for that slug
     laid over it. Raises :class:`ValueError` naming the reference, never
-    a value, when the manifest or the secret is absent or the value is
-    empty."""
+    a value, when the manifest is absent, the manifest does not declare
+    the secret (a per-target value alone does not declare it), or the
+    value is empty or not a string or number."""
     slug, secret = ref
     label = f"`{slug}:{secret}`"
     path = slug_path(manifests_dir, slug)
@@ -119,13 +120,15 @@ def read_secret_ref(manifests_dir: Path, ref: tuple[str, str], target: TargetVal
         raise ValueError(f"{label} names no manifest")
     secrets = data.get("secrets")
     secrets = dict(secrets) if isinstance(secrets, Mapping) else {}
-    if target is not None:
-        secrets, _ = target.overlay(slug, secrets)
     if secret not in secrets:
         raise ValueError(f"{label} names no secret of manifest `{slug}`")
+    if target is not None:
+        secrets, _ = target.overlay(slug, secrets)
     value = secrets[secret]
     if value is None or value == "":
         raise ValueError(f"{label} is empty")
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError(f"{label} is not a string")
     return str(value)
 
 

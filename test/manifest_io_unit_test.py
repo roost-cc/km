@@ -594,10 +594,36 @@ def test_read_secret_ref_target_value_wins(tmp_path: Path) -> None:
     assert read_secret_ref(d, ("cf", "api_token"), target) == "TOKEN-IN-TARGET"
 
 
-def test_read_secret_ref_value_only_in_target(tmp_path: Path) -> None:
-    d = _token_manifest(tmp_path)
-    target = _target(tmp_path, {"cf": {"other": "X"}})
-    assert read_secret_ref(d, ("cf", "other"), target) == "X"
+@pytest.mark.parametrize(
+    ("body", "overlay", "message"),
+    [
+        # A per-target value alone does not declare the secret.
+        ("secrets:\n  other: present\n", {"api_token": "OVERLAY-TOKEN"}, "names no secret"),
+        ("secrets:\n  api_token: [one, two]\n", None, "is not a string"),
+        ("secrets:\n  api_token: {a: b}\n", None, "is not a string"),
+        ("secrets:\n  api_token: true\n", None, "is not a string"),
+        ("secrets:\n  api_token: declared\n", {"api_token": ["one", "two"]}, "is not a string"),
+        ("secrets:\n  api_token: declared\n", {"api_token": ""}, "is empty"),
+    ],
+)
+def test_token_reference_requires_declared_scalar(
+    tmp_path: Path, body: str, overlay: dict | None, message: str
+) -> None:
+    d = tmp_path / "manifests"
+    d.mkdir()
+    (d / "cf.yaml").write_text(body)
+    target = None if overlay is None else _target(tmp_path, {"cf": overlay})
+    with pytest.raises(ValueError, match=message) as ei:
+        read_secret_ref(d, ("cf", "api_token"), target)
+    assert "OVERLAY-TOKEN" not in str(ei.value) and "one" not in str(ei.value)
+
+
+@pytest.mark.parametrize(("body", "want"), [("12345", "12345"), ("'abc'", "abc")])
+def test_read_secret_ref_scalar_values(tmp_path: Path, body: str, want: str) -> None:
+    d = tmp_path / "manifests"
+    d.mkdir()
+    (d / "cf.yaml").write_text(f"secrets:\n  api_token: {body}\n")
+    assert read_secret_ref(d, ("cf", "api_token"), None) == want
 
 
 @pytest.mark.parametrize(
