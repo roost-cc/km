@@ -487,7 +487,8 @@ def test_admin_revoke_token(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> Non
         url=f"{H}/api/v1/auth/token-auth/tokens/t-1/revoke", method="POST", json={"message": "ok"}
     )
     admin.revoke_token("t-1")
-    assert len(httpx_mock.get_requests()) == 1
+    # Infisical answers 500 to an empty body sent as JSON.
+    assert _body(httpx_mock.get_requests()[0]) == {}
 
 
 def _login_routes(httpx_mock: HTTPXMock, *, mfa: bool = False, super_admin: bool = True) -> None:

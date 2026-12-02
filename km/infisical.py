@@ -510,10 +510,12 @@ class InfisicalAdmin:
                 return out
 
     def revoke_token(self, token_id: str) -> None:
+        # An empty body with the client's JSON content type gets a 500.
         self._call(
             "POST",
             f"/api/v1/auth/token-auth/tokens/{quote(token_id, safe='')}/revoke",
             "revoke a Token Auth token",
+            json={},
         )
 
     # --- instance admin (a user token from :meth:`login`) ---
