@@ -1,0 +1,275 @@
+"""Unit tests for the cloudflare_worker publisher (S-1752), against a mocked API."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from pytest_httpx import HTTPXMock
+
+from km.config import Directories, LoadedConfig
+from km.publishers import ManifestRef
+from km.publishers.cloudflare_worker import CloudflareWorkerPublisher
+from km.targets import TargetValues
+
+TOKEN = "cf-token-123"
+URL = "https://api.cloudflare.com/client/v4/accounts/acc/workers/scripts/paraph-tsa/secrets"
+SECTION = {
+    "prod": {
+        "signing_key": "paraph-tsa/TSA_SIGNING_KEY",
+        "jwt_keys": "paraph-tsa/JWT_KEYS",
+    }
+}
+SECRETS = {"signing_key": "KEY-VALUE", "jwt_keys": "JWT-VALUE", "ca_key": "CA-KEY-VALUE"}
+
+
+def _publisher(tmp_path: Path, token: str | None = TOKEN) -> CloudflareWorkerPublisher:
+    manifests = tmp_path / "manifests"
+    manifests.mkdir(exist_ok=True)
+    if token is not None:
+        (manifests / "cloudflare-workers.yaml").write_text(f"secrets:\n  api_token: '{token}'\n")
+    pub = CloudflareWorkerPublisher(
+        {"account_id": "acc", "api_token": "cloudflare-workers:api_token"}
+    )
+    pub.bind_config(
+        LoadedConfig(path=tmp_path / "config.yaml", project_dir=tmp_path, directories=Directories())
+    )
+    return pub
+
+
+def _ok(result: object = None) -> dict:
+    return {"success": True, "errors": [], "messages": [], "result": result}
+
+
+def _publish(pub: CloudflareWorkerPublisher, tmp_path: Path, **kw):
+    args = {
+        "manifest_path": tmp_path / "manifests" / "tsa.yaml",
+        "env": "prod",
+        "secrets": SECRETS,
+        "section": SECTION,
+        "dry_run": False,
+    }
+    args.update(kw)
+    return pub.publish(**args)
+
+
+# --- constructor ---
+
+
+@pytest.mark.parametrize(
+    ("config", "key"),
+    [
+        ({"account_id": "acc", "api_token": "a:b", "zone": "z"}, "config.zone"),
+        ({"api_token": "a:b"}, "config.account_id"),
+        ({"account_id": "", "api_token": "a:b"}, "config.account_id"),
+        ({"account_id": "acc", "api_token": "no-colon"}, "config.api_token"),
+        ({"account_id": "acc"}, "config.api_token"),
+    ],
+)
+def test_constructor_rejects(config: dict, key: str) -> None:
+    with pytest.raises(ValueError, match=key):
+        CloudflareWorkerPublisher(config)
+
+
+# --- validate ---
+
+
+def _validate(section: object, secrets: dict | None = None) -> list[str]:
+    pub = CloudflareWorkerPublisher.schema_instance()
+    return pub.validate(manifest_path=Path("m/tsa.yaml"), section=section, secrets=secrets)
+
+
+def test_validate_good_section() -> None:
+    assert _validate(SECTION, SECRETS) == []
+    assert _validate({"_meta": 1, **SECTION}, {}) == []
+
+
+@pytest.mark.parametrize(
+    ("section", "fragment"),
+    [
+        (["prod"], "must be a mapping"),
+        ({"prod": ["x"]}, "['prod'] must be a mapping"),
+        ({"": {"signing_key": "w/V"}}, "non-empty env name"),
+        ({"prod": {"": "w/V"}}, "non-empty local secret name"),
+        ({"prod": {"signing_key": "TSA_SIGNING_KEY"}}, "<worker>/<VARIABLE>"),
+        ({"prod": {"signing_key": "a/b/c"}}, "<worker>/<VARIABLE>"),
+        ({"prod": {"signing_key": "/V"}}, "<worker>/<VARIABLE>"),
+        ({"prod": {"signing_key": "w/"}}, "<worker>/<VARIABLE>"),
+        ({"prod": {"signing_key": 3}}, "<worker>/<VARIABLE>"),
+        ({"prod": {"signing_key": "w/V", "jwt_keys": "w/V"}}, "also the address of"),
+        ({"prod": {"unknown": "w/V"}}, "names no secret in `secrets:`"),
+    ],
+)
+def test_validate_errors(section: object, fragment: str) -> None:
+    errors = _validate(section, SECRETS)
+    assert len(errors) == 1, errors
+    assert fragment in errors[0]
+    assert errors[0].startswith("m/tsa.yaml: publishers.cloudflare_worker")
+
+
+def test_validate_skips_secret_check_without_secrets() -> None:
+    assert _validate({"prod": {"unknown": "w/V"}}, {}) == []
+
+
+# --- publish ---
+
+
+def test_publish_sends_one_put_per_mapped_secret(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(method="PUT", url=URL, json=_ok({"name": "x"}), is_reusable=True)
+    result = _publish(_publisher(tmp_path), tmp_path)
+    assert (result.written, result.skipped, result.failed) == (2, 0, 0)
+    reqs = httpx_mock.get_requests()
+    assert [json.loads(r.content) for r in reqs] == [
+        {"name": "TSA_SIGNING_KEY", "text": "KEY-VALUE", "type": "secret_text"},
+        {"name": "JWT_KEYS", "text": "JWT-VALUE", "type": "secret_text"},
+    ]
+    assert all(r.headers["Authorization"] == f"Bearer {TOKEN}" for r in reqs)
+    assert all(r.method == "PUT" and str(r.url) == URL for r in reqs)
+    # ca_key is in secrets but no env body maps it: never sent.
+    assert not any(b"CA-KEY-VALUE" in r.content for r in reqs)
+
+
+def test_publish_only_selected(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(method="PUT", url=URL, json=_ok())
+    result = _publish(_publisher(tmp_path), tmp_path, names={"jwt_keys"})
+    assert result.written == 1
+    (req,) = httpx_mock.get_requests()
+    assert json.loads(req.content)["name"] == "JWT_KEYS"
+
+
+def test_publish_other_env_sends_nothing(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    result = _publish(_publisher(tmp_path), tmp_path, env="dev")
+    assert (result.written, result.skipped, result.failed) == (0, 0, 0)
+    assert httpx_mock.get_requests() == []
+
+
+def test_publish_empty_secret_is_skipped(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(method="PUT", url=URL, json=_ok())
+    result = _publish(_publisher(tmp_path), tmp_path, secrets={**SECRETS, "signing_key": ""})
+    assert (result.written, result.skipped) == (1, 1)
+
+
+def test_dry_run_makes_no_request(
+    tmp_path: Path, httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = _publish(_publisher(tmp_path), tmp_path, dry_run=True)
+    assert result.written == 2
+    assert httpx_mock.get_requests() == []
+    err = capsys.readouterr().err
+    assert "  [dry-run] env=prod secrets['signing_key'] -> paraph-tsa/TSA_SIGNING_KEY" in err
+    assert "  [dry-run] env=prod secrets['jwt_keys'] -> paraph-tsa/JWT_KEYS" in err
+    assert "KEY-VALUE" not in err and "JWT-VALUE" not in err and TOKEN not in err
+
+
+def test_failed_write(
+    tmp_path: Path, httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    httpx_mock.add_response(
+        method="PUT",
+        url=URL,
+        status_code=400,
+        json={"success": False, "errors": [{"code": 10007, "message": "script not found"}]},
+        is_reusable=True,
+    )
+    result = _publish(_publisher(tmp_path), tmp_path, names={"signing_key"})
+    assert (result.written, result.failed) == (0, 1)
+    err = capsys.readouterr().err
+    assert "ERROR cloudflare_worker paraph-tsa/TSA_SIGNING_KEY (env=prod)" in err
+    assert "script not found" in err
+    assert "KEY-VALUE" not in err and TOKEN not in err
+
+
+def test_success_false_with_200_is_a_failed_write(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        method="PUT", url=URL, json={"success": False, "errors": [{"message": "nope"}]}
+    )
+    result = _publish(_publisher(tmp_path), tmp_path, names={"signing_key"})
+    assert result.failed == 1
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_unresolvable_token(tmp_path: Path, httpx_mock: HTTPXMock, dry_run: bool) -> None:
+    pub = _publisher(tmp_path, token=None)
+    with pytest.raises(RuntimeError, match="cloudflare-workers:api_token"):
+        _publish(pub, tmp_path, dry_run=dry_run)
+    assert httpx_mock.get_requests() == []
+
+
+def test_empty_token(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    pub = _publisher(tmp_path, token="")
+    with pytest.raises(RuntimeError, match="`cloudflare-workers:api_token` is empty"):
+        _publish(pub, tmp_path, dry_run=True)
+    assert httpx_mock.get_requests() == []
+
+
+def test_target_value_for_token_wins(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(method="PUT", url=URL, json=_ok())
+    pub = _publisher(tmp_path)
+    pub.target_values = TargetValues(
+        name="t",
+        path=tmp_path / "targets" / "t.yaml",
+        manifests={"cloudflare-workers": {"api_token": "target-token"}},
+    )
+    _publish(pub, tmp_path, names={"signing_key"})
+    (req,) = httpx_mock.get_requests()
+    assert req.headers["Authorization"] == "Bearer target-token"
+
+
+# --- collect ---
+
+
+def _collect(pub: CloudflareWorkerPublisher, tmp_path: Path, env: str = "prod"):
+    ref = ManifestRef(path=tmp_path / "manifests" / "tsa.yaml", secrets=SECRETS, section=SECTION)
+    return pub.collect(env=env, manifests=[ref]).entries
+
+
+def _listed(*names: str) -> dict:
+    return _ok([{"name": n, "type": "secret_text"} for n in names])
+
+
+def test_collect_clean(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(method="GET", url=URL, json=_listed("TSA_SIGNING_KEY", "JWT_KEYS"))
+    entries = _collect(_publisher(tmp_path), tmp_path)
+    assert {(e.state, e.store_address) for e in entries} == {
+        ("same", "paraph-tsa/TSA_SIGNING_KEY"),
+        ("same", "paraph-tsa/JWT_KEYS"),
+    }
+    (req,) = httpx_mock.get_requests()
+    assert req.headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+def test_collect_missing(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(method="GET", url=URL, json=_listed("JWT_KEYS"))
+    entries = _collect(_publisher(tmp_path), tmp_path)
+    missing = [e for e in entries if e.state == "manifest_only"]
+    assert [(e.local_name, e.store_address) for e in missing] == [
+        ("signing_key", "paraph-tsa/TSA_SIGNING_KEY")
+    ]
+
+
+def test_collect_unknown(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        method="GET", url=URL, json=_listed("TSA_SIGNING_KEY", "JWT_KEYS", "STRAY")
+    )
+    entries = _collect(_publisher(tmp_path), tmp_path)
+    stray = [e for e in entries if e.state == "store_only"]
+    assert [(e.store_address, e.value) for e in stray] == [("paraph-tsa/STRAY", "")]
+
+
+def test_collect_env_without_mappings_makes_no_request(
+    tmp_path: Path, httpx_mock: HTTPXMock
+) -> None:
+    assert _collect(_publisher(tmp_path), tmp_path, env="dev") == []
+    assert httpx_mock.get_requests() == []
+
+
+def test_collect_failed_list(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        method="GET",
+        url=URL,
+        status_code=404,
+        json={"success": False, "errors": [{"code": 10007, "message": "workers.api.error"}]},
+    )
+    with pytest.raises(RuntimeError, match="GET paraph-tsa: HTTP 404: workers.api.error"):
+        _collect(_publisher(tmp_path), tmp_path)

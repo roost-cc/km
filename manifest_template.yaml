@@ -59,6 +59,12 @@ publishers:
     test: {}
     staging: {}
     prod: {}
+  # A Cloudflare Worker's secrets, set through Cloudflare's API by a
+  # target's `cloudflare_worker` destination. Each env maps a local
+  # secret name to `<worker>/<VARIABLE>`:
+  # cloudflare_worker:
+  #   prod:
+  #     <local_name>: <worker>/<VARIABLE>
 
 rotation:
   runbook: runbooks/rotate-vendor-api-key.md#example
