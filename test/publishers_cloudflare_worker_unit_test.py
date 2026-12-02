@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
@@ -186,6 +187,26 @@ def test_success_false_with_200_is_a_failed_write(tmp_path: Path, httpx_mock: HT
     )
     result = _publish(_publisher(tmp_path), tmp_path, names={"signing_key"})
     assert result.failed == 1
+
+
+def test_non_json_error_page_is_a_failed_write(
+    tmp_path: Path, httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    httpx_mock.add_response(method="PUT", url=URL, status_code=502, text="<html>bad gateway")
+    result = _publish(_publisher(tmp_path), tmp_path, names={"signing_key"})
+    assert result.failed == 1
+    assert "PUT paraph-tsa: HTTP 502: no error message" in capsys.readouterr().err
+
+
+def test_transport_error_is_a_failed_write(
+    tmp_path: Path, httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    httpx_mock.add_exception(httpx.ConnectError("connection refused"), method="PUT", url=URL)
+    result = _publish(_publisher(tmp_path), tmp_path, names={"signing_key"})
+    assert result.failed == 1
+    err = capsys.readouterr().err
+    assert "PUT paraph-tsa: ConnectError: connection refused" in err
+    assert "KEY-VALUE" not in err and TOKEN not in err
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
