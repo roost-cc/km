@@ -128,7 +128,7 @@ def read_secret_ref(manifests_dir: Path, ref: tuple[str, str], target: TargetVal
     if value is None or value == "":
         raise ValueError(f"{label} is empty")
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-        raise ValueError(f"{label} is not a string")
+        raise ValueError(f"{label} is not a string or number")
     return str(value)
 
 

@@ -10,9 +10,9 @@ Destination configuration (a ``targets.<target>`` entry)::
 ``account_id`` is the Cloudflare account that owns the Workers.
 ``api_token`` is a ``<manifest slug>:<secret>`` reference to the API
 token km calls Cloudflare with (an account-owned token with
-``Workers Scripts:Edit``). km reads it from that manifest, with the
-target's per-target values laid over it; the manifest need not be in
-the target's ``manifests:``.
+``Workers Scripts:Edit``). km reads it from that manifest, which must
+declare it, with the target's per-target values laid over it; the
+manifest need not be in the target's ``manifests:``.
 
 Manifest section shape (env-parent): each env maps a local secret name
 to the address ``<worker>/<VARIABLE>``::
