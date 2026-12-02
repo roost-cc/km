@@ -17,7 +17,9 @@ from typing import Any
 
 import pytest
 import yaml
+from _malformed_yaml import PYYAML_SHAPES, SECRET, SHAPES
 
+from km import fileio
 from km import targets as targets_mod
 from km.commands import _publish, _validate
 from km.publishers import (
@@ -1266,3 +1268,81 @@ def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(
     assert "UnicodeEncodeError: surrogates not allowed" in err
     assert "PRE-secret" not in err
     assert "POST" not in err
+
+
+# --- a file that does not parse, and an exception's notes (F-176 S-1754) ---
+
+
+@pytest.mark.parametrize("shape", PYYAML_SHAPES)
+def test_publish_of_a_manifest_that_does_not_parse_prints_no_secret(
+    tmp_path, monkeypatch, capsys, shape
+):
+    fake = _FakePublisher()
+    _patch_destinations(monkeypatch, _publish, fake)
+    proj = _make_project(tmp_path)
+    text, where = SHAPES[shape]
+    _write_manifest(proj, "g.yaml", text)
+
+    assert _publish.run(_publish_args(proj, "dev")) == 1
+    err = capsys.readouterr().err
+    assert "error: manifests/g.yaml: YAML parse error: " in err
+    assert f"Error: {where}\n" in err
+    assert SECRET not in err
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("shape", PYYAML_SHAPES)
+def test_publish_with_a_targets_file_that_does_not_parse_prints_no_secret(
+    tmp_path, monkeypatch, capsys, shape
+):
+    fake = _FakePublisher()
+    _patch_destinations(monkeypatch, _publish, fake)
+    proj = _make_project(tmp_path)
+    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    text, where = SHAPES[shape]
+    (proj / "targets").mkdir()
+    (proj / "targets" / "t.yaml").write_text(text)
+
+    with pytest.raises(SystemExit) as exit_:
+        _publish.run(_publish_args(proj, "dev"))
+    assert exit_.value.code == 2
+    err = capsys.readouterr().err
+    assert f"error: {proj / 'targets' / 't.yaml'}: " in err
+    assert f"Error: {where}\n" in err
+    assert SECRET not in err
+    assert fake.calls == []
+
+
+def test_publish_prints_the_note_that_names_a_staging_file_km_could_not_remove(
+    tmp_path, monkeypatch, capsys
+):
+    """A publisher's write fails at the replace, and removing its staging
+    file fails too: fileio.discard adds a note, and the error line holds it."""
+    live = tmp_path / "live.env"
+    live.write_text("old\n")
+
+    class _Writing(_FakePublisher):
+        def publish(self, **kw):
+            fileio.write_replacing(live, "new\n", mode=None)
+            return super().publish(**kw)
+
+    def _no_replace(src, dst):
+        raise OSError("replace failed")
+
+    def _no_unlink(self, missing_ok=False):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    _patch_destinations(monkeypatch, _publish, _Writing())
+    proj = _make_project(tmp_path)
+    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    monkeypatch.setattr(fileio.os, "replace", _no_replace)
+    monkeypatch.setattr(Path, "unlink", _no_unlink)
+
+    assert _publish.run(_publish_args(proj, "dev")) == 1
+    err = capsys.readouterr().err
+    (staging,) = (p for p in tmp_path.iterdir() if p.name.startswith(".live.env."))
+    assert (
+        f"ERROR publish failed for manifests/g.yaml: OSError: replace failed; "
+        f"removing the staging file {staging} also failed: "
+        f"PermissionError: [Errno 13] Permission denied: '{staging}'\n"
+    ) in err

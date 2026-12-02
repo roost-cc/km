@@ -6,21 +6,13 @@ import pytest
 import ruamel.yaml
 import ruamel.yaml.error
 import yaml
+from _malformed_yaml import PYYAML_SHAPES
+from _malformed_yaml import SECRET as _YAML_SECRET
+from _malformed_yaml import SHAPES as _SHAPES
 
 from km.errors import describe_error
 
 _SECRET = "PRE-secret-\ud800-POST"
-_YAML_SECRET = "secretsecret"
-
-# Five malformed shapes (F-176 Premise), each with a secret on the line the
-# parser quotes, and the 1-based line and column of the problem mark.
-_SHAPES = {
-    "unclosed quote": (f'password: "{_YAML_SECRET}\nuser: bob\n', "line 3, column 1"),
-    "scan error": (f"password: @{_YAML_SECRET}\n", "line 1, column 11"),
-    "duplicate key": (f"password: {_YAML_SECRET}\npassword: other\n", "line 2, column 1"),
-    "undefined alias": (f"password: {_YAML_SECRET}\nother: *{_YAML_SECRET}\n", "line 2, column 8"),
-    "bad indent": (f"a:\n  user: bob\n password: {_YAML_SECRET}\n", "line 3, column 2"),
-}
 _LOADERS = {"pyyaml": yaml.safe_load, "ruamel": lambda text: ruamel.yaml.YAML().load(text)}
 
 
@@ -69,13 +61,7 @@ def test_describe_error_gives_the_type_and_message_but_never_the_text_a_codec_fa
 
 @pytest.mark.parametrize(
     "lib, shape",
-    [
-        (lib, shape)
-        for lib in _LOADERS
-        for shape in _SHAPES
-        # PyYAML takes the last of two equal keys; it raises no error.
-        if (lib, shape) != ("pyyaml", "duplicate key")
-    ],
+    [("pyyaml", shape) for shape in PYYAML_SHAPES] + [("ruamel", shape) for shape in _SHAPES],
 )
 def test_a_yaml_error_gives_its_type_line_and_column_and_never_the_text_it_quotes(lib, shape):
     text, where = _SHAPES[shape]

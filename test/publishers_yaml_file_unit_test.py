@@ -7,6 +7,7 @@ import argparse
 from pathlib import Path
 
 import pytest
+from _malformed_yaml import SECRET, SHAPES
 
 from km.commands import _publish as publish_cmd
 from km.publishers import ManifestRef
@@ -677,46 +678,78 @@ def test_concurrent_publish_rejects_addresses_that_converge_on_one_node(
     assert sorted(p.name for p in tmp_path.iterdir()) == ["other.yaml", "shared.yaml"]
 
 
-def _atomic_project(tmp_path: Path, bad_address: str) -> tuple[Path, Path, Path]:
+_GROUP = (
+    "rotation:\n  runbook: r.md\n  groups:\n    g:\n      max_age_days: 3650\n"
+    '      last_rotated: "2026-01-01"\n      producer: static\n      secrets:\n'
+)
+
+
+def _project(
+    tmp_path: Path, files: dict[str, str | None], manifests: dict[str, str]
+) -> tuple[Path, Path, Path]:
+    """A project whose target ``local`` has one yaml_file destination for
+    dev. ``files`` maps each file key to the text of ``out/<key>.dev.yaml``
+    (None: no file); ``manifests`` maps each slug to its manifest. Returns
+    the project, ``out`` and the file the destination's apply creates."""
     proj = tmp_path / "proj"
     (proj / "manifests").mkdir(parents=True)
     (proj / "runbooks").mkdir()
     (proj / "runbooks" / "r.md").write_text("# stub\n")
     out = tmp_path / "out"
     out.mkdir()
-    (out / "s.dev.yaml").write_text("a: old\nb: old\nm: {x: 1}\n")
-    (out / "t.dev.yaml").write_text("a: old\n")
-    (out / "broken.dev.yaml").write_text("a: [unclosed\n")
+    for key, text in files.items():
+        if text is not None:
+            (out / f"{key}.dev.yaml").write_text(text)
     marker = tmp_path / "applied"
+    keys = "".join(f"          {key}: {out}/{key}.{{env}}.yaml\n" for key in files)
     (proj / "config.yaml").write_text(
         f"""environments: [dev]
 targets:
   local:
-    manifests: [a, b]
+    manifests: [{", ".join(manifests)}]
     destinations:
       - publisher: yaml_file
         envs: [dev]
         files:
-          s: {out}/s.{{env}}.yaml
-          t: {out}/t.{{env}}.yaml
-          gone: {out}/gone.{{env}}.yaml
-          broken: {out}/broken.{{env}}.yaml
-        apply: [sh, -c, 'touch {marker}']
+{keys}        apply: [sh, -c, 'touch {marker}']
 """
     )
-    group = (
-        "rotation:\n  runbook: r.md\n  groups:\n    g:\n      max_age_days: 3650\n"
-        '      last_rotated: "2026-01-01"\n      producer: static\n      secrets:\n'
-    )
-    (proj / "manifests" / "a.yaml").write_text(
-        "service: a\nsecrets:\n  a: new\n  a2: new\npublishers:\n  yaml_file:\n    dev:\n"
-        "      a: s:$.a\n      a2: t:$.a\n" + group + "        - name: a\n        - name: a2\n"
-    )
-    (proj / "manifests" / "b.yaml").write_text(
-        "service: b\nsecrets:\n  b: new\npublishers:\n  yaml_file:\n    dev:\n"
-        f'      b: "{bad_address}"\n' + group + "        - name: b\n"
-    )
+    for slug, body in manifests.items():
+        (proj / "manifests" / f"{slug}.yaml").write_text(body)
     return proj, out, marker
+
+
+def _run_publish(proj: Path, execute: bool = True) -> int:
+    return publish_cmd.run(
+        argparse.Namespace(
+            config=str(proj / "config.yaml"),
+            target="local",
+            envs=["dev"],
+            all=True,
+            only=None,
+            execute=execute,
+        )
+    )
+
+
+def _atomic_project(tmp_path: Path, bad_address: str) -> tuple[Path, Path, Path]:
+    return _project(
+        tmp_path,
+        {
+            "s": "a: old\nb: old\nm: {x: 1}\n",
+            "t": "a: old\n",
+            "gone": None,
+            "broken": "a: [unclosed\n",
+        },
+        {
+            "a": "service: a\nsecrets:\n  a: new\n  a2: new\npublishers:\n  yaml_file:\n"
+            "    dev:\n      a: s:$.a\n      a2: t:$.a\n"
+            + _GROUP
+            + "        - name: a\n        - name: a2\n",
+            "b": "service: b\nsecrets:\n  b: new\npublishers:\n  yaml_file:\n    dev:\n"
+            f'      b: "{bad_address}"\n' + _GROUP + "        - name: b\n",
+        },
+    )
 
 
 @pytest.mark.parametrize("execute", [True, False])
@@ -739,16 +772,7 @@ def test_yaml_file_destination_update_is_atomic_across_manifests(
     """b.yaml (published after a.yaml) fails: a.yaml's writes to both
     files are not made, apply does not run, the run fails, dry run too."""
     proj, out, marker = _atomic_project(tmp_path, bad_address)
-    code = publish_cmd.run(
-        argparse.Namespace(
-            config=str(proj / "config.yaml"),
-            target="local",
-            envs=["dev"],
-            all=True,
-            only=None,
-            execute=execute,
-        )
-    )
+    code = _run_publish(proj, execute)
     assert code == 1, capsys.readouterr().err
     assert (out / "s.dev.yaml").read_text() == "a: old\nb: old\nm: {x: 1}\n"
     assert (out / "t.dev.yaml").read_text() == "a: old\n"
@@ -760,20 +784,66 @@ def test_yaml_file_destination_update_commits_when_every_manifest_succeeds(
     tmp_path: Path,
 ) -> None:
     proj, out, marker = _atomic_project(tmp_path, "s:$.b")
-    code = publish_cmd.run(
-        argparse.Namespace(
-            config=str(proj / "config.yaml"),
-            target="local",
-            envs=["dev"],
-            all=True,
-            only=None,
-            execute=True,
-        )
-    )
+    code = _run_publish(proj)
     assert code == 0
     assert (out / "s.dev.yaml").read_text() == "a: new\nb: new\nm: {x: 1}\n"
     assert (out / "t.dev.yaml").read_text() == "a: new\n"
     assert marker.exists()
+
+
+# --- an error's text on stderr holds no secret (F-176 S-1754) ---
+
+
+def _one_secret_project(tmp_path: Path, target_text: str, value: str = "new"):
+    """Manifest ``a`` publishes its secret ``a`` (``value``, a YAML
+    double-quoted scalar) to ``$.password`` of the file ``t``."""
+    return _project(
+        tmp_path,
+        {"t": target_text},
+        {
+            "a": f'service: a\nsecrets:\n  a: "{value}"\npublishers:\n  yaml_file:\n'
+            "    dev:\n      a: t:$.password\n" + _GROUP + "        - name: a\n"
+        },
+    )
+
+
+@pytest.mark.parametrize("shape", list(SHAPES))
+def test_publish_to_a_target_file_that_does_not_parse_prints_no_secret(
+    tmp_path: Path, shape: str, capsys
+) -> None:
+    text, where = SHAPES[shape]
+    proj, out, marker = _one_secret_project(tmp_path, text)
+
+    assert _run_publish(proj) == 1
+    err = capsys.readouterr().err
+    assert "ERROR publish failed for manifests/a.yaml: " in err
+    assert f"Error: {where}\n" in err
+    assert SECRET not in err
+    assert (out / "t.dev.yaml").read_text() == text
+    assert not marker.exists()
+
+
+def test_publish_of_a_value_utf_8_cannot_encode_prints_only_the_codec_reason(
+    tmp_path: Path, capsys
+) -> None:
+    """``_commit`` wraps the codec error a lone surrogate raises; the
+    wrapper's text gives the reason, not the character or its position.
+    The node is a literal block: ruamel keeps its style and emits the
+    surrogate as is (a plain or quoted node gets a ``\\uD800`` escape)."""
+    original = "password: |\n  old\n"
+    proj, out, marker = _one_secret_project(tmp_path, original, value=r"PRE-secret-\ud800-POST")
+
+    assert _run_publish(proj) == 1
+    err = capsys.readouterr().err
+    assert (
+        "ERROR apply failed: RuntimeError: nothing written: "
+        "UnicodeEncodeError: surrogates not allowed\n"
+    ) in err
+    for quoted in ("PRE-secret", "POST", "\\ud800", "\ud800", "position"):
+        assert quoted not in err
+    assert (out / "t.dev.yaml").read_text() == original
+    assert sorted(p.name for p in out.iterdir()) == ["t.dev.yaml"]
+    assert not marker.exists()
 
 
 # --- collect ---
