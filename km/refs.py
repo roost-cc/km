@@ -271,11 +271,12 @@ class File:
         PyYAML cannot load a mapping used as a key. So the other references
         are checked on :meth:`unkeyed`."""
         keys, data = self._unkeyed()
+        skipped = {tuple(JsonPointer(p).parts) for p in skip}
         out = [
             f"`{self.label}#{join_pointer(parts)}` has a `$ref` as a key; a `$ref` is a value"
             for parts in keys
+            if not any(parts[: len(s)] == s for s in skipped)
         ]
-        skipped = {tuple(JsonPointer(p).parts) for p in skip}
 
         def walk(node: Any, parts: tuple[str, ...]) -> None:
             if parts in skipped:

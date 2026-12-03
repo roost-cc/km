@@ -169,6 +169,9 @@ _LISTED = (
         ("secrets: {k: {$ref: 'missing.yaml#/k'}}\n", None),
         ("publishers: {$ref: '#/nope'}\nother: {$ref: '#/nope'}\n", None),
         ("rotation: {path: $UNDEFINED_KM_VAR}\n", None),
+        # A `$ref` used as a key is not reported as one, but `km login`
+        # cannot load a file that has one (PyYAML refuses such a key).
+        ("secrets:\n  ? {$ref: '#/x'}\n  : y\n", "YAML parse error: ConstructorError: line 3"),
         # One in `login:` or `notes:` is checked.
         ("login: {id: {$ref: '#/secrets/nope'}}\nsecrets: {k: v}\n", "has no `nope`"),
         ("notes: {a: {$ref: '#/nope'}, b: {$ref: '#/also'}}\n", "has no `also`"),

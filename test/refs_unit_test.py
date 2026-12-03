@@ -461,6 +461,38 @@ def test_problems_reports_bad_key_and_other_bad_refs(
         assert start in problem, problems
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A key in the skipped mapping, one deeper under it, one in a list
+        # under it, and a reference there: none is reported.
+        ("secrets:\n  ? {$ref: '#/x'}\n  : y\nnotes: ok\n", []),
+        ("secrets:\n  a:\n    ? {$ref: '#/x'}\n    : y\n", []),
+        ("secrets:\n  l:\n    - ? {$ref: '#/x'}\n      : y\n", []),
+        ("secrets: {a: {$ref: '#/missing'}}\n", []),
+        # Under `notes:`, which is not skipped, each is reported.
+        (
+            "secrets:\n  ? {$ref: '#/x'}\n  : y\nnotes:\n  ? {$ref: '#/x'}\n  : y\n"
+            "  bad: {$ref: '#/missing'}\n",
+            ["`m.yaml#/notes` has a `$ref` as a key", "`m.yaml#/notes/bad`"],
+        ),
+        # A key at the top is not under a skipped node.
+        ("? {$ref: '#/x'}\n: y\n", ["`m.yaml#` has a `$ref` as a key"]),
+        # A key that only starts with the same letters is not under it.
+        ("secrets2:\n  ? {$ref: '#/x'}\n  : y\n", ["`m.yaml#/secrets2` has a `$ref` as a key"]),
+    ],
+)
+def test_problems_skips_ref_keys_under_skipped_nodes(
+    tmp_path: Path, text: str, expected: list[str]
+) -> None:
+    """`skip` hides a `$ref` key under a skipped node like any other
+    reference there, and nothing outside it."""
+    problems = _files(tmp_path, {"m.yaml": text}).file("m.yaml").problems(skip=["/secrets"])
+    assert len(problems) == len(expected), problems
+    for problem, start in zip(problems, expected, strict=True):
+        assert start in problem, problems
+
+
 def test_check_write_refuses_a_ref_at_the_node_or_on_its_path(tmp_path: Path) -> None:
     loader = _files(tmp_path, {"a.yaml": "s: {a: {$ref: '#/x'}, b: 1}\nr: {$ref: '#/s'}\nx: 2\n"})
     f = loader.file("a.yaml")
