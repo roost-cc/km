@@ -36,9 +36,9 @@ km resolves the active project by walking up until a directory containing
 | `km infisical rotate-encryption-key <target> [--execute]`                     | Rotate the target's Infisical `ENCRYPTION_KEY` (dry run by default). See [Infisical master keys](#infisical-master-keys).    |
 | `km infisical rotate-auth-secret <target> [--execute]`                        | Rotate the target's Infisical `AUTH_SECRET` and every token km records (dry run by default).                                 |
 
-`km login` and `km mfa` take the slug of any manifest with a `login:` block (inline or
-`from`) and read its effective login. An unknown slug, or a manifest without `login:`, is an
-error listing the slugs that have one (for `km mfa`, those whose login has an `mfa`).
+`km login` and `km mfa` take the slug of any manifest with a `login:` block (written there, or
+a `$ref` to another manifest's) and read its effective login. An unknown slug, or a manifest
+without `login:`, is an error listing the slugs that have one (for `km mfa`, those whose login has an `mfa`).
 `km login` shows a one-key menu: `u` copies `id`, `p` copies `password`, `t` copies a fresh TOTP
 from `mfa`, and `x`, `q`, Esc, Ctrl-C or Ctrl-D exit. Only the keys the login can use are
 listed, and no value is ever printed. Running the command hands km the clipboard: each key
@@ -50,21 +50,32 @@ Clearing does not stop a clipboard-history manager from keeping the value.
 A "project" is any directory containing a `config.yaml`. The directory
 and everything under it belong to that project.
 
-A manifest is `manifests/<slug>.yaml` (default subdir: `manifests/`),
-directly in that directory. Its **slug** is the file stem, and every
-command names a manifest by it: `km rotate <slug>`, `km publish --only
-<slug>`, the keys of `targets/<target>.yaml` and a target's
-`manifests:` list. `km validate` fails on any `*.yaml` below a
-subdirectory of `manifests/`, naming each file (`_template.yaml` is
-ignored everywhere).
+A manifest is `manifests/<slug>.yaml` (default subdir: `manifests/`), at
+any depth. Its **slug** is its path under `manifests/` without `.yaml`:
+`manifests/apple-user.yaml` is `apple-user`, and
+`manifests/infisical/local.yaml` is `infisical/local`. Every command
+names a manifest by its slug: `km rotate <slug>`, `km publish --only
+<slug>`, `km login <slug>`, `km mfa <slug>` and a target's
+`manifests:` list. A slug's
+segments are separated by `/`; a slug with an empty segment, a segment
+that starts with `.` (so also `..`), or a `\` names no manifest, so a
+file below a dot directory is not a manifest. `_template.yaml` is
+ignored at every depth.
 
-`config.yaml` is per-project. It carries two axes: **environments**
+`config.yaml` is per-project. Its first key is the required `schema:`,
+the number of the layout of `config.yaml` and every manifest of the
+project. The schema belongs to km; this km supports `schema: 1`. Every
+command exits 2 on a missing or unsupported number and names the
+numbers km supports. It carries two axes: **environments**
 (the application's deployment environments, declared once) and
 **targets** (named mappings of the manifests the target publishes, by
 slug, and an ordered list of destinations, each naming a publisher, its
 configuration and the environments it accepts):
 
 ```yaml
+# Required: the layout of this file and of every manifest (km supports 1).
+schema: 1
+
 # Project-relative directories — defaults applied when omitted.
 directories:
   manifests: manifests
@@ -72,13 +83,12 @@ directories:
   publishers: publishers
   runbooks: runbooks
   templates: templates # ${var} templates consumed by template_file live here
-  targets: targets # per-target values: targets/<target>.yaml
 
 environments: [dev, test]
 
 targets:
   local:
-    manifests: [infisical, jwt, postgresql, synapse]
+    manifests: [infisical/local, jwt, postgresql, synapse]
     destinations:
       - publisher: template_file
         envs: [dev]
@@ -89,9 +99,7 @@ targets:
         admin_email: admin@example.com # ensure: bootstrap an empty instance
         org_name: Example Org
         project_name: example-app # ensure: create the project
-        values: # ensure: also record these as per-target manifest values
-          project_id: infisical:secret_manager_project
-          services_token: infisical:secret_manager_token
+        credentials: manifests/infisical/local.yaml#/secrets # ensure records here
       - publisher: postgresql
         envs: [dev]
         dev: { host: localhost, port: 5432, database: postgres, user: postgres, password: postgres }
@@ -102,7 +110,7 @@ targets:
           appservice: $HOME/secrets/synapse/app-bot.{env}.yaml
         apply: [docker, compose, -f, $HOME/stack/docker-compose.yml, restart, synapse]
   staging:
-    manifests: [infisical, jwt, postgresql, synapse] # the same manifests, no copies
+    manifests: [jwt, postgresql, synapse] # the same manifests, no copies
     destinations:
       - publisher: template_file # remote: written through the transport, nothing locally
         envs: [dev]
@@ -119,7 +127,8 @@ lists, so a key one target needs (a CI App key) never lands on another.
 The list is required and non-empty, and a slug that names no manifest
 is a load error listing the slugs. A manifest is never copied per
 target: targets that share manifests list the same slugs, and what
-differs per instance lives in [`targets/<target>.yaml`](#per-target-values).
+differs per instance lives in a manifest of its own (see
+[Instance credentials](#instance-credentials)).
 
 Every destination carries its whole configuration: there are no shared
 defaults to inherit. Destinations run in the order listed (the files
@@ -143,53 +152,67 @@ shape; its `producer:` entries move into `destinations` unchanged). See
 `config.example.yaml` for the full
 annotated shape. String values support `$VAR` / `${VAR}` env-var
 expansion (an undefined variable is an error, not a silent empty
-string). Each target expands on its own: a target that references an
-unset variable fails, naming it, only when a command names that target,
-so `km publish local` needs none of the variables another target uses.
+string). Any value except `schema:` may be a `$ref` (see
+[References](#references)); km follows it after the expansion. Each
+target expands and follows its references on its own: a target that
+references an unset variable, or a `$ref` km cannot read, fails, naming
+it, only when a command names that target, so `km publish local` needs
+none of the variables and files another target uses.
 
-### Per-target values
+### Instance credentials
 
 A few secrets exist per secret-manager instance and can never be shared
 (an Infisical project id, the token the services read with, km's own
-publishing token). They live in `targets/<target>.yaml`, git-crypted
-like the manifests:
+publishing token). km keeps no separate file for them (F-177 D13): they
+live in the credentials repo like every other secret, under the node
+that the infisical destination's required `credentials:` names, a
+`<file>#<JSON pointer>` relative to `config.yaml` (F-177 D15). The
+usual node is the `secrets:` of a manifest of the instance's own, which
+the target lists, so a template renders the values:
 
 ```yaml
-# targets/local.yaml
-infisical: # manifest slug (manifests/infisical.yaml)
-  secret_manager_token: eyJ…
-  secret_manager_project: dd26…
-_publishers: # what km itself needs to reach the instance
-  infisical:
-    project_id: dd26…
-    token: eyJ…
+# manifests/infisical/local.yaml
+service: infisical
+secrets:
+  project_id: dd26…
+  services_token: eyJ…
+  # ... and what else ensure and the rotate commands record
+publishers:
+  template_file:
+    - template: client.env.tmpl
+      output: client.{env}.env
+      envs:
+        dev: { project_id: INFISICAL_PROJECT_ID, services_token: INFISICAL_TOKEN }
 ```
 
-A per-target value is still declared in its manifest (name, empty
-value, `static` producer); km overlays `<slug>: {<secret>: <value>}`
-onto that manifest's `secrets:` before publish and validate, and never
-mints an overlaid name. A value whose slug or secret no manifest
-declares, or whose slug names a manifest the target does not list, is a
-schema error in validate and stops publish. The infisical publisher takes its project id and
-token from `_publishers.infisical`, not from `config.yaml`, so a target
-may list the infisical publisher once: a second one is a load error in
-publish and validate.
-
-Nobody writes `targets/<target>.yaml` by hand: the infisical publisher's
-`ensure` writes it. On an instance with no admin it bootstraps one
+Nobody writes these values by hand: the infisical publisher's `ensure`
+writes them. On an instance with no admin it bootstraps one
 (`admin_email`, `org_name`, a minted password) and records
-`_publishers.infisical.admin_password`, `admin_token` (the bootstrap
-identity, which creates projects and identities) and `org_id`. With no
-`project_id` it creates the project (`project_name`), then the `km`
-identity (project `admin`; its token is `_publishers.infisical.token`)
-and the `services` identity (project `viewer`; its token goes where
-`values.services_token` says, else `_publishers.infisical.services_token`),
-both with Token Auth. Each credential is written the moment the
-instance issues it. A file that already holds the project id and both
-tokens makes ensure create nothing and leaves the file byte-identical.
-An instance that already has an admin and no target file cannot be
-ensured: km holds no credential for it, and publish fails naming the
-target and the file.
+`admin_password`, `admin_token` (the bootstrap identity, which creates
+projects and identities) and `org_id`. With no `project_id` it creates
+the project (`project_name`) and records `project_id`, then the `km`
+identity (project `admin`; its token is `token`) and the `services`
+identity (project `viewer`; its token is `services_token`), both with
+Token Auth. Each value is written under the node the moment the
+instance issues it. A node that already holds the project id and every
+token makes ensure create nothing and leaves the file byte-identical.
+An instance that already has an admin while the node holds no
+`admin_token` cannot be ensured: km holds no credential for it, and
+publish fails naming the target and the node.
+
+After each ensure, publish reads the run's manifests again. A value
+that ensure recorded is published, in the same run, to each destination
+listed before the infisical one (the rendered client file comes before
+the store it reads from). km writes every key under the node, and a
+write never follows a `$ref`, so `km validate` reports a `$ref` at or
+above a key under the node (F-177 D3). Each infisical destination names
+its own node, so one target may publish to two instances.
+
+The target values file (`targets/<target>.yaml`) and the infisical
+destination's `values:` are retired. km never reads a `targets/` file;
+`directories.targets` and `values:` in `config.yaml` fail the load, and a
+leftover `targets/` directory fails `km validate`, each naming
+`credentials:`.
 
 ## Manifest schema
 
@@ -206,10 +229,9 @@ target publishes.
 service: google
 
 # Optional: the login used to rotate this credential (see Logins below).
-# Either inline (any of url, id, mfa, id_secret, password_secret) or
-# `from: <slug>` alone.
-login:
-  from: google-user
+# Some of url, id, password and mfa, or a `$ref` to another manifest's
+# login.
+login: { $ref: 'google-user.yaml#/login' }
 
 # Optional: anything else about the account (backup codes, SSO
 # settings, hints). km never reads it.
@@ -278,6 +300,7 @@ service: aws
 login:
   url: https://signin.aws.amazon.com/console
   id: robert@example.com
+  password: { $ref: '#/secrets/password' }
   mfa: '<base32 TOTP secret>'
 notes:
   backup_codes: ['…']
@@ -299,46 +322,103 @@ the manifest. Without `secrets:` it may omit `rotation:` too, and
 
 ### Logins
 
-A login lives in one manifest (F-56 D2). `login:` holds only what the
-login verbs use:
+A login lives in one manifest (F-56 D2). `login:` is a mapping of some
+of `url` (the well-known login URL), `id` (the username), `password`
+and `mfa` (a base32 TOTP secret), each a string. `login:` itself and
+each of its values may be a `$ref` (see References below):
 
-- **Inline**: a mapping of some of `url` (the well-known login URL),
-  `id` (the username), `mfa` (a base32 TOTP secret), `id_secret` and
-  `password_secret`, each a string. `id_secret` names the secret of the
-  same manifest that holds the id, in place of `id`. `password_secret`
-  names the secret of the same manifest that holds the password, such
-  as `s3`'s console login from `access_key_id` and `secret_access_key`.
-  A manifest with an inline login is its own login.
-- **`from: <slug>`**, alone: the login is the one in manifest `<slug>`,
-  such as `apple-api` naming `apple-user`, the login used to rotate the
-  API key. The named manifest must have an inline `login:` (one hop).
+```yaml
+# manifests/s3.yaml: the console login from the access key
+login:
+  url: http://localhost:9001
+  id: { $ref: '#/secrets/access_key_id' }
+  password: { $ref: '#/secrets/secret_access_key' }
 
-The password value is never in `login:`; it is the `secrets.password`,
-or the secret that `password_secret` names, of the manifest that holds
-the inline login. A manifest's **effective login** is that inline
-`login:` plus `password` when `secrets.password` is a string. The
-effective login never holds `id_secret` or `password_secret`: it holds
-`id` and `password` resolved from the secrets they name, when those
-values are strings. With `from`, nothing merges over the referenced
-login: it is used as is, with the referenced manifest's secrets.
-`km login`, `km mfa` and the `interactive` producer read the effective
-login. `km rotate` fails a group whose producer would remove a secret
-that `id_secret` or `password_secret` names.
+# manifests/apple-api.yaml: the login used to rotate the API key
+login: { $ref: 'apple-user.yaml#/login' }
+```
+
+A manifest's **effective login** is its `login:` with every `$ref`
+followed, each hop against its own file, so `apple-api`'s password is
+the secret that `apple-user`'s login names. A value that is null (a
+secret before its first rotation) is left out. The login's password is
+only what `password` states: a login without it has no password, and
+`km login` then offers the id and the TOTP only. `km login`, `km mfa`
+and the `interactive` producer read the effective login. `km rotate`
+fails a group whose producer would remove a secret that a `$ref` in the
+manifest's own `login:` names, and the error names that reference.
 
 Every other field goes in `notes:`, an optional mapping (`notes: {}`
 is allowed) that km never reads.
 
-`km validate` reports, naming the manifest and never a value: a
-`login:` key other than `url`, `id`, `mfa`, `id_secret`,
-`password_secret` or a lone `from`; a non-string value; `login: {}`; an
-`id_secret` or `password_secret` that names no secret in `secrets:`;
-both `id` and `id_secret`; both `password_secret` and
-`secrets.password`; a `from` naming no manifest, a manifest without an
-inline `login:`, or one whose own `login:` has `from`; a
-non-mapping `notes:`; and the old `account:` block ("renamed to
-`login:`"). A leftover `accounts/` directory fails `km validate`, and
-`directories.accounts` in `config.yaml` fails the load: both are
-retired.
+`km validate`, `km login`, `km mfa` and `km rotate` report, naming the
+manifest and never a value: a `login:` key other than `url`, `id`,
+`password` and `mfa`; a value that is not a string or null (naming the
+`$ref` it was read through); `login: {}`; a `login:` that is not a
+mapping; a `$ref` that does not resolve; a non-mapping `notes:`; and
+each retired form, with its replacement:
+
+| Retired                      | Replacement                                 |
+| ---------------------------- | ------------------------------------------- |
+| `login: {from: <slug>}`      | `login: { $ref: '<slug>.yaml#/login' }`     |
+| `login.id_secret: <name>`    | `login.id: { $ref: '#/secrets/<name>' }`    |
+| `login.password_secret: <n>` | `login.password: { $ref: '#/secrets/<n>' }` |
+| `account:`                   | `login:` (other fields go in `notes:`)      |
+
+km no longer reads `secrets.password` as the login's password, and it
+reports nothing for it: such a login has no password until it states
+`password: { $ref: '#/secrets/password' }`. A leftover `accounts/`
+directory fails `km validate`, and `directories.accounts` in
+`config.yaml` fails the load: both are retired.
+
+### References
+
+A value can name another value with a reference (F-177): a mapping with
+the one key `$ref`. Its value is an RFC 3986 URI reference with an RFC
+6901 JSON Pointer as its fragment.
+
+```yaml
+# manifests/s3.yaml
+login:
+  url: https://console.aws.amazon.com
+  id: { $ref: '#/secrets/access_key_id' }
+  password: { $ref: '#/secrets/secret_access_key' }
+console: { $ref: 'aws-root.yaml#/login' }
+backup: { $ref: '../shared/codes.yaml#/aws/0' }
+```
+
+- A relative reference resolves against the file it is written in.
+  `#/secrets/x` names a node of the same file; a reference without a
+  fragment names the whole file.
+- The pointer names any node. In a key, `~1` stands for `/` and `~0`
+  for `~`; other characters are percent-encoded as in any URI.
+- Any value of `config.yaml` or of a manifest may be a `$ref`, and
+  every reader of those files gets plain data: publishers and producers
+  never see a `$ref`. These places are refused: a mapping key (a `$ref`
+  is a value), `schema:` in `config.yaml` (km reads it before it follows
+  anything; the load fails), and a secret of a rotation group
+  (`km rotate` writes it).
+- km follows a `$ref` wherever it meets one: at the node a pointer
+  names, inside that node, and at any step of the path. Each hop
+  resolves against its own file, and km reads the values as written:
+  km expands `$VAR` in a file's own values first (in `config.yaml`, and
+  in a manifest outside `secrets:`, `login:` and `notes:`), and never in
+  a value read through a `$ref`.
+- A reference names a file in the project directory: no scheme other
+  than `file:`, no host, and no path outside the project.
+- km writes a file as written and never through a reference. When a
+  `$ref` is at or above a node that km would change, km writes nothing
+  and the error names the reference.
+
+km stops with an error that names the reference, and never prints a
+value read through one, for: a cycle (the message lists the chain of
+references), a file it cannot read, a path that names no node, a `$ref`
+beside another key, a `$ref` whose value is not a string, and a
+reference outside the project. `km validate <target>` reports, as
+errors naming the file and pointer, every `$ref` of the target's
+manifests that does not resolve and each refused place; when the
+target's own `$ref`s in `config.yaml` do not resolve, it reports each of
+them. The loader is `km/refs.py`.
 
 ## Producers
 
@@ -382,7 +462,7 @@ back for validate. km ships:
 | `template_file`     | the output directories under `root`                                   | Renders `${var}` templates to `<root>/<output>` (`root` is required: absolute after `$VAR` expansion, or `./`-relative to the config dir; km supplies no default). Section is a list of `{template, output, envs}` specs. Drift is whole-file; deletions are no-ops (rendering replaces). `transport` + `remote_dir` instead of `root` make it remote, and `apply` runs a command once per env after its files are written (below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `yaml_file`         | nothing                                                               | Sets secrets in place in existing yaml files the destination names (`files: {<key>: <path>}`, `{env}` substituted; absolute or `./`-relative). The env-keyed section maps `<local_name>: <key>:<query>`, split at the first `:`, where `<query>` is an RFC 9535 JSONPath query that must select exactly one existing scalar (a filter picks a list entry by content: `homeserver:$.listeners[?@.type=='http'].port`). Comments, quoting and indentation are kept. An env's update is all or nothing: every manifest's addresses are checked first (in a dry run too, and two addresses may not select one node), then every file is written under a lock on its directory, the originals put back if one write fails. If putting one back fails too, those files keep the new values and the others the old, and the error names them. Optional `apply` runs once per env after the writes. Validate reads each node back; a file or node that is absent is `missing`. A destination writes only the addresses whose key its `files` name: a key another target's `yaml_file` destination names is left to it, and a key no destination names is an error. |
 | `postgresql`        | missing roles (`CREATE ROLE … LOGIN`)                                 | Sets role passwords with `ALTER USER`; validate test-authenticates as the role. An env connects with `user`/`password`, or with `login_file`: a yaml file of `user:` and `password:` read at connect time, so the admin login stays outside the project.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `cloudflare_worker` | nothing                                                               | Sets Worker secrets through Cloudflare's API. The destination gives `account_id` and `api_token`, a `<manifest>:<secret>` reference to the token (that manifest must declare it; the target's per-target values are laid over it, and a per-target value needs that manifest in the target's `manifests:`). The env-keyed section maps `<local_name>: <worker>/<VARIABLE>`. Validate checks that each mapped variable is on the Worker, not its value (Cloudflare never returns values); a Worker secret no manifest maps for the env is `store_only`. Publish never deletes a secret.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `cloudflare_worker` | nothing                                                               | Sets Worker secrets through Cloudflare's API. The destination gives `account_id` and `api_token`, the token as a string, usually a `$ref` to a manifest's secret: `api_token: { $ref: "manifests/cloudflare-workers.yaml#/secrets/api_token" }` (the manifest need not be in the target's `manifests:`). The retired `<manifest>:<secret>` string fails the config load and names the `$ref` form. The env-keyed section maps `<local_name>: <worker>/<VARIABLE>`. Validate checks that each mapped variable is on the Worker, not its value (Cloudflare never returns values); a Worker secret no manifest maps for the env is `store_only`. Publish never deletes a secret.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 A remote `template_file` destination (`transport:`, `remote_dir:`)
 writes each file straight to `<remote_dir>/<output>` by running a shell
@@ -412,9 +492,9 @@ unknown slug or name is a usage error listing the manifest's groups and
 secrets, and a slug the target does not list is a usage error saying
 the target does not publish it. In order:
 
-1. Every manifest the target lists is loaded and the target's
-   per-target values are overlaid. A manifest that fails to parse stops
-   the run; a manifest the target does not list is never read.
+1. Every manifest the target lists is loaded. A manifest that fails
+   to parse stops the run; a manifest the target does not list is never
+   read.
 2. Among the selected secrets, an empty generated secret (`passphrase`,
    `uuid`, `base64-32`, `ed25519` producer) is minted into its manifest.
    An empty `static`, `interactive` or vendor secret fails the publish
@@ -428,14 +508,16 @@ the target does not publish it. In order:
    destination wrote something for that env and no write there failed.
    The dry run lists every address or file it would write and every
    apply it would run.
-4. When an `ensure` recorded new per-target values (a fresh Infisical's
-   project id and services token), the destinations before it that use
-   them (the rendered client file) are published again with just those
-   values. An empty secret an `ensure` provides is not a step-2 error.
+4. After each `ensure`, the run's manifests are read again. When it
+   recorded new values in them (a fresh Infisical's project id and
+   services token, under its `credentials:` node), the destinations
+   before it that use them (the rendered client file) are published
+   again with just those values. An empty secret an `ensure` provides is
+   not a step-2 error.
 
 `km rotate <slug>` rotates the due (or `--force`d) groups of
 `manifests/<slug>.yaml`; an unknown slug is a usage error listing the
-slugs. With no slug it sweeps every `manifests/*.yaml`, skipping
+slugs. With no slug it sweeps every manifest under `manifests/`, skipping
 `interactive` and `static` groups unless `--force` names one. It
 changes the manifest only and calls no publisher; publish the rotated
 group afterwards to each target that should get the new values:
@@ -459,22 +541,22 @@ km publish local dev test --only synapse:roost_bot --execute
 
 An Infisical instance has two master keys: `ENCRYPTION_KEY` wraps its
 KMS root key, and `AUTH_SECRET` signs every token it issues. Both are
-per-target values. `km infisical rotate-encryption-key <target>` and
+instance credentials. `km infisical rotate-encryption-key <target>` and
 `km infisical rotate-auth-secret <target>` rotate one key each, on the
-target's one `infisical` destination. Each is a dry run unless
-`--execute` is given.
+target's one `infisical` destination (a target with two is refused).
+Each is a dry run unless `--execute` is given.
 
 The commands need:
 
-- `values.encryption_key` and `values.auth_secret` on the `infisical`
-  destination: the `<slug>:<secret>` where each key is recorded (see
-  `config.example.yaml`). The target must list each slot's manifest.
-  Before any change, each command runs the publish dry run of each slot
-  it publishes, and stops if one fails.
+- A `credentials:` node that is the `secrets:` of a manifest the target
+  lists: the commands record `encryption_key`, `auth_secret`,
+  `root_key_label`, `root_key_active` and the new tokens there, and
+  publish each key with `km publish --only <slug>:<secret>`. Before any
+  change, each command runs the publish dry run of each value it
+  publishes, and stops if one fails.
 - `admin_email` on the destination, and `admin_password` and `org_id`
-  under `_publishers.infisical` in `targets/<target>.yaml` (`ensure`
-  records them when it bootstraps an instance). The user must be an
-  instance admin without MFA.
+  under the node (`ensure` records them when it bootstraps an
+  instance). The user must be an instance admin without MFA.
 - A destination that renders the server env file from those values,
   with an `apply:` that restarts Infisical with it.
 
@@ -483,7 +565,7 @@ The commands need:
 1. Logs in as the instance admin and prints the active, staged and
    expiring root-key labels.
 2. Asks Infisical for a new key (it replaces a staged key that no
-   instance started with) and records it in the target file.
+   instance started with) and records it under the node.
 3. Runs `km publish <target> --only <slug>:<secret> --execute` for the
    key, which renders the server env file and restarts Infisical.
 4. Checks that the new key's label is active. The old key becomes
@@ -504,13 +586,13 @@ The commands need:
 3. Logs in again and checks that Infisical signed the new login token
    with the recorded secret, which proves that it runs on that secret;
    if not, it stops. Then it mints a new token for each identity and
-   records each one at once, then publishes `values.services_token` (the
+   records each one at once, then publishes `services_token` (the
    client env file).
 4. Checks that each token km records reads each env of the project,
    then revokes the records that step 1 found live.
 
-After a good run, run `km validate <target>` and commit
-`targets/<target>.yaml`.
+After a good run, run `km validate <target>` and commit the
+credentials file.
 
 Recovery: when a run stops, it exits 1 and names what is left to do.
 A rerun finishes the rotation: it logs in with the password, whichever
@@ -518,9 +600,9 @@ secret the instance runs, and it replaces a staged key. When the key
 that the stopped run recorded is already active, a rerun of
 `rotate-encryption-key` finishes that run (publish, check) and creates
 no new key, so the expiring key stays usable. km records the key's label
-as `_publishers.infisical.root_key_label`, and the label a run saw
-active as `root_key_active`. To go back,
-restore `targets/<target>.yaml` from the credentials repo's history and
+as `root_key_label` under the node, and the label a run saw active as
+`root_key_active`. To go back, restore the credentials file from the
+credentials repo's history and
 run `km publish <target> --only <slug>:<secret> --execute`. Within the
 retention window Infisical starts on the old `ENCRYPTION_KEY`; with the
 old `AUTH_SECRET`, the old tokens work again until they are revoked.
@@ -531,15 +613,14 @@ Two rotations of one target at once are not handled.
 `km validate <target> [<env>…]` answers a single question: is the
 target in a valid state? Three gates run in order:
 
-1. **Schema** — no `*.yaml` sits below a subdirectory of
-   `<project>/<directories.manifests>/` (each is named), and every
-   manifest the target lists parses, has the required keys, references resolve (every `producer:`
+1. **Schema** — every manifest the target lists parses, has the
+   required keys, references resolve (every `producer:`
    and `publishers.<name>:` resolves via the loader), and each
    publisher's own `validate()` accepts its section.
 2. **Freshness** — every rotation group's `last_rotated` is non-null
    and within `max_age_days`.
 3. **Publication** — read back through the same destinations
-   `km publish` writes through (with the per-target values overlaid):
+   `km publish` writes through:
    every secret in `secrets:` matches the same value at every address
    it declares, for the given envs (default: every env the target
    accepts), and no destination holds a secret no manifest declares.

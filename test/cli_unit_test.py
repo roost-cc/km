@@ -15,7 +15,7 @@ def test_find_config_walks_up_to_nearest(tmp_path: Path) -> None:
     inner = outer / "mid" / "inner"
     inner.mkdir(parents=True)
     outer_cfg = outer / "config.yaml"
-    outer_cfg.write_text("{}")
+    outer_cfg.write_text("schema: 1\n")
 
     assert find_config(inner) == outer_cfg
 
@@ -24,9 +24,9 @@ def test_find_config_prefers_closest_match(tmp_path: Path) -> None:
     outer = tmp_path / "outer"
     inner = outer / "mid" / "inner"
     inner.mkdir(parents=True)
-    (outer / "config.yaml").write_text("{}")
+    (outer / "config.yaml").write_text("schema: 1\n")
     inner_cfg = inner / "config.yaml"
-    inner_cfg.write_text("{}")
+    inner_cfg.write_text("schema: 1\n")
 
     assert find_config(inner) == inner_cfg
 
@@ -108,6 +108,7 @@ def test_validate_parses_target_and_envs(capsys) -> None:
 
 def _project(tmp_path: Path) -> Path:
     (tmp_path / "config.yaml").write_text(
+        "schema: 1\n"
         "environments: [dev, test]\n"
         "targets:\n"
         "  local:\n"

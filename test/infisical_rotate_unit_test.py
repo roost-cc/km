@@ -2,8 +2,8 @@
 
 Over an in-memory instance (``_fake_infisical.FakeAdmin``). ``km
 publish`` is replaced by a recorder that, on an executed publish of a
-master key's slot, restarts the fake instance on the keys the target file
-now holds, as the target's render and ``apply`` would.
+master key, restarts the fake instance on the keys the credentials
+manifest now holds, as the target's render and ``apply`` would.
 """
 
 from __future__ import annotations
@@ -14,34 +14,42 @@ from pathlib import Path
 
 import pytest
 import yaml
-from _fake_infisical import FakeAdmin
+from _fake_infisical import CREDENTIALS, FakeAdmin, bind, credentials_manifest, recorded
 
-from km import targets as targets_mod
+from km import refs
 from km.commands import _infisical, _publish
 from km.infisical import TokenRecord
 from km.publishers.infisical import InfisicalPublisher
 
-KEY_SLOT = "infisical-server:encryption_key"
-SECRET_SLOT = "infisical-server:auth_secret"
-SERVICES_SLOT = "infisical:secret_manager_token"
+KEY_SLOT = "infisical/t:encryption_key"
+SECRET_SLOT = "infisical/t:auth_secret"
+SERVICES_SLOT = "infisical/t:services_token"
 
-CONFIG = f"""project: demo
+CONFIG = """schema: 1
+project: demo
 environments: [dev, test]
 targets:
   t:
-    manifests: [m]
+    manifests: {manifests}
     destinations:
       - publisher: infisical
         host: http://x
         envs: [dev, test]
-{{admin_email}}        values:
-          project_id: infisical:secret_manager_project
-          services_token: {SERVICES_SLOT}
-{{key_slots}}"""
-
-KEY_SLOTS = f"""          encryption_key: {KEY_SLOT}
-          auth_secret: {SECRET_SLOT}
+{admin_email}        credentials: {credentials}
 """
+
+
+def _config(
+    *,
+    admin_email: str = "        admin_email: admin@example.com\n",
+    manifests: str = "[m, infisical/t]",
+    credentials: str = CREDENTIALS,
+) -> str:
+    return CONFIG.format(admin_email=admin_email, manifests=manifests, credentials=credentials)
+
+
+def _manifest(proj: Path) -> Path:
+    return proj / "manifests" / "infisical" / "t.yaml"
 
 
 class _Publish:
@@ -65,7 +73,7 @@ class _Publish:
             self.fail.discard((only, args.execute))
             return 1
         if args.execute and only in (KEY_SLOT, SECRET_SLOT) and self.restart:
-            server = targets_mod.load(self.proj, "targets", "t").manifests["infisical-server"]
+            server = recorded(_manifest(self.proj))
             self.admin.restart(
                 encryption_key=server["encryption_key"], auth_secret=server["auth_secret"]
             )
@@ -80,16 +88,15 @@ def rig(tmp_path: Path, monkeypatch):
     """A project whose target `t` is one infisical destination over a fake
     instance that ensure set up, with its master keys recorded."""
     proj = tmp_path / "proj"
-    for d in ("manifests", "runbooks", "targets"):
+    for d in ("manifests", "runbooks"):
         (proj / d).mkdir(parents=True)
-    (proj / "config.yaml").write_text(
-        CONFIG.format(admin_email="        admin_email: admin@example.com\n", key_slots=KEY_SLOTS)
-    )
+    (proj / "config.yaml").write_text(_config())
     (proj / "runbooks" / "r.md").write_text("# r\n")
     (proj / "manifests" / "m.yaml").write_text(
         "service: m\nsecrets: {a: A}\nrotation:\n  runbook: r.md\n  groups:\n"
         "    g: {max_age_days: 0, producer: static, secrets: [{name: a}]}\n"
     )
+    manifest = credentials_manifest(proj)
     admin = FakeAdmin()
     monkeypatch.setattr(InfisicalPublisher, "_admin", lambda self, token: admin.session(token))
     monkeypatch.setattr(
@@ -102,20 +109,16 @@ def rig(tmp_path: Path, monkeypatch):
             "admin_email": "admin@example.com",
             "org_name": "Roost",
             "project_name": "roost",
-            "values": {
-                "project_id": "infisical:secret_manager_project",
-                "services_token": SERVICES_SLOT,
-            },
+            "credentials": CREDENTIALS,
         }
     )
-    tv = targets_mod.load(proj, "targets", "t")
-    pub.target_name, pub.target_values = "t", tv
+    pub.target_name = "t"
+    bind(pub, proj)
     pub._admin = lambda token: admin  # type: ignore[method-assign]
     pub.ensure(env="dev", manifests=[], dry_run=False)
     admin.projects["proj-1"].add("test")
-    targets_mod.update(
-        tv,
-        manifests={"infisical-server": {"encryption_key": "key-0", "auth_secret": "secret-0"}},
+    refs.Loader(proj).file(manifest).write(
+        {"/secrets/encryption_key": "key-0", "/secrets/auth_secret": "secret-0"}
     )
     admin.calls.clear()
     recorder = _Publish(admin, proj)
@@ -134,20 +137,10 @@ def _run(proj: Path, command: str, *, execute: bool) -> int:
     )
 
 
-def _target(proj: Path) -> targets_mod.TargetValues:
-    return targets_mod.load(proj, "targets", "t")
-
-
 def _recorded_tokens(proj: Path) -> dict[str, str]:
-    """Each token the target file records (a target may lack admin_token)."""
-    tv = _target(proj)
-    state = tv.publishers["infisical"]
-    tokens = {"admin_token": state["admin_token"]} if "admin_token" in state else {}
-    return {
-        **tokens,
-        "token": state["token"],
-        "services_token": tv.manifests["infisical"]["secret_manager_token"],
-    }
+    """Each token the manifest records (it may lack admin_token)."""
+    secrets = recorded(_manifest(proj))
+    return {k: secrets[k] for k in ("admin_token", "token", "services_token") if k in secrets}
 
 
 # --- rotate-encryption-key ---
@@ -156,7 +149,7 @@ def _recorded_tokens(proj: Path) -> dict[str, str]:
 def test_encryption_key_dry_run_changes_nothing(rig, capsys) -> None:
     proj, admin, recorder = rig
     admin.expiring, admin.keys["label-old"] = "label-old", "key-old"
-    before = (proj / "targets" / "t.yaml").read_bytes()
+    before = _manifest(proj).read_bytes()
 
     assert _run(proj, "rotate-encryption-key", execute=False) == 0
 
@@ -165,7 +158,7 @@ def test_encryption_key_dry_run_changes_nothing(rig, capsys) -> None:
     assert "would remove expiring key label-old" in err
     assert recorder.calls == [(KEY_SLOT, False)]
     assert admin.calls == [] and admin.staged is None
-    assert (proj / "targets" / "t.yaml").read_bytes() == before
+    assert _manifest(proj).read_bytes() == before
 
 
 def test_encryption_key_dry_run_says_it_replaces_a_staged_key(rig, capsys) -> None:
@@ -187,7 +180,7 @@ def test_encryption_key_execute_rotates_records_and_restarts(rig, capsys) -> Non
     assert "root key label-1 is active; label-0 stays usable until" in err
     assert admin.root_key().active_label == "label-1"
     assert admin.root_key().expiring_label == "label-0"
-    assert _target(proj).manifests["infisical-server"]["encryption_key"] == "key-1"
+    assert recorded(_manifest(proj))["encryption_key"] == "key-1"
     assert recorder.calls == [(KEY_SLOT, False), (KEY_SLOT, True)]
     assert "km validate t" in err
 
@@ -204,11 +197,11 @@ def test_encryption_key_execute_names_the_expiring_key_it_removes(rig, capsys) -
 def test_encryption_key_on_an_hsm_instance_changes_nothing(rig, capsys) -> None:
     proj, admin, recorder = rig
     admin.hsm = True
-    before = (proj / "targets" / "t.yaml").read_bytes()
+    before = _manifest(proj).read_bytes()
     assert _run(proj, "rotate-encryption-key", execute=True) == 1
     assert "HSM" in capsys.readouterr().err
     assert recorder.calls == [(KEY_SLOT, False)] and admin.active == "label-0"
-    assert (proj / "targets" / "t.yaml").read_bytes() == before
+    assert _manifest(proj).read_bytes() == before
 
 
 # --- rotate-auth-secret ---
@@ -216,7 +209,7 @@ def test_encryption_key_on_an_hsm_instance_changes_nothing(rig, capsys) -> None:
 
 def test_auth_secret_dry_run_changes_nothing(rig, capsys) -> None:
     proj, admin, recorder = rig
-    before = (proj / "targets" / "t.yaml").read_bytes()
+    before = _manifest(proj).read_bytes()
 
     assert _run(proj, "rotate-auth-secret", execute=False) == 0
 
@@ -226,7 +219,7 @@ def test_auth_secret_dry_run_changes_nothing(rig, capsys) -> None:
     assert "identity 'services' (services_token) and revoke its 1 old token record(s)" in err
     assert recorder.calls == [(SECRET_SLOT, False), (SERVICES_SLOT, False)]
     assert admin.calls == [] and admin.auth_secret == "secret-0"
-    assert (proj / "targets" / "t.yaml").read_bytes() == before
+    assert _manifest(proj).read_bytes() == before
 
 
 def test_auth_secret_execute_reissues_every_token(rig, capsys) -> None:
@@ -235,7 +228,7 @@ def test_auth_secret_execute_reissues_every_token(rig, capsys) -> None:
 
     assert _run(proj, "rotate-auth-secret", execute=True) == 0
 
-    secret = _target(proj).manifests["infisical-server"]["auth_secret"]
+    secret = recorded(_manifest(proj))["auth_secret"]
     assert len(base64.b64decode(secret, validate=True)) == 32
     assert admin.auth_secret == secret
     new = _recorded_tokens(proj)
@@ -254,7 +247,7 @@ def test_auth_secret_execute_reissues_every_token(rig, capsys) -> None:
 
 
 def test_auth_secret_skips_a_token_the_target_does_not_record(rig, capsys) -> None:
-    """`local` was set up in the UI: its target file holds no admin_token."""
+    """`local` was set up in the UI: its manifest holds no admin_token."""
     proj, admin, _ = rig
     _drop_state(proj, "admin_token")
     admin_records = admin.live_records("admin-id")
@@ -264,8 +257,7 @@ def test_auth_secret_skips_a_token_the_target_does_not_record(rig, capsys) -> No
     assert "Instance Admin Identity" not in capsys.readouterr().err
 
     assert _run(proj, "rotate-auth-secret", execute=True) == 0
-    state = _target(proj).publishers["infisical"]
-    assert "admin_token" not in state
+    assert "admin_token" not in recorded(_manifest(proj))
     assert admin.live_records("admin-id") == admin_records
     _assert_reissued(proj, admin)
 
@@ -280,7 +272,7 @@ def test_auth_secret_finishes_or_stops_before_any_change_by_record_count(
     admin.records["admin-id"][:0] = [
         TokenRecord(id=f"old-{n}", name="old", revoked=True) for n in range(existing - 1)
     ]
-    before = (proj / "targets" / "t.yaml").read_bytes()
+    before = _manifest(proj).read_bytes()
 
     rc = _run(proj, "rotate-auth-secret", execute=True)
 
@@ -291,7 +283,7 @@ def test_auth_secret_finishes_or_stops_before_any_change_by_record_count(
         assert rc == 1
         assert "200 or more Token Auth token records" in capsys.readouterr().err
         assert recorder.calls == [] and admin.calls == []
-        assert (proj / "targets" / "t.yaml").read_bytes() == before
+        assert _manifest(proj).read_bytes() == before
 
 
 def _fail_call(monkeypatch, obj, name: str, *, at: int) -> None:
@@ -314,7 +306,7 @@ def _fail_call(monkeypatch, obj, name: str, *, at: int) -> None:
         None,  # the run finishes
         # The first mint (admin_token) takes admin-id to 200 records.
         lambda mp, admin, rec: _fail_call(mp, admin, "create_token", at=2),
-        lambda mp, admin, rec: _fail_recording(mp, "secret_manager_token"),
+        lambda mp, admin, rec: _fail_recording(mp, "services_token"),
         lambda mp, admin, rec: rec.fail.add((SERVICES_SLOT, True)),
         lambda mp, admin, rec: _fail_call(mp, InfisicalPublisher, "check_tokens", at=1),
         lambda mp, admin, rec: _fail_call(mp, admin, "revoke_token", at=1),
@@ -338,12 +330,12 @@ def test_auth_secret_rerun_at_the_record_limit_finishes_after_the_hourly_cleanup
     assert len(admin.records["admin-id"]) == 200
     capsys.readouterr()
     calls, published = list(admin.calls), list(recorder.calls)
-    before = (proj / "targets" / "t.yaml").read_bytes()
+    before = _manifest(proj).read_bytes()
 
     assert _run(proj, "rotate-auth-secret", execute=True) == 1
     assert "rerun this command after the next full hour" in capsys.readouterr().err
     assert (admin.calls, recorder.calls) == (calls, published)
-    assert (proj / "targets" / "t.yaml").read_bytes() == before
+    assert _manifest(proj).read_bytes() == before
 
     admin.cleanup()
     assert _run(proj, "rotate-auth-secret", execute=True) == 0, capsys.readouterr().err
@@ -374,56 +366,68 @@ _REAL_PUBLISH = _publish.run
         ("rotate-auth-secret", SERVICES_SLOT),
     ],
 )
-@pytest.mark.parametrize("manifest", ["missing", "unlisted"])
 def test_rotation_rejects_unlisted_manifest_before_write(
-    rig, monkeypatch, capsys, command, slot, manifest
+    rig, monkeypatch, capsys, command, slot
 ) -> None:
-    """The real `km publish` dry run of each slot runs before any change,
-    and refuses a slot whose manifest the target does not list."""
+    """The real `km publish` dry run of each value runs before any change,
+    and refuses a value whose manifest the target does not list."""
     proj, admin, recorder = rig
-    slug, secret = slot.split(":")
-    if manifest == "unlisted":
-        (proj / "manifests" / f"{slug}.yaml").write_text(
-            f"service: {slug}\nsecrets: {{{secret}: ''}}\n"
-        )
+    (proj / "config.yaml").write_text(_config(manifests="[m]"))
     monkeypatch.setattr(
         _publish, "run", lambda args: (_REAL_PUBLISH if args.only == [slot] else recorder)(args)
     )
-    before = (proj / "targets" / "t.yaml").read_bytes()
+    before = _manifest(proj).read_bytes()
 
     assert _run(proj, command, execute=True) != 0
 
     err = capsys.readouterr().err
-    assert slug in err and "nothing changed" in err
+    assert "infisical/t" in err and "nothing changed" in err
     assert admin.calls == [] and (admin.staged, admin.auth_secret) == (None, "secret-0")
     assert all(not execute for _slot, execute in recorder.calls)
-    assert (proj / "targets" / "t.yaml").read_bytes() == before
+    assert _manifest(proj).read_bytes() == before
 
 
 def _drop_state(proj: Path, key: str) -> None:
-    path = proj / "targets" / "t.yaml"
+    path = _manifest(proj)
     data = yaml.safe_load(path.read_text())
-    del data["_publishers"]["infisical"][key]
+    del data["secrets"][key]
     path.write_text(yaml.safe_dump(data))
 
 
 def _no_admin_email(proj: Path) -> None:
-    (proj / "config.yaml").write_text(CONFIG.format(admin_email="", key_slots=KEY_SLOTS))
+    (proj / "config.yaml").write_text(_config(admin_email=""))
 
 
-def _no_key_slots(proj: Path) -> None:
-    (proj / "config.yaml").write_text(
-        CONFIG.format(admin_email="        admin_email: admin@example.com\n", key_slots="")
+def _ref_under_credentials(proj: Path) -> None:
+    """A `$ref` where the command writes; it resolves, so only the write
+    check finds it."""
+    refs.Loader(proj).file(_manifest(proj)).write(
+        {"/secrets/auth_secret": {"$ref": "#/secrets/org_id"}}
     )
+
+
+def _credentials_not_secrets(proj: Path) -> None:
+    """The node is no manifest's `secrets:`: `km publish` cannot render it."""
+    (proj / "config.yaml").write_text(_config(credentials="manifests/infisical/t.yaml#/state"))
 
 
 @pytest.mark.parametrize("command", ["rotate-encryption-key", "rotate-auth-secret"])
 @pytest.mark.parametrize(
     ("break_it", "named"),
     [
-        (_no_key_slots, "config.values."),
-        (lambda proj: _drop_state(proj, "admin_password"), "_publishers.infisical.admin_password"),
-        (lambda proj: _drop_state(proj, "org_id"), "_publishers.infisical.org_id"),
+        (_credentials_not_secrets, "`manifests/infisical/t.yaml#/state/"),
+        (
+            _ref_under_credentials,
+            "`manifests/infisical/t.yaml#/secrets/auth_secret` is a reference",
+        ),
+        (
+            lambda proj: _drop_state(proj, "admin_password"),
+            "`manifests/infisical/t.yaml#/secrets/admin_password`",
+        ),
+        (
+            lambda proj: _drop_state(proj, "org_id"),
+            "`manifests/infisical/t.yaml#/secrets/org_id`",
+        ),
         (_no_admin_email, "config.admin_email"),
         ("mfa", "admin@example.com has MFA"),
         ("super_admin", "admin@example.com is not an instance admin"),
@@ -436,32 +440,52 @@ def test_each_missing_piece_stops_before_any_change(rig, capsys, command, break_
         user[break_it] = break_it == "mfa"
     else:
         break_it(proj)
-    before = (proj / "targets" / "t.yaml").read_bytes()
+    before = _manifest(proj).read_bytes()
 
     for execute in (False, True):
         assert _run(proj, command, execute=execute) == 1
         assert named in capsys.readouterr().err
 
     assert recorder.calls == [] and admin.calls == []
-    assert (proj / "targets" / "t.yaml").read_bytes() == before
+    assert _manifest(proj).read_bytes() == before
     assert (admin.active, admin.auth_secret) == ("label-0", "secret-0")
+
+
+@pytest.mark.parametrize("command", ["rotate-encryption-key", "rotate-auth-secret"])
+def test_a_target_with_two_infisical_destinations_is_refused(rig, capsys, command) -> None:
+    """Each infisical destination names its own credentials node, so a
+    target may publish to two instances; the rotate commands rotate one."""
+    proj, admin, recorder = rig
+    second = (
+        "      - publisher: infisical\n        host: http://y\n        envs: [dev]\n"
+        "        credentials: manifests/infisical/t.yaml#/other\n"
+    )
+    (proj / "config.yaml").write_text(_config() + second)
+    before = _manifest(proj).read_bytes()
+
+    assert _run(proj, command, execute=True) == 2
+
+    err = capsys.readouterr().err
+    assert "more than one infisical destination (0:infisical, 1:infisical)" in err
+    assert recorder.calls == [] and admin.calls == []
+    assert _manifest(proj).read_bytes() == before
 
 
 # --- recovery: a rerun after a failure finishes the rotation ---
 
 
 def _fail_recording(monkeypatch, key: str) -> None:
-    real = targets_mod.update
+    """The first write of ``key`` under the credentials node fails."""
+    real = refs.File.write
     failures = [key]
 
-    def update(values, *, manifests=None, publishers=None):
-        keys = {k for body in (manifests or {}).values() for k in body}
-        if failures and failures[0] in keys:
+    def write(self, changes, **kw):
+        if failures and any(p.endswith(f"/{failures[0]}") for p in changes):
             failures.pop()
             raise OSError("disk full")
-        return real(values, manifests=manifests, publishers=publishers)
+        return real(self, changes, **kw)
 
-    monkeypatch.setattr(targets_mod, "update", update)
+    monkeypatch.setattr(refs.File, "write", write)
 
 
 def test_encryption_key_rerun_after_the_record_fails(rig, monkeypatch, capsys) -> None:
@@ -473,7 +497,7 @@ def test_encryption_key_rerun_after_the_record_fails(rig, monkeypatch, capsys) -
 
     assert _run(proj, "rotate-encryption-key", execute=True) == 0
     assert (admin.active, admin.staged, admin.expiring) == ("label-2", None, "label-0")
-    assert _target(proj).manifests["infisical-server"]["encryption_key"] == "key-2"
+    assert recorded(_manifest(proj))["encryption_key"] == "key-2"
 
 
 def test_encryption_key_rerun_after_the_publish_fails(rig, capsys) -> None:
@@ -598,7 +622,7 @@ def test_auth_secret_stops_when_the_restart_keeps_the_old_secret(rig, capsys) ->
 
     recorder.restart = True
     assert _run(proj, "rotate-auth-secret", execute=True) == 0
-    assert admin.auth_secret == _target(proj).manifests["infisical-server"]["auth_secret"]
+    assert admin.auth_secret == recorded(_manifest(proj))["auth_secret"]
     _assert_reissued(proj, admin)
 
 
@@ -642,7 +666,7 @@ def test_auth_secret_needs_proof_that_infisical_runs_the_recorded_secret(
 
     assert "does not run on the recorded AUTH_SECRET" in capsys.readouterr().err
     assert admin.auth_secret == "secret-0"
-    assert _target(proj).manifests["infisical-server"]["auth_secret"] != "secret-0"
+    assert recorded(_manifest(proj))["auth_secret"] != "secret-0"
     assert not any(c.startswith(("token", "revoke")) for c in admin.calls)
 
 

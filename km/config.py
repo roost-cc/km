@@ -3,16 +3,20 @@
 Each project carries its own ``config.yaml`` at the project root. The
 file holds:
 
+- ``schema:`` — required: the integer number of the layout of
+  ``config.yaml`` and every manifest (F-177 D11). km exits on a missing
+  or unsupported number; :data:`SUPPORTED_SCHEMAS` lists the numbers it
+  reads.
 - ``directories:`` — project-relative paths to ``manifests``,
-  ``producers``, ``publishers``, ``runbooks``, ``templates``, ``targets``
-  (any omitted key inherits the conventional name). ``accounts`` and
-  ``files`` are retired and fail the load.
+  ``producers``, ``publishers``, ``runbooks`` and ``templates`` (any
+  omitted key inherits the conventional name). ``accounts``, ``files``
+  and ``targets`` are retired and fail the load.
 - ``environments:`` — the application's deployment environments
   (``dev``, ``test``, …), declared once.
 - ``targets:`` — named targets, each a mapping
   ``{manifests: [<slug>…], destinations: [...]}`` (F-56 D3). ``manifests``
-  lists the slugs (file stems directly under ``directories.manifests``)
-  the target publishes and validates; each must name a manifest.
+  lists the slugs (paths under ``directories.manifests`` without
+  ``.yaml``, F-177 D14) the target publishes and validates; each must name a manifest.
   ``destinations`` run in the order listed. Each names a ``publisher:``,
   the ``envs:`` it accepts (a subset of ``environments:``) and carries the
   publisher's whole configuration as its remaining keys; nothing is
@@ -27,14 +31,19 @@ The old top-level ``publishers:`` and ``producers:`` sections are a load
 error: their contents moved onto destinations.
 
 String values may reference environment variables via ``$VAR`` or
-``${VAR}``; an undefined variable is a hard error. Each target expands on
-its own: a target that references an unset variable fails only when a
-command names it, so ``local`` still runs without the variables another
-target needs (F-55 D1).
+``${VAR}``; an undefined variable is a hard error. Any value except
+``schema:`` may be a ``$ref`` (F-177 D3); km reads the file through the
+project's :class:`km.refs.Loader` and follows each ``$ref`` after the
+expansion, so a value read through one is never expanded (D8). Each
+target expands and follows its references on its own: a target that
+references an unset variable, or a ``$ref`` km cannot read, fails only
+when a command names it, so ``local`` still runs without the variables
+and files another target needs (F-55 D1).
 """
 
 from __future__ import annotations
 
+import importlib
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,12 +51,17 @@ from typing import Any
 
 import yaml
 
+from km import refs
 from km._envexpand import expand as _expand_env_vars
 from km._envexpand import undefined as _undefined_env_vars
-from km.errors import describe_error, load_yaml
-from km.manifest import TEMPLATE_FILENAMES
+from km.errors import describe_error
+from km.manifest import manifest_files
 
 CONFIG_FILENAME = "config.yaml"
+
+# The layouts of ``config.yaml`` and the manifests that this km reads
+# (F-177 D11). The schema belongs to km; ``schema:`` names one of these.
+SUPPORTED_SCHEMAS = frozenset({1})
 
 DEFAULT_DIRECTORIES: dict[str, str] = {
     "manifests": "manifests",
@@ -55,7 +69,6 @@ DEFAULT_DIRECTORIES: dict[str, str] = {
     "publishers": "publishers",
     "runbooks": "runbooks",
     "templates": "templates",
-    "targets": "targets",
 }
 
 # ``directories:`` keys that no longer exist, with what replaced them.
@@ -65,11 +78,27 @@ RETIRED_DIRECTORIES: dict[str, str] = {
         "rendered files leave the project; each `template_file` destination names "
         "its `root:` (F-56 D4)"
     ),
+    "targets": (
+        "km keeps no target values file and lays nothing over a manifest; what km "
+        "creates on a system is a credential in that instance's manifest (F-177 D13), "
+        "and the infisical destination names it with `credentials:` (F-177 D15)"
+    ),
 }
 
 # Keys of a destination entry that km reads; every other key is the
 # publisher's configuration.
 _DESTINATION_KEYS = frozenset({"publisher", "envs"})
+
+# Built-in publishers whose module (``km.publishers.<name>``) has a
+# ``check_config(config)`` that km runs at load, so a bad destination
+# fails the load rather than the run.
+_LOAD_CHECKS = frozenset(
+    {
+        "template_file",  # where rendered files land (F-56 D4)
+        "cloudflare_worker",  # the retired `<slug>:<secret>` api_token (F-177 D1)
+        "infisical",  # `values:` is retired (F-177 D13)
+    }
+)
 
 _TARGET_KEYS = frozenset({"manifests", "destinations"})
 _TARGET_SHAPE = "`{manifests: [<slug>…], destinations: [...]}`"
@@ -125,7 +154,6 @@ class Directories:
     publishers: str = "publishers"
     runbooks: str = "runbooks"
     templates: str = "templates"
-    targets: str = "targets"
 
 
 @dataclass(frozen=True)
@@ -162,17 +190,21 @@ class LoadedConfig:
     targets: dict[str, Target] = field(default_factory=dict)
     # Producer configuration from ``producer:`` entries of the targets.
     producers: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # Targets that reference unset variables: name → the variables. Not
-    # parsed, and an error only when a command names them.
-    unresolved: dict[str, list[str]] = field(default_factory=dict)
+    # Targets that reference unset variables or a ``$ref`` km cannot
+    # read: name → what is wrong. Not parsed, and an error only when a
+    # command names them.
+    unresolved: dict[str, str] = field(default_factory=dict)
+    # The project's loader (F-177 D8): every reader of a manifest uses it.
+    loader: refs.Loader | None = None
+
+    def __post_init__(self) -> None:
+        if self.loader is None:
+            self.loader = refs.Loader(self.project_dir)
 
     def target(self, name: str) -> Target:
         """Return target ``name``; usage error if undeclared or unresolved."""
         if name in self.unresolved:
-            names = ", ".join(f"${n}" for n in self.unresolved[name])
-            sys.stderr.write(
-                f"config {self.path}: target {name!r}: undefined env var(s): {names}\n"
-            )
+            sys.stderr.write(f"config {self.path}: target {name!r}: {self.unresolved[name]}\n")
             raise SystemExit(2)
         if name not in self.targets:
             declared = ", ".join(sorted([*self.targets, *self.unresolved])) or "(none)"
@@ -223,8 +255,10 @@ def _fail(path: Path, msg: str) -> None:
 
 def load(config_path: str | Path) -> LoadedConfig:
     path = Path(config_path).resolve()
+    loader = refs.Loader(path.parent)
+    file = loader.file(path)
     try:
-        raw = load_yaml(yaml.safe_load, path.read_text(encoding="utf-8"))
+        raw = file.written()
     except OSError as e:
         sys.stderr.write(f"Failed to read config from {path}: {describe_error(e)}\n")
         raise SystemExit(2) from e
@@ -235,6 +269,7 @@ def load(config_path: str | Path) -> LoadedConfig:
         raw = {}
     if not isinstance(raw, dict):
         _fail(path, "top-level must be a mapping")
+    _check_schema(raw, path)
 
     retired = [k for k in ("publishers", "producers") if k in raw]
     if retired:
@@ -248,9 +283,16 @@ def load(config_path: str | Path) -> LoadedConfig:
         )
 
     raw = _expand_env_vars(raw, "config", skip_keys=frozenset({"targets"}))
+    try:
+        raw = {
+            k: v if k == "targets" else file.resolve(v, refs.join_pointer((str(k),)))
+            for k, v in raw.items()
+        }
+    except refs.RefError as e:
+        _fail(path, describe_error(e))
     project_dir = path.parent
 
-    raw_targets, unresolved = _expand_targets(raw.get("targets"))
+    raw_targets, unresolved = _read_targets(raw.get("targets"), file)
     directories = _parse_directories(raw.get("directories"), path)
     environments = _parse_environments(raw.get("environments"), path)
     targets, producers = _parse_targets(
@@ -258,7 +300,7 @@ def load(config_path: str | Path) -> LoadedConfig:
         environments,
         path,
         project_dir,
-        _manifest_slugs(project_dir / directories.manifests),
+        set(manifest_files(project_dir / directories.manifests)),
     )
 
     return LoadedConfig(
@@ -269,25 +311,56 @@ def load(config_path: str | Path) -> LoadedConfig:
         targets=targets,
         producers=producers,
         unresolved=unresolved,
+        loader=loader,
     )
 
 
-def _expand_targets(raw: Any) -> tuple[Any, dict[str, list[str]]]:
-    """Expand each target's ``$VAR`` references on its own.
+def _check_schema(raw: dict, path: Path) -> None:
+    """Exit 2 unless ``schema:`` is one of :data:`SUPPORTED_SCHEMAS`, as an
+    integer; it is read before anything else of the file."""
+    supported = ", ".join(str(n) for n in sorted(SUPPORTED_SCHEMAS))
+    if "schema" not in raw:
+        _fail(path, f"schema: is required; km supports: {supported}")
+    got = raw["schema"]
+    if refs.is_ref(got):
+        _fail(
+            path,
+            f"`{path.name}#/schema` is a `$ref`; km reads `schema:` before it follows "
+            f"any reference, so write the number (km supports: {supported})",
+        )
+    if not isinstance(got, int) or isinstance(got, bool) or got not in SUPPORTED_SCHEMAS:
+        _fail(path, f"schema: {got!r} is not supported; km supports: {supported}")
 
-    A target that references an unset variable is left out of the returned
-    mapping and listed, with its variables, in the second value.
+
+def _read_targets(raw: Any, file: refs.File) -> tuple[Any, dict[str, str]]:
+    """Expand each target's ``$VAR`` references, then follow its ``$ref``
+    references, on its own.
+
+    A target that references an unset variable or a ``$ref`` that does not
+    resolve is left out of the returned mapping and listed, with what is
+    wrong, in the second value. When ``targets:`` itself is a ``$ref``,
+    the targets are read through it as written, and a failure fails the
+    load.
     """
+    if refs.is_ref(raw):
+        try:
+            return file.read("/targets"), {}
+        except refs.RefError as e:
+            _fail(file.path, describe_error(e))
     if not isinstance(raw, dict):
         return raw, {}
     out: dict[Any, Any] = {}
-    unresolved: dict[str, list[str]] = {}
+    unresolved: dict[str, str] = {}
     for tname, body in raw.items():
         names = _undefined_env_vars(body)
         if names:
-            unresolved[tname] = names
-        else:
-            out[tname] = _expand_env_vars(body, f"config.targets.{tname}")
+            unresolved[tname] = "undefined env var(s): " + ", ".join(f"${n}" for n in names)
+            continue
+        expanded = _expand_env_vars(body, f"config.targets.{tname}")
+        try:
+            out[tname] = file.resolve(expanded, refs.join_pointer(("targets", str(tname))))
+        except refs.RefError as e:
+            unresolved[tname] = describe_error(e)
     return out, unresolved
 
 
@@ -320,17 +393,6 @@ def _parse_environments(raw: Any, path: Path) -> list[str]:
     if len(set(raw)) != len(raw):
         _fail(path, "`environments:` lists an environment twice")
     return list(raw)
-
-
-def _manifest_slugs(manifests_dir: Path) -> set[str]:
-    """The slugs of the manifests directly under ``manifests_dir``."""
-    if not manifests_dir.is_dir():
-        return set()
-    return {
-        f.stem
-        for f in manifests_dir.glob("*.yaml")
-        if f.is_file() and f.name not in TEMPLATE_FILENAMES
-    }
 
 
 def _parse_targets(
@@ -415,12 +477,9 @@ def _parse_targets(
             config = _resolve_relative_paths(
                 {k: v for k, v in entry.items() if k not in _DESTINATION_KEYS}, project_dir
             )
-            if pub == "template_file":
-                # Where rendered files land is checked at load (F-56 D4).
-                from km.publishers.template_file import check_config
-
+            if pub in _LOAD_CHECKS:
                 try:
-                    check_config(config)
+                    importlib.import_module(f"km.publishers.{pub}").check_config(config)
                 except ValueError as e:
                     _fail(path, f"{where}: {describe_error(e)}")
             destinations.append(

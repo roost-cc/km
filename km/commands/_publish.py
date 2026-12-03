@@ -8,10 +8,8 @@ accepts is published.
 
 The run, in order:
 
-1. Load every manifest the target lists and overlay its per-target values
-   (``targets/<target>.yaml``, F-54 Decision Q1). A manifest that fails
-   to parse, or a target value no manifest declares, stops the run
-   before anything is written.
+1. Load every manifest the target lists. A manifest that fails to parse
+   stops the run before anything is written.
 2. Resolve the selection: exactly one of ``--all`` (every secret of
    every manifest; writing everything is always said out loud) or
    ``--only <slug>[:<name>]``, repeatable (F-54 Decision S2, resolved by
@@ -22,14 +20,17 @@ The run, in order:
    ``base64_32``, ``ed25519`` producer) is minted into its manifest; any
    other empty secret (``static``, ``interactive``, a vendor producer,
    no group) fails the publish naming manifest and secret, before any
-   write: only a human or the vendor can produce it. Overlaid names are
-   never minted.
+   write: only a human or the vendor can produce it. A value that a
+   destination's ensure records (:meth:`Publisher.provides`) is neither
+   minted nor an error.
 4. Per destination, in the target's order, per env:
    ``ensure`` → ``publish`` (every selected manifest, the selected
    names) → ``apply``, the last only when the publish wrote something
-   to that destination for that env and no write there failed. Each
-   ensure holds the target's lock (:func:`km.targets.ensuring`), so two
-   runs on one target never both create one resource.
+   to that destination for that env and no write there failed.
+5. After each ensure, read the run's manifests again. An ensure records
+   what it creates in a manifest (F-177 D13), and another run may have
+   recorded values too, so a secret may have changed: the destinations
+   before that one publish the changed names again.
 
 Dry run by default: nothing is minted into a manifest or written to a
 store, each publisher lists what it would write, and each apply that
@@ -40,25 +41,17 @@ unconditionally (Decision S1).
 from __future__ import annotations
 
 import argparse
-import contextlib
 import datetime as dt
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from km import targets as targets_mod
-from km.commands._manifests import (
-    declared_secrets,
-    manifest_refs,
-    manifest_yaml_files,
-    slug_for,
-    target_secrets,
-    undeclared_target_values,
-)
+from km import refs
+from km.commands._manifests import manifest_refs, manifest_secrets, project_manifests
 from km.config import LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
@@ -92,7 +85,6 @@ class _Manifest:
     slug: str
     parsed: dict
     secrets: dict[str, str]
-    overlaid: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -119,16 +111,17 @@ def _group_of(parsed: Mapping[str, Any]) -> dict[str, tuple[str, dict]]:
 def _load_manifests(
     project: Project,
     cfg: LoadedConfig,
-    target: targets_mod.TargetValues,
     slugs: tuple[str, ...],
 ) -> tuple[list[_Manifest], list[str]]:
     """Load the manifests ``slugs`` names (the target's list)."""
     out: list[_Manifest] = []
     errors: list[str] = []
-    for path in manifest_yaml_files(project, cfg, slugs):
+    for slug, path in project_manifests(project, cfg).items():
+        if slug not in slugs:
+            continue
         rel = path.relative_to(project.dir).as_posix()
         try:
-            parsed = load_manifest(path)
+            parsed = load_manifest(cfg.loader, path)
         except yaml.YAMLError as e:
             errors.append(f"{rel}: YAML parse error: {describe_error(e)}")
             continue
@@ -140,11 +133,9 @@ def _load_manifests(
         if parsed.get("secrets") is not None and not isinstance(parsed.get("secrets"), dict):
             errors.append(f"{rel}: `secrets:` must be a mapping")
             continue
-        slug = slug_for(path, project, cfg)
-        secrets, overlaid = target_secrets(parsed, slug, target)
         out.append(
             _Manifest(
-                path=path, rel=rel, slug=slug, parsed=parsed, secrets=secrets, overlaid=overlaid
+                path=path, rel=rel, slug=slug, parsed=parsed, secrets=manifest_secrets(parsed)
             )
         )
     return out, errors
@@ -160,15 +151,14 @@ def _published_by_target(m: _Manifest, publisher_names: set[str]) -> bool:
 def _plan_mints(
     manifests: list[_Manifest],
     publisher_names: set[str],
-    target_label: str,
     selection: Selection | None = None,
-    provided: set[tuple[str, str]] | frozenset = frozenset(),
+    provided: set[tuple[Path, str]] | frozenset = frozenset(),
 ) -> tuple[list[_Mint], list[str]]:
     """Find the empty selected secrets of every manifest the target publishes.
 
-    ``provided`` names the per-target values a destination's ensure
-    records (an Infisical project id or token): empty until it has run,
-    neither minted nor an error.
+    ``provided`` names, as ``(file path, JSON pointer)``, the values a
+    destination's ensure records (an Infisical project id or token):
+    empty until it has run, neither minted nor an error.
     """
     mints: list[_Mint] = []
     errors: list[str] = []
@@ -184,14 +174,12 @@ def _plan_mints(
                 continue
             if selection is not None and name not in selection[m.slug]:
                 continue
-            if (m.slug, name) in provided:
+            if (m.path.resolve(), refs.join_pointer(("secrets", name))) in provided:
                 continue
             owner = owners.get(name)
             producer = _norm(owner[1].get("producer")) if owner else ""
-            if name in m.overlaid or producer not in GENERATED_PRODUCERS:
-                if name in m.overlaid:
-                    why = f"is empty in the target's values file ({target_label})"
-                elif owner is None:
+            if producer not in GENERATED_PRODUCERS:
+                if owner is None:
                     why = "is empty and in no rotation group"
                 else:
                     why = f"is empty and its producer {owner[1].get('producer')!r} cannot mint it"
@@ -246,6 +234,7 @@ def _mint(mint: _Mint, project: Project, cfg: LoadedConfig, *, dry_run: bool) ->
         last = mint.gdata.get("last_rotated")
         try:
             write_secrets(
+                cfg.loader,
                 m.path,
                 mint.group,
                 values,
@@ -258,21 +247,22 @@ def _mint(mint: _Mint, project: Project, cfg: LoadedConfig, *, dry_run: bool) ->
     return None
 
 
-def _overlay_recorded(
-    values: tuple[tuple[str, str], ...],
-    by_slug: Mapping[str, _Manifest],
-    target: targets_mod.TargetValues,
-) -> dict[Path, set[str]]:
-    """Lay the per-target values an ensure just recorded over the run's
-    manifests; return manifest path → the names that changed."""
+def _reload(manifests: list[_Manifest], cfg: LoadedConfig) -> dict[Path, set[str]]:
+    """Read the run's manifests again through the project's loader and
+    take their new secrets; return manifest path → the names that
+    changed. A file that an ensure wrote through the loader is read
+    again; a ``$ref`` into it is followed again."""
     out: dict[Path, set[str]] = {}
-    for slug, name in values:
-        m = by_slug.get(slug)
-        if m is None:
-            continue
-        m.secrets[name] = (target.manifests.get(slug) or {}).get(name, "")
-        m.overlaid.add(name)
-        out.setdefault(m.path, set()).add(name)
+    for m in manifests:
+        secrets = manifest_secrets(load_manifest(cfg.loader, m.path) or {})
+        changed = {
+            n for n in secrets.keys() | m.secrets.keys() if secrets.get(n) != m.secrets.get(n)
+        }
+        if changed:
+            # In place: the run's ManifestRefs hold this dict.
+            m.secrets.clear()
+            m.secrets.update(secrets)
+            out[m.path] = changed
     return out
 
 
@@ -283,15 +273,10 @@ def run(args: argparse.Namespace) -> int:
     target_cfg = cfg.target(target_name)
     destinations = target_cfg.destinations
     envs = cfg.select_envs(target_name, list(args.envs or []))
-    target = targets_mod.load(project.dir, cfg.directories.targets, target_name)
     dry_run = not args.execute
 
-    manifests, errors = _load_manifests(project, cfg, target, target_cfg.manifests)
-    unlisted = {f.stem for f in manifest_yaml_files(project, cfg)} - set(target_cfg.manifests)
-    if not errors:
-        errors = undeclared_target_values(
-            target, {m.slug: declared_secrets(m.parsed) for m in manifests}, unlisted
-        )
+    manifests, errors = _load_manifests(project, cfg, target_cfg.manifests)
+    unlisted = set(project_manifests(project, cfg)) - set(target_cfg.manifests)
     if errors:
         for e in errors:
             sys.stderr.write(f"error: {e}\n")
@@ -312,7 +297,7 @@ def run(args: argparse.Namespace) -> int:
             return 2
         manifests = [m for m in manifests if m.slug in selection]
 
-    loaded = build_destinations(cfg, project, target)
+    loaded = build_destinations(cfg, project, target_name)
     try:
         load_errors = [
             f"target {target_name!r} destination {ld.destination.label}: {ld.error}"
@@ -326,7 +311,7 @@ def run(args: argparse.Namespace) -> int:
 
         publisher_names = {d.publisher for d in destinations}
         provided = {p for ld in loaded if ld.publisher for p in ld.publisher.provides()}
-        mints, errors = _plan_mints(manifests, publisher_names, target.label, selection, provided)
+        mints, errors = _plan_mints(manifests, publisher_names, selection, provided)
         if errors:
             for e in errors:
                 sys.stderr.write(f"error: {e}\n")
@@ -345,9 +330,8 @@ def run(args: argparse.Namespace) -> int:
         selected_names: dict[Path, set[str] | None] = {
             m.path: (None if selection is None else selection[m.slug]) for m in manifests
         }
-        by_slug = {m.slug: m for m in manifests}
-        # (destination position, names) for each set of per-target values an
-        # ensure recorded: the destinations before it published without them.
+        # (destination position, names) for each set of secrets that changed
+        # with an ensure: the destinations before it published without them.
         recorded: list[tuple[int, dict[Path, set[str]]]] = []
 
         def drive(
@@ -366,17 +350,12 @@ def run(args: argparse.Namespace) -> int:
                 env_refs = [r for r in refs if env in destination_envs(pub, dest, envs, r.section)]
                 sys.stderr.write(
                     f"=== {target_name} [{dest.label}] env={env} "
-                    f"({len(env_refs)} manifest(s)){'' if ensure else ' (new target values)'} ===\n"
+                    f"({len(env_refs)} manifest(s)){'' if ensure else ' (new recorded values)'} ===\n"
                 )
                 if ensure:
-                    # One ensure at a time per target, on values re-read under
-                    # the lock: a concurrent run's creations are seen, not redone.
-                    lock = (
-                        contextlib.nullcontext(set()) if dry_run else targets_mod.ensuring(target)
-                    )
                     try:
-                        with lock as reread:
-                            ensured = pub.ensure(env=env, manifests=env_refs, dry_run=dry_run)
+                        ensured = pub.ensure(env=env, manifests=env_refs, dry_run=dry_run)
+                        changed = {} if dry_run else _reload(manifests, cfg)
                     except Exception as err:  # noqa: BLE001
                         sys.stderr.write(
                             f"  ERROR ensure failed: {describe_error(err)}; skipping publish\n"
@@ -384,11 +363,8 @@ def run(args: argparse.Namespace) -> int:
                         totals["failed"] += 1
                         continue
                     totals["created"] += len(ensured.created)
-                    new_values = tuple(dict.fromkeys((*ensured.values, *sorted(reread))))
-                    if new_values:
-                        recorded.append(
-                            (dest.index, _overlay_recorded(new_values, by_slug, target))
-                        )
+                    if changed:
+                        recorded.append((dest.index, changed))
                     if ensured.failed:
                         totals["failed"] += ensured.failed
                         sys.stderr.write("  ensure incomplete; skipping publish\n")
@@ -438,9 +414,9 @@ def run(args: argparse.Namespace) -> int:
 
         for ld in loaded:
             drive(ld, selected_names, ensure=True)
-        # A destination's ensure may create per-target values (an Infisical
-        # project id, the services' token) that an earlier destination
-        # renders: publish just those names again where they were used.
+        # A destination's ensure may record values (an Infisical project id,
+        # the services' token) that an earlier destination renders: publish
+        # just those names again where they were used.
         for position, names_for in recorded:
             for ld in loaded:
                 if ld.destination.index < position:

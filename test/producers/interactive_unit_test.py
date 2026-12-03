@@ -232,7 +232,7 @@ def test_print_runbook_resolves_via_project_dir(
     # runbooks/<rb>.md, manifest under <project>/vendors/.
     project = tmp_path / "roost"
     (project / "vendors").mkdir(parents=True)
-    (project / "config.yaml").write_text("{}\n")
+    (project / "config.yaml").write_text("schema: 1\n")
     runbooks = project / "runbooks"
     runbooks.mkdir()
     (runbooks / "rotate-vendor-api-key.md").write_text(

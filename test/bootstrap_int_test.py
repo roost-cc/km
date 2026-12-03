@@ -18,8 +18,10 @@ the test is skipped: that is the opt-in.
 
 The Infisical project id and machine-identity token vary per
 developer, so they're sourced from environment variables rather
-than hard-coded, and written into the test project's
-``targets/t.yaml`` (where km reads them, F-54 D4):
+than hard-coded, and written under the infisical destination's
+``credentials:`` node, ``credentials.yaml#/infisical`` in the test
+project (F-177 D13, D15). The token is recorded as both identities'
+token, so ensure touches nothing at instance level:
 
 - ``INFISICAL_TEST_PROJECT_ID`` — workspace id of a throwaway test
   project the developer is willing to write to and clean up.
@@ -55,7 +57,8 @@ if not INFISICAL_HOST:
     pytest.skip("INFISICAL_HOST not set", allow_module_level=True)
 
 
-CONFIG_TEMPLATE = """environments: [dev]
+CONFIG_TEMPLATE = """schema: 1
+environments: [dev]
 targets:
   t:
     manifests: [uuid, base64, passphrase, ed25519]
@@ -63,6 +66,7 @@ targets:
       - publisher: infisical
         host: {host}
         envs: [dev]
+        credentials: credentials.yaml#/infisical
 """
 
 
@@ -178,12 +182,11 @@ def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> Non
     (proj / "runbooks").mkdir()
     (proj / "runbooks" / "r.md").write_text("# stub\n")
     (proj / "config.yaml").write_text(CONFIG_TEMPLATE.format(host=INFISICAL_HOST))
-    (proj / "targets").mkdir()
-    (proj / "targets" / "t.yaml").write_text(
-        "_publishers:\n"
-        "  infisical:\n"
-        f"    project_id: {_require_env('INFISICAL_TEST_PROJECT_ID')}\n"
-        f"    token: {_require_env('INFISICAL_TEST_TOKEN')}\n"
+    (proj / "credentials.yaml").write_text(
+        "infisical:\n"
+        f"  project_id: {_require_env('INFISICAL_TEST_PROJECT_ID')}\n"
+        f"  token: {_require_env('INFISICAL_TEST_TOKEN')}\n"
+        f"  services_token: {_require_env('INFISICAL_TEST_TOKEN')}\n"
     )
 
     for fname, producer, names, fmt in _MANIFESTS:

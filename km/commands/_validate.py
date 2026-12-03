@@ -4,18 +4,21 @@ Only the manifests the target lists are checked, except that every
 manifest's ``login:`` and ``notes:`` are (a login-only manifest belongs
 to no target). Three gates, run in order:
 
-1. **Schema**: no ``*.yaml`` sits below a subdirectory of the manifests
-   directory (a manifest is ``<slug>.yaml`` directly in it, F-56 D1);
-   every listed manifest parses; required keys present;
-   producer/publisher names resolve via the loader; per-publisher
-   ``validate()`` checks pass; every per-target value overlays a secret
-   its manifest declares.
+1. **Schema**: every listed manifest parses; every ``$ref`` in it
+   resolves, none is a mapping key and none is at a secret of a rotation
+   group (F-177 D3, D10); required keys present; producer/publisher
+   names resolve via the loader; per-publisher ``validate()`` checks
+   pass; no destination of the target has a ``$ref`` where its
+   publisher writes, for example under the infisical destination's
+   ``credentials:`` node (F-177 D3, :meth:`Publisher.destination_problems`).
+   When a ``$ref`` of the target in ``config.yaml`` does not resolve,
+   every such ``$ref`` is reported and nothing else is checked.
 2. **Freshness**: every rotation group's ``last_rotated`` is
    non-null and within ``max_age_days``.
 3. **Publication**: read back through every destination of the target
    (the same publishers ``km publish`` writes through), for the given
-   envs (default: every env the target accepts), with the target's
-   per-target values overlaid. Reported in three buckets:
+   envs (default: every env the target accepts). Reported in three
+   buckets:
    ``missing`` (the destination doesn't have the secret at all),
    ``differs`` (it has it but the value diverges from the manifest —
    typically what you see right after ``km rotate`` and before
@@ -43,17 +46,9 @@ from typing import Any
 
 import yaml
 
-from km import targets as targets_mod
-from km.commands._manifests import (
-    declared_secrets,
-    manifest_refs,
-    manifest_yaml_files,
-    nested_manifest_files,
-    slug_for,
-    target_secrets,
-    undeclared_target_values,
-)
-from km.config import LoadedConfig, resolve_config_path
+from km import refs
+from km.commands._manifests import manifest_refs, manifest_secrets, project_manifests
+from km.config import RETIRED_DIRECTORIES, LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
 from km.loader import producer_class, schema_publisher
@@ -161,6 +156,35 @@ def _schema_publisher(
     return schema_publisher(name, project, cfg)
 
 
+def _rotated_ref_errors(file: refs.File, loc: str) -> list[str]:
+    """F-177 D3: one error for each secret of a rotation group that has a
+    ``$ref`` at it or on its path, because `km rotate` writes the secret
+    and a write never follows a ``$ref``. It reads only
+    ``rotation.groups``, each reference in it on its own
+    (:meth:`km.refs.File.read_each`), of the file without its ``$ref``
+    keys (:meth:`km.refs.File.unkeyed`). So a broken ``$ref`` elsewhere
+    in the file or in another group does not hide it."""
+    written = file.unkeyed()
+    try:
+        groups, _ = file.read_each("/rotation/groups", written)  # File.problems reports the errors
+    except refs.RefError:
+        return []  # no groups, or File.problems reports the reference
+    if not isinstance(groups, dict) or not isinstance(written.get("secrets"), Mapping):
+        return []
+    out: list[str] = []
+    for gname, g in groups.items():
+        gsecrets = g.get("secrets") if isinstance(g, dict) else None
+        for s in gsecrets if isinstance(gsecrets, list) else []:
+            sname = s.get("name") if isinstance(s, dict) else s
+            if not isinstance(sname, str) or not sname:
+                continue
+            try:
+                file.check_write(refs.join_pointer(("secrets", sname)), written)
+            except refs.RefError as err:
+                out.append(f"{loc}: group {gname!r} rotates {sname!r}: {describe_error(err)}")
+    return out
+
+
 def _validate_file(
     path: Path,
     project: Project,
@@ -176,8 +200,14 @@ def _validate_file(
     configuration, and otherwise only for resolving.
     """
     errors: list[str] = []
+    loc = path.relative_to(project.dir).as_posix()
+    file = cfg.loader.file(path)
     try:
-        data = load_manifest(path)
+        ref_problems = file.problems()
+        rotated = _rotated_ref_errors(file, loc)
+        if ref_problems:
+            return [*(f"{loc}: {e}" for e in ref_problems), *rotated], None
+        data = load_manifest(cfg.loader, path)
     except yaml.YAMLError as e:
         return [f"{path.name}: YAML parse error: {describe_error(e)}"], None
     except (FileNotFoundError, ValueError) as e:
@@ -185,10 +215,8 @@ def _validate_file(
     if data is None:
         return [f"{path.name}: top-level must be a mapping"], None
 
-    loc = path.relative_to(project.dir).as_posix()
-
-    manifests_dir = (project.dir / cfg.directories.manifests).resolve()
-    errors.extend(f"{loc}: {e}" for e in login_errors(data, manifests_dir))
+    errors.extend(f"{loc}: {e}" for e in login_errors(file))
+    errors.extend(rotated)
 
     secrets = data.get("secrets") or {}
     if not isinstance(secrets, dict):
@@ -411,11 +439,9 @@ def _check_freshness(parsed: dict, manifest_path: Path, project_dir: Path) -> li
 
 
 def _check_publication(
-    parsed_per_file: dict[Path, dict],
+    parsed_per_file: dict[str, tuple[Path, dict]],
     project: Project,
-    cfg: LoadedConfig,
     loaded: list[LoadedDestination],
-    target: targets_mod.TargetValues,
     envs: list[str],
 ) -> tuple[list[MissingRow], list[DiffersRow], list[StoreOnlyRow], list[str]]:
     """Run Publisher.collect() per (destination, env) and split the
@@ -432,10 +458,7 @@ def _check_publication(
     store_only: list[StoreOnlyRow] = []
     reach_errors: list[str] = []
 
-    triples = []
-    for fp, parsed in parsed_per_file.items():
-        secrets, _overlaid = target_secrets(parsed, slug_for(fp, project, cfg), target)
-        triples.append((fp, parsed, secrets))
+    triples = [(fp, parsed, manifest_secrets(parsed)) for fp, parsed in parsed_per_file.values()]
 
     for ld in loaded:
         dest, publisher = ld.destination, ld.publisher
@@ -665,102 +688,116 @@ def _render_json(result: ValidateResult) -> str:
 
 # ---------- orchestration ----------
 
+# Retired directories (``km.config.RETIRED_DIRECTORIES``) that a project
+# may still hold, each with what to do with its contents before deleting
+# it: ``accounts/`` (F-56 D2) and ``targets/`` (F-177 D13).
+_RETIRED_DIRS = {
+    "accounts": "move each login into its manifest's `login:` block ({manifests}/<slug>.yaml)",
+    "targets": (
+        "move each value under its infisical destination's `credentials:` node "
+        "in a manifest under {manifests}/ (F-177 D15)"
+    ),
+}
+
 
 def run(args: argparse.Namespace) -> int:
     cfg = load_config(resolve_config_path(args.config))
     project = load_project(cfg.project_dir)
     target_name: str = args.target
-    target_cfg = cfg.target(target_name)
-    envs = cfg.select_envs(target_name, list(getattr(args, "envs", None) or []))
-    target = targets_mod.load(project.dir, cfg.directories.targets, target_name)
-
-    files = manifest_yaml_files(project, cfg, target_cfg.manifests)
-    unlisted = {f.stem for f in manifest_yaml_files(project, cfg)} - set(target_cfg.manifests)
-
     result = ValidateResult(
         project_name=project.name,
         project_dir=project.dir,
         manifests_dir=cfg.directories.manifests,
-        files_checked=len(files),
+        files_checked=0,
         target=target_name,
-        envs=envs,
     )
+    if target_name in cfg.unresolved:
+        # Report every `$ref` of the config that does not resolve, except
+        # in other targets: their files may be ones this user cannot read.
+        others = [*cfg.targets, *cfg.unresolved]
+        config_errors = cfg.loader.file(cfg.path).problems(
+            skip=[refs.join_pointer(("targets", str(t))) for t in others if t != target_name]
+        )
+        if config_errors:
+            result.schema_errors[cfg.path.name] = [f"{cfg.path.name}: {e}" for e in config_errors]
+            return _report(result, args)
+    target_cfg = cfg.target(target_name)
+    result.envs = cfg.select_envs(target_name, list(getattr(args, "envs", None) or []))
+    envs = result.envs
+
+    all_files = project_manifests(project, cfg)
+    files = {s: fp for s, fp in all_files.items() if s in target_cfg.manifests}
+    unlisted = set(all_files) - set(target_cfg.manifests)
+    result.files_checked = len(files)
 
     # Constructing a destination opens nothing (clients are lazy), so the
     # schema gate can use the target's instances for section checks.
-    loaded = build_destinations(cfg, project, target)
+    loaded = build_destinations(cfg, project, target_name)
     try:
         by_name: dict[str, Publisher] = {}
+        destination_errors: list[str] = []
         for ld in loaded:
             if ld.publisher is not None:
                 by_name.setdefault(ld.destination.publisher, ld.publisher)
+                destination_errors.extend(
+                    f"{cfg.path.name}: target {target_name!r} destination "
+                    f"{ld.destination.label}: {e}"
+                    for e in ld.publisher.destination_problems()
+                )
+        if destination_errors:
+            result.schema_errors[cfg.path.name] = destination_errors
 
-        # `accounts/` was retired (F-56 D2): a login is its manifest's
-        # `login:` block. Report a leftover directory before the
+        # Directories of a retired layout: report a leftover one before the
         # per-manifest checks.
-        if (project.dir / "accounts").is_dir():
-            result.schema_errors["accounts/"] = [
-                "accounts/: the accounts directory is retired; move each login into "
-                f"its manifest's `login:` block ({cfg.directories.manifests}/<slug>.yaml) "
-                "and delete accounts/"
-            ]
+        for name, move in _RETIRED_DIRS.items():
+            if (project.dir / name).is_dir():
+                result.schema_errors[f"{name}/"] = [
+                    f"{name}/: the {name} directory is retired ({RETIRED_DIRECTORIES[name]}); "
+                    f"{move.format(manifests=cfg.directories.manifests)} and delete {name}/"
+                ]
 
-        # A file below a subdirectory has no slug, so no target can list
-        # it: name each one before the per-manifest checks.
-        nested = nested_manifest_files(project, cfg)
-        if nested:
-            result.schema_errors[f"{cfg.directories.manifests}/"] = [
-                f"{fp.relative_to(project.dir).as_posix()}: manifests sit directly under "
-                f"{cfg.directories.manifests}/ (the slug is the file stem); move it to "
-                f"{cfg.directories.manifests}/<slug>.yaml"
-                for fp in nested
-            ]
-
-        parsed_per_file: dict[Path, dict] = {}
-        declared: dict[str, set[str] | None] = {}
-        for fp in files:
+        parsed_per_file: dict[str, tuple[Path, dict]] = {}
+        for slug, fp in files.items():
             rel = fp.relative_to(project.dir).as_posix()
             errors, parsed = _validate_file(fp, project, cfg=cfg, publishers=by_name)
             if errors:
                 result.schema_errors[rel] = errors
-            declared[slug_for(fp, project, cfg)] = (
-                None if parsed is None else declared_secrets(parsed)
-            )
             if parsed is not None and not errors:
-                parsed_per_file[fp] = parsed
+                parsed_per_file[slug] = (fp, parsed)
         # A manifest no target lists (a login-only one) is still read by
-        # `km login`, `km mfa` and `login.from`: its `login:` and `notes:`
-        # are checked whichever target is validated.
-        manifests_dir = (project.dir / cfg.directories.manifests).resolve()
-        for fp in manifest_yaml_files(project, cfg):
-            if fp.stem not in unlisted:
+        # `km login`, `km mfa` and a `$ref` to its `login:`: its `login:`
+        # and `notes:` are checked whichever target is validated. Only
+        # they are read: a `$ref` elsewhere in it is for another target.
+        for slug, fp in all_files.items():
+            if slug not in unlisted:
                 continue
             rel = fp.relative_to(project.dir).as_posix()
+            file = cfg.loader.file(fp)
             try:
-                data = load_manifest(fp)
+                data = file.written()
+                if isinstance(data, dict):
+                    skip = [refs.join_pointer((str(k),)) for k in data if k != "notes"]
+                    problems = file.problems(skip=skip)
             except yaml.YAMLError as e:
                 result.schema_errors[rel] = [f"{rel}: YAML parse error: {describe_error(e)}"]
                 continue
-            except (FileNotFoundError, ValueError) as e:
+            except (OSError, ValueError) as e:
                 result.schema_errors[rel] = [f"{rel}: {describe_error(e)}"]
                 continue
-            if data is None:
+            if not isinstance(data, dict):
                 result.schema_errors[rel] = [f"{rel}: top-level must be a mapping"]
                 continue
-            errors = [f"{rel}: {e}" for e in login_errors(data, manifests_dir)]
+            errors = [f"{rel}: {e}" for e in [*problems, *login_errors(file)]]
             if errors:
                 result.schema_errors[rel] = errors
-        target_errors = undeclared_target_values(target, declared, unlisted)
-        if target_errors:
-            result.schema_errors[target.label] = target_errors
 
         schema_only = bool(getattr(args, "schema_only", False))
         if not schema_only:
-            for fp, parsed in parsed_per_file.items():
+            for fp, parsed in parsed_per_file.values():
                 result.stale.extend(_check_freshness(parsed, fp, project.dir))
 
             missing, differs, store_only, reach = _check_publication(
-                parsed_per_file, project, cfg, loaded, target, envs
+                parsed_per_file, project, loaded, envs
             )
             result.missing.extend(missing)
             result.differs.extend(differs)
@@ -768,7 +805,11 @@ def run(args: argparse.Namespace) -> int:
             result.publication_errors.extend(reach)
     finally:
         close_all(loaded)
+    return _report(result, args)
 
+
+def _report(result: ValidateResult, args: argparse.Namespace) -> int:
+    """Write ``result`` to stdout and give the exit status."""
     as_json = bool(getattr(args, "json", False))
     verbose = bool(getattr(args, "verbose", False))
 

@@ -41,12 +41,56 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import yaml
 
-from km.errors import describe_error, load_yaml
+from km import refs
+from km.errors import describe_error
 
 TEMPLATE_FILENAMES = frozenset({"_template.yaml"})
+
+MANIFEST_SUFFIX = ".yaml"
+
+
+def is_slug(text: Any) -> bool:
+    """True when ``text`` can name a manifest (F-177 D14): ``/``-separated
+    segments, each non-empty and not starting with ``.`` (so no ``..``),
+    no ``\\`` anywhere, and the last segment not the manifest template's
+    name. A slug therefore never reaches outside the manifests directory."""
+    if not isinstance(text, str) or not text or "\\" in text:
+        return False
+    segments = text.split("/")
+    return (
+        all(s and not s.startswith(".") for s in segments)
+        and f"{segments[-1]}{MANIFEST_SUFFIX}" not in TEMPLATE_FILENAMES
+    )
+
+
+def manifest_files(manifests_dir: Path) -> dict[str, Path]:
+    """Every manifest under ``manifests_dir``, at any depth, by slug, in
+    path order. A manifest's slug is its path under ``manifests_dir``
+    without ``.yaml`` (``infisical/local.yaml`` → ``infisical/local``);
+    a file whose path is not a slug (:func:`is_slug`) is not a manifest.
+    This is the one place that maps files to slugs."""
+    if not manifests_dir.is_dir():
+        return {}
+    out: dict[str, Path] = {}
+    for f in sorted(manifests_dir.rglob(f"*{MANIFEST_SUFFIX}")):
+        slug = f.relative_to(manifests_dir).as_posix().removesuffix(MANIFEST_SUFFIX)
+        if f.is_file() and is_slug(slug):
+            out[slug] = f
+    return out
+
+
+def manifest_path(manifests_dir: Path, slug: Any) -> Path | None:
+    """The manifest file for ``slug``, or None when ``slug`` is not a slug
+    (:func:`is_slug`) or names no file; the inverse of
+    :func:`manifest_files` for one slug."""
+    if not is_slug(slug):
+        return None
+    path = manifests_dir / f"{slug}{MANIFEST_SUFFIX}"
+    return path if path.is_file() else None
 
 
 @dataclass(frozen=True)
@@ -144,12 +188,13 @@ def enumerate_secret_addresses(
     return out
 
 
-def _read_manifest_file(file_path: Path) -> dict | None:
-    raw = file_path.read_text(encoding="utf-8")
-    parsed = load_yaml(yaml.safe_load, raw)
-    if parsed is None or not isinstance(parsed, dict):
-        return None
-    return parsed
+def read_manifest(loader: refs.Loader, path: Path) -> Any:
+    """The manifest's data through ``loader``, with no env expansion and
+    every ``$ref`` followed. The file's own load errors propagate as
+    :meth:`km.refs.File.written` gives them, and a ``$ref`` km cannot
+    follow as :class:`km.refs.RefError`."""
+    file = loader.file(path)
+    return file.resolve(file.written())
 
 
 def _iter_yaml_files(project_dir: Path) -> Iterable[Path]:
@@ -165,12 +210,13 @@ def _load_project(project_dir: Path, project_name: str) -> list[ManifestEntry]:
         raise NotADirectoryError(f"project path is not a directory: {project_dir}")
 
     out: list[ManifestEntry] = []
+    loader = refs.Loader(project_dir)
     for file_path in _iter_yaml_files(project_dir):
         try:
-            parsed = _read_manifest_file(file_path)
+            parsed = read_manifest(loader, file_path)
         except yaml.YAMLError as e:
             raise ValueError(f"failed to parse {file_path}: {describe_error(e)}") from e
-        if parsed is None:
+        if not isinstance(parsed, dict):
             continue
 
         upstream = file_path.stem

@@ -12,14 +12,14 @@ from pathlib import Path
 
 import pytest
 import yaml
-from _fake_infisical import FakeAdmin
-from _malformed_yaml import SECRET, TARGETS_FILE_FAILURES, break_targets_file
+from _fake_infisical import CREDENTIALS, FakeAdmin, bind, credentials_manifest, recorded
+from _malformed_yaml import SECRET, YAML_FILE_FAILURES, break_yaml_file
 
-from km import targets as targets_mod
+from km import refs
 from km.errors import describe_error
 from km.infisical import Identity, SecretInfo, SecretMetadata
-from km.publishers import CollectResult, ManifestRef
-from km.publishers.infisical import InfisicalPublisher
+from km.publishers import ManifestRef, infisical
+from km.publishers.infisical import InfisicalPublisher, check_config
 
 
 class _FakeAdapter:
@@ -54,7 +54,7 @@ class _FakeAdapter:
         pass
 
 
-_BASE_CONFIG = {"host": "http://x"}
+_BASE_CONFIG = {"host": "http://x", "credentials": CREDENTIALS}
 
 
 def _pub_with_clients() -> tuple[InfisicalPublisher, dict[str, _FakeAdapter]]:
@@ -79,28 +79,55 @@ def pub_and_adapters():
 # --- construction ---
 
 
-def test_constructor_requires_host() -> None:
+def test_constructor_requires_host_and_credentials() -> None:
     with pytest.raises(ValueError, match="host"):
-        InfisicalPublisher({})
+        InfisicalPublisher({"credentials": CREDENTIALS})
+    for credentials in (None, "", ["a"]):
+        with pytest.raises(ValueError, match=r"config\.credentials is required.*F-177 D15"):
+            InfisicalPublisher({"host": "h", "credentials": credentials})
+    with pytest.raises(ValueError, match="credentials"):
+        InfisicalPublisher({"host": "h"})
 
 
 def test_constructor_rejects_token_and_workspace_in_config() -> None:
-    """km's token and project id are per-target values, not configuration."""
-    with pytest.raises(ValueError, match="targets/<target>.yaml"):
-        InfisicalPublisher({"host": "h", "token": "t"})
+    """km's token and project id are credentials in a manifest, not configuration."""
+    with pytest.raises(ValueError, match="`credentials:` node"):
+        InfisicalPublisher({**_BASE_CONFIG, "token": "t"})
     with pytest.raises(ValueError, match="workspace_id"):
-        InfisicalPublisher({"host": "h", "workspace_id": "ws"})
+        InfisicalPublisher({**_BASE_CONFIG, "workspace_id": "ws"})
 
 
-def test_credentials_come_from_the_target_state() -> None:
+def test_values_is_retired_at_load() -> None:
+    check_config(_BASE_CONFIG)
+    with pytest.raises(ValueError) as err:
+        check_config({**_BASE_CONFIG, "values": {"project_id": "infisical:project"}})
+    assert "`credentials:`" in str(err.value) and "F-177 D13" in str(err.value)
+
+
+def test_credentials_resolve_against_the_config_file_and_stay_in_the_project(
+    tmp_path: Path,
+) -> None:
+    manifest = credentials_manifest(tmp_path, {"project_id": "ws", "token": "t"})
     pub = InfisicalPublisher(_BASE_CONFIG)
-    pub.target_name = "local"
-    with pytest.raises(RuntimeError, match="targets/local.yaml"):
-        pub._client_for("dev")
-    pub.target_state = {"project_id": "ws", "token": "t"}
+    bind(pub, tmp_path)
+    assert pub.location("token") == (manifest.resolve(), ("secrets", "token"))
     client = pub._client_for("dev")
     assert (client.project_id, client.token, client.environment) == ("ws", "t", "dev")
     pub.close()
+    for credentials, problem in (
+        ("../elsewhere.yaml#/secrets", "outside the project directory"),
+        ("manifests/infisical/t.yaml#secrets", "JsonPointerException"),
+    ):
+        with pytest.raises(refs.RefError, match=problem):
+            bind(InfisicalPublisher({**_BASE_CONFIG, "credentials": credentials}), tmp_path)
+
+
+def test_credentials_name_the_node_when_project_id_or_token_is_missing(tmp_path: Path) -> None:
+    credentials_manifest(tmp_path, {"project_id": "ws"})
+    pub = InfisicalPublisher(_BASE_CONFIG)
+    bind(pub, tmp_path)
+    with pytest.raises(RuntimeError, match=r"`manifests/infisical/t\.yaml#/secrets` has no token"):
+        pub._client_for("dev")
 
 
 # --- validate ---
@@ -338,11 +365,9 @@ _ENSURE_CONFIG = {
     "admin_email": "admin@example.com",
     "org_name": "Roost",
     "project_name": "roost",
-    "values": {
-        "project_id": "infisical:secret_manager_project",
-        "services_token": "infisical:secret_manager_token",
-    },
+    "credentials": CREDENTIALS,
 }
+_HOST_ONLY = {"host": "http://x", "credentials": CREDENTIALS}
 
 _REFS = [
     ManifestRef(
@@ -354,19 +379,16 @@ _REFS = [
 
 
 def _ensure_pub(
-    target_file: Path,
+    project: Path,
     admin: FakeAdmin,
     folders: dict[str, _FolderAdapter] | None = None,
     config: Mapping | None = None,
 ) -> InfisicalPublisher:
-    """A publisher for target ``t`` over a fake instance, its state read
-    from ``target_file`` the way the loader does."""
+    """A publisher for target ``t`` over a fake instance, bound to the
+    project at ``project`` the way the loader does."""
     pub = InfisicalPublisher(config or _ENSURE_CONFIG)
-    tv = targets_mod.load(target_file.parent.parent, target_file.parent.name, "t")
     pub.target_name = "t"
-    pub.target_values = tv
-    pub.target_state = tv.publisher_state("infisical")
-    pub.target_file = tv.path
+    bind(pub, project)
     pub._admin = lambda token: admin  # type: ignore[method-assign]
     adapters = folders if folders is not None else {}
 
@@ -378,10 +400,30 @@ def _ensure_pub(
     return pub
 
 
-def test_ensure_from_an_empty_instance_creates_everything(tmp_path: Path) -> None:
-    target_file = tmp_path / "targets" / "t.yaml"
+def _failing_write(monkeypatch, fails_on: list[str], error: Exception) -> list[set[str]]:
+    """Make the first write of a key in ``fails_on`` raise ``error``
+    before it changes the file; return the keys of every write."""
+    real_write = refs.File.write
+    writes: list[set[str]] = []
+
+    def write(self, changes, **kw):
+        keys = {pointer.rsplit("/", 1)[1] for pointer in changes}
+        writes.append(keys)
+        if fails_on and fails_on[0] in keys:
+            fails_on.pop()
+            raise error
+        return real_write(self, changes, **kw)
+
+    monkeypatch.setattr(refs.File, "write", write)
+    return writes
+
+
+def test_ensure_from_an_empty_instance_records_everything_under_credentials(
+    tmp_path: Path,
+) -> None:
+    manifest = credentials_manifest(tmp_path)
     admin = FakeAdmin()
-    pub = _ensure_pub(target_file, admin)
+    pub = _ensure_pub(tmp_path, admin)
     dev = pub.ensure(env="dev", manifests=_REFS, dry_run=False)
     test = pub.ensure(env="test", manifests=_REFS, dry_run=False)
 
@@ -402,21 +444,36 @@ def test_ensure_from_an_empty_instance_creates_everything(tmp_path: Path) -> Non
     assert dev.failed == 0 and test.failed == 0
     assert "env=dev folder /jwt/account" in dev.created
     assert "environment test" in test.created
-    assert set(dev.values) == {
-        ("infisical", "secret_manager_project"),
-        ("infisical", "secret_manager_token"),
-    }
-    assert test.values == ()
 
-    on_disk = yaml.safe_load(target_file.read_text())
-    state = on_disk["_publishers"]["infisical"]
-    assert state["project_id"] == "proj-1"
-    assert admin.tokens[state["token"]] == "id-km"
-    assert admin.tokens[state["admin_token"]] == "admin-id"
-    assert state["org_id"] == "org-1" and len(state["admin_password"]) == 32
-    assert "services_token" not in state  # it lives where `values:` puts it
-    assert on_disk["infisical"]["secret_manager_project"] == "proj-1"
-    assert admin.tokens[on_disk["infisical"]["secret_manager_token"]] == "id-services"
+    secrets = recorded(manifest)
+    assert set(secrets) == {
+        "admin_password",
+        "admin_token",
+        "org_id",
+        "project_id",
+        "token",
+        "services_token",
+    }
+    assert secrets["project_id"] == "proj-1"
+    assert admin.tokens[secrets["token"]] == "id-km"
+    assert admin.tokens[secrets["admin_token"]] == "admin-id"
+    assert admin.tokens[secrets["services_token"]] == "id-services"
+    assert secrets["org_id"] == "org-1" and len(secrets["admin_password"]) == 32
+    assert yaml.safe_load(manifest.read_text())["service"] == "infisical"
+
+
+def test_ensure_keeps_the_other_keys_and_comments_of_the_manifest(tmp_path: Path) -> None:
+    manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "# the local Infisical\nservice: infisical\nsecrets:\n"
+        "  encryption_key: KEY  # rotated by km infisical\n"
+    )
+    _ensure_pub(tmp_path, FakeAdmin()).ensure(env="dev", manifests=[], dry_run=False)
+    text = manifest.read_text()
+    assert text.startswith("# the local Infisical\n")
+    assert "encryption_key: KEY  # rotated by km infisical\n" in text
+    assert recorded(manifest)["project_id"] == "proj-1"
 
 
 @pytest.mark.parametrize(
@@ -438,40 +495,32 @@ def test_ensure_from_an_empty_instance_creates_everything(tmp_path: Path) -> Non
 def test_ensure_keeps_a_way_back_when_recording_fails_after_the_instance_changed(
     tmp_path: Path, monkeypatch, fails_on, instance_calls, kept, message
 ) -> None:
-    real_update = targets_mod.update
-
-    def update(values, *, manifests=None, publishers=None):
-        if fails_on in ((publishers or {}).get("infisical") or {}):
-            raise OSError("disk full")
-        return real_update(values, manifests=manifests, publishers=publishers)
-
-    monkeypatch.setattr(targets_mod, "update", update)
-    target_file = tmp_path / "targets" / "t.yaml"
+    manifest = credentials_manifest(tmp_path)
+    _failing_write(monkeypatch, [fails_on], OSError("disk full"))
     admin = FakeAdmin()
-    pub = _ensure_pub(target_file, admin)
+    pub = _ensure_pub(tmp_path, admin)
     with pytest.raises(Exception, match=message):
         pub.ensure(env="dev", manifests=_REFS, dry_run=False)
     assert admin.calls == instance_calls
-    on_disk = yaml.safe_load(target_file.read_text()) if target_file.exists() else {}
-    assert set((on_disk.get("_publishers") or {}).get("infisical") or {}) == kept
+    assert set(recorded(manifest)) == kept
 
 
-@pytest.mark.parametrize("failure", TARGETS_FILE_FAILURES)
+@pytest.mark.parametrize("failure", YAML_FILE_FAILURES)
 @pytest.mark.parametrize("site", ["create_project", "rotate_encryption_key"])
-def test_a_targets_file_that_stops_loading_after_a_create_still_names_what_was_not_recorded(
+def test_a_manifest_that_stops_loading_after_a_create_still_names_what_was_not_recorded(
     tmp_path: Path, capsys, failure, site
 ) -> None:
-    """The targets file loaded once, then fails to load when km re-reads it
+    """The manifest loaded once, then fails to load when km reads it again
     to record what the instance just created: km reports what it created,
-    names the file, and quotes no value of it."""
-    target_file = tmp_path / "targets" / "t.yaml"
+    names the node, and quotes no value of the file."""
+    manifest = credentials_manifest(tmp_path)
     admin = FakeAdmin()
-    pub = _ensure_pub(target_file, admin)
+    pub = _ensure_pub(tmp_path, admin)
     if site == "create_project":
         real_create = admin.create_project
 
         def create_project(name: str) -> str:
-            break_targets_file(target_file, failure)
+            break_yaml_file(manifest, failure)
             return real_create(name)
 
         admin.create_project = create_project  # type: ignore[method-assign]
@@ -479,78 +528,56 @@ def test_a_targets_file_that_stops_loading_after_a_create_still_names_what_was_n
             pub.ensure(env="dev", manifests=_REFS, dry_run=False)
         expected = "created project 'roost' (proj-1) on http://x but could not record it in"
     else:
-        break_targets_file(target_file, failure)
+        pub._state()  # the run read the node before
+        break_yaml_file(manifest, failure)
         with pytest.raises(RuntimeError) as caught:
             pub.rotate_encryption_key(admin)
         expected = "Infisical staged root key"
     message = describe_error(caught.value)
     assert expected in message and "could not record it in" in message
-    assert f"RuntimeError: {target_file.resolve()}: " in message
+    assert "`manifests/infisical/t.yaml#/secrets`" in message
     assert SECRET not in message
     assert "error:" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
     "fails_on",
-    ["admin_password", "admin_token", "project_id", "token", "secret_manager_token"],
+    ["admin_password", "admin_token", "project_id", "token", "services_token"],
 )
 def test_ensure_retry_after_a_failed_record_uses_only_recorded_credentials(
     tmp_path: Path, monkeypatch, fails_on
 ) -> None:
-    """A credential km failed to record is not in the run's values either,
-    so the next ensure of the run never goes on with it."""
-    real_update = targets_mod.update
-    failures = [fails_on]
-
-    def replace(_values):
-        raise OSError("disk full")
-
-    def update(values, *, manifests=None, publishers=None):
-        keys = set((publishers or {}).get("infisical") or {})
-        keys |= {k for body in (manifests or {}).values() for k in body}
-        if failures and failures[0] in keys:
-            failures.pop()
-            # The file write itself fails, inside the real update.
-            with monkeypatch.context() as m:
-                m.setattr(targets_mod, "_replace", replace)
-                return real_update(values, manifests=manifests, publishers=publishers)
-        return real_update(values, manifests=manifests, publishers=publishers)
-
-    monkeypatch.setattr(targets_mod, "update", update)
-    target_file = tmp_path / "targets" / "t.yaml"
+    """A credential km failed to record is not in what km reads next, so
+    the next ensure of the run never goes on with it."""
+    manifest = credentials_manifest(tmp_path)
+    _failing_write(monkeypatch, [fails_on], OSError("disk full"))
     admin = FakeAdmin()
-    pub = _ensure_pub(target_file, admin)
-    tv = pub.target_values
-
-    def on_disk() -> tuple[dict, dict]:
-        disk = targets_mod.load(tmp_path, "targets", "t")
-        return disk.manifests, disk.publishers
-
-    def in_memory() -> tuple[dict, dict]:
-        drop = {k: v for k, v in tv.publishers.items() if v}  # _state() may add an empty one
-        return {k: v for k, v in tv.manifests.items() if v}, drop
+    pub = _ensure_pub(tmp_path, admin)
 
     with pytest.raises(Exception):  # noqa: B017
         pub.ensure(env="dev", manifests=_REFS, dry_run=False)
-    assert in_memory() == on_disk()
+    assert pub._state() == recorded(manifest)
+    assert fails_on not in recorded(manifest)
 
+    pub._instance_ensured = False
     try:
         pub.ensure(env="dev", manifests=_REFS, dry_run=False)
     except RuntimeError as err:
         # Without the admin token on record, km cannot reach the instance.
         assert fails_on == "admin_token" and "admin_token" in str(err)
-    assert in_memory() == on_disk()
-    state = on_disk()[1].get("infisical") or {}
-    if state.get("token"):
-        assert admin.tokens[state["token"]] == "id-km"
+    assert pub._state() == recorded(manifest)
+    secrets = recorded(manifest)
+    if secrets.get("token"):
+        assert admin.tokens[secrets["token"]] == "id-km"
 
 
 def test_concurrent_ensure_of_one_instance_creates_and_records_everything_once(
     tmp_path: Path,
 ) -> None:
-    """Two runs ensure one empty instance at once, each inside
-    `targets.ensuring` as `km publish` does: one bootstraps and creates;
-    the other finds it all recorded and uses the same credentials."""
+    """Two runs ensure one empty instance at once, each with its own
+    loader as two km processes have: one bootstraps and creates; the other
+    waits for the lock, finds it all recorded and uses the same
+    credentials."""
     import contextlib
     import threading
 
@@ -562,15 +589,16 @@ def test_concurrent_ensure_of_one_instance_creates_and_records_everything_once(
                 both_checked.wait(timeout=0.5)
             return super().is_initialized()
 
-    target_file = tmp_path / "targets" / "t.yaml"
+    manifest = credentials_manifest(tmp_path)
     admin = _Admin()
-    pubs = [_ensure_pub(target_file, admin) for _ in range(2)]
+    pubs = [_ensure_pub(tmp_path, admin) for _ in range(2)]
+    for pub in pubs:
+        pub._state()  # each run read the empty node before the ensure
     errors: list[BaseException] = []
 
     def run(pub: InfisicalPublisher) -> None:
         try:
-            with targets_mod.ensuring(pub.target_values):
-                pub.ensure(env="dev", manifests=_REFS, dry_run=False)
+            pub.ensure(env="dev", manifests=_REFS, dry_run=False)
         except BaseException as err:  # noqa: BLE001
             errors.append(err)
 
@@ -588,58 +616,43 @@ def test_concurrent_ensure_of_one_instance_creates_and_records_everything_once(
         "identity services",
     ]
     assert len(admin.tokens) == 3  # admin, km, services
-    on_disk = targets_mod.load(tmp_path, "targets", "t")
     for pub in pubs:
-        assert pub.target_values.publishers == on_disk.publishers
-        assert pub.target_values.manifests == on_disk.manifests
+        assert pub._state() == recorded(manifest)
 
 
 def test_a_second_ensure_creates_nothing_and_leaves_the_file_byte_identical(
     tmp_path: Path,
 ) -> None:
-    target_file = tmp_path / "targets" / "t.yaml"
+    manifest = credentials_manifest(tmp_path)
     admin = FakeAdmin()
     folders: dict[str, _FolderAdapter] = {}
-    first = _ensure_pub(target_file, admin, folders)
+    first = _ensure_pub(tmp_path, admin, folders)
     for env in ("dev", "test"):
         first.ensure(env=env, manifests=_REFS, dry_run=False)
-    before = target_file.read_bytes()
+    before = manifest.read_bytes()
     calls = list(admin.calls)
 
-    again = _ensure_pub(target_file, admin, folders)
+    again = _ensure_pub(tmp_path, admin, folders)
     results = [again.ensure(env=env, manifests=_REFS, dry_run=False) for env in ("dev", "test")]
 
     assert [r.created for r in results] == [(), ()]
-    assert [r.values for r in results] == [(), ()]
     assert admin.calls == calls
-    assert target_file.read_bytes() == before
+    assert manifest.read_bytes() == before
 
 
 def test_ensure_half_done_creates_only_the_missing_identity(tmp_path: Path) -> None:
     """Project and km's identity exist; the services identity was never made."""
-    target_file = tmp_path / "targets" / "t.yaml"
-    target_file.parent.mkdir()
+    manifest = credentials_manifest(
+        tmp_path,
+        {"project_id": "proj-1", "token": "km-tok", "admin_token": "admin-tok", "org_id": "org-1"},
+    )
     admin = FakeAdmin(initialized=True)
     admin.projects["proj-1"] = {"dev", "test"}
     admin.identities["id-km"] = Identity(id="id-km", name="km", auth_methods=["token-auth"])
     admin.roles[("proj-1", "id-km")] = ["admin"]
-    target_file.write_text(
-        yaml.safe_dump(
-            {
-                "_publishers": {
-                    "infisical": {
-                        "project_id": "proj-1",
-                        "token": "km-tok",
-                        "admin_token": "admin-tok",
-                        "org_id": "org-1",
-                    }
-                }
-            }
-        )
-    )
     folders = {"dev": _FolderAdapter("dev", {"/jwt", "/jwt/account"})}
-    pub = _ensure_pub(target_file, admin, folders)
-    result = pub.ensure(env="dev", manifests=_REFS, dry_run=False)
+    pub = _ensure_pub(tmp_path, admin, folders)
+    pub.ensure(env="dev", manifests=_REFS, dry_run=False)
 
     assert admin.calls == [
         "identity services",
@@ -647,18 +660,15 @@ def test_ensure_half_done_creates_only_the_missing_identity(tmp_path: Path) -> N
         "member id-services viewer",
         "token id-services",
     ]
-    on_disk = yaml.safe_load(target_file.read_text())
-    assert on_disk["_publishers"]["infisical"]["token"] == "km-tok"
-    assert on_disk["infisical"] == {
-        "secret_manager_project": "proj-1",
-        "secret_manager_token": "tok-id-services-0",
-    }
-    assert ("infisical", "secret_manager_token") in result.values
+    secrets = recorded(manifest)
+    assert secrets["token"] == "km-tok" and secrets["project_id"] == "proj-1"
+    assert secrets["services_token"] == "tok-id-services-0"
 
 
 def test_ensure_reuses_an_identity_whose_token_was_lost(tmp_path: Path) -> None:
-    target_file = tmp_path / "targets" / "t.yaml"
-    target_file.parent.mkdir()
+    manifest = credentials_manifest(
+        tmp_path, {"project_id": "proj-1", "token": "km-tok", "admin_token": "a", "org_id": "o"}
+    )
     admin = FakeAdmin(initialized=True)
     admin.projects["proj-1"] = {"dev"}
     for name, role in (("km", "admin"), ("services", "viewer")):
@@ -666,76 +676,74 @@ def test_ensure_reuses_an_identity_whose_token_was_lost(tmp_path: Path) -> None:
             id=f"id-{name}", name=name, auth_methods=["token-auth"]
         )
         admin.roles[("proj-1", f"id-{name}")] = [role]
-    target_file.write_text(
-        "_publishers:\n  infisical: {project_id: proj-1, token: km-tok, admin_token: a, org_id: o}\n"
-    )
-    pub = _ensure_pub(target_file, admin, config={"host": "http://x"})
+    pub = _ensure_pub(tmp_path, admin, config=_HOST_ONLY)
     pub.ensure(env="dev", manifests=[], dry_run=False)
     assert admin.calls == ["token id-services"]
-    state = yaml.safe_load(target_file.read_text())["_publishers"]["infisical"]
-    assert state["services_token"] == "tok-id-services-0"
+    assert recorded(manifest)["services_token"] == "tok-id-services-0"
 
 
-def test_ensure_on_a_bootstrapped_instance_without_a_target_file_fails(tmp_path: Path) -> None:
-    target_file = tmp_path / "targets" / "t.yaml"
+def test_ensure_on_a_bootstrapped_instance_without_recorded_credentials_fails(
+    tmp_path: Path,
+) -> None:
+    manifest = credentials_manifest(tmp_path)
+    before = manifest.read_bytes()
     admin = FakeAdmin(initialized=True)
-    pub = _ensure_pub(target_file, admin)
+    pub = _ensure_pub(tmp_path, admin)
     with pytest.raises(RuntimeError) as err:
         pub.ensure(env="dev", manifests=_REFS, dry_run=False)
-    assert "'t'" in str(err.value) and str(target_file) in str(err.value)
-    assert "does not exist" in str(err.value)
+    assert "'t'" in str(err.value) and "`manifests/infisical/t.yaml#/secrets`" in str(err.value)
+    assert "already has an admin" in str(err.value) and "admin_token" in str(err.value)
     assert admin.calls == []
-    assert not target_file.exists()
+    assert manifest.read_bytes() == before
 
 
-def test_ensure_on_an_empty_instance_with_an_old_target_file_fails(tmp_path: Path) -> None:
-    """The instance was rebuilt: the file's tokens belong to the old one."""
-    target_file = tmp_path / "targets" / "t.yaml"
-    target_file.parent.mkdir()
-    target_file.write_text(
-        "_publishers:\n  infisical: {project_id: proj-1, token: km-tok, services_token: s}\n"
+def test_ensure_on_an_empty_instance_with_old_credentials_fails(tmp_path: Path) -> None:
+    """The instance was rebuilt: the recorded tokens belong to the old one."""
+    manifest = credentials_manifest(
+        tmp_path, {"project_id": "proj-1", "token": "km-tok", "services_token": "s"}
     )
-    before = target_file.read_bytes()
+    before = manifest.read_bytes()
     admin = FakeAdmin()
-    pub = _ensure_pub(target_file, admin, config={"host": "http://x"})
-    with pytest.raises(RuntimeError, match="belongs to an earlier instance"):
+    pub = _ensure_pub(tmp_path, admin, config=_HOST_ONLY)
+    with pytest.raises(RuntimeError, match="belong to an earlier instance") as err:
         pub.ensure(env="dev", manifests=_REFS, dry_run=False)
-    assert admin.calls == [] and target_file.read_bytes() == before
+    assert "remove project_id, token, services_token" in str(err.value)
+    assert admin.calls == [] and manifest.read_bytes() == before
 
 
 def test_ensure_without_bootstrap_config_names_the_missing_keys(tmp_path: Path) -> None:
-    pub = _ensure_pub(tmp_path / "targets" / "t.yaml", FakeAdmin(), config={"host": "http://x"})
+    credentials_manifest(tmp_path)
+    pub = _ensure_pub(tmp_path, FakeAdmin(), config=_HOST_ONLY)
     with pytest.raises(RuntimeError, match="config.admin_email and config.org_name"):
         pub.ensure(env="dev", manifests=_REFS, dry_run=False)
 
 
 def test_ensure_dry_run_on_an_empty_instance_creates_and_writes_nothing(tmp_path: Path) -> None:
-    target_file = tmp_path / "targets" / "t.yaml"
+    manifest = credentials_manifest(tmp_path)
+    before = manifest.read_bytes()
     admin = FakeAdmin()
-    pub = _ensure_pub(target_file, admin)
+    pub = _ensure_pub(tmp_path, admin)
     dev = pub.ensure(env="dev", manifests=_REFS, dry_run=True)
     test = pub.ensure(env="test", manifests=_REFS, dry_run=True)
     assert admin.calls == [] and not admin.initialized
-    assert not target_file.exists()
+    assert manifest.read_bytes() == before
     assert dev.created[0].startswith("bootstrap instance admin admin@example.com")
     assert "project roost" in dev.created
     assert "env=dev folder /jwt/account" in dev.created
     assert "environment test" in test.created
-    assert dev.values == ()
+
+
+_COMPLETE = {"project_id": "proj-1", "token": "km-tok", "services_token": "s"}
 
 
 def test_ensure_creates_missing_environments_and_folders_top_down(tmp_path: Path) -> None:
-    """A complete target file: no instance-level calls, only env and folders."""
-    target_file = tmp_path / "targets" / "t.yaml"
-    target_file.parent.mkdir()
-    target_file.write_text(
-        "_publishers:\n  infisical: {project_id: proj-1, token: km-tok, services_token: s}\n"
-    )
+    """A complete credentials node: no instance-level calls, only env and folders."""
+    credentials_manifest(tmp_path, _COMPLETE)
     admin = FakeAdmin(initialized=True)
     admin.projects["proj-1"] = {"dev"}
     adapter = _FolderAdapter("dev", {"/jwt"})
-    pub = _ensure_pub(target_file, admin, {"dev": adapter, "test": adapter}, {"host": "http://x"})
-    refs = [
+    pub = _ensure_pub(tmp_path, admin, {"dev": adapter, "test": adapter}, _HOST_ONLY)
+    refs_ = [
         ManifestRef(
             path=Path("m.yaml"),
             secrets={"k": "v", "pub_a": "x"},
@@ -745,32 +753,28 @@ def test_ensure_creates_missing_environments_and_folders_top_down(tmp_path: Path
             },
         )
     ]
-    result = pub.ensure(env="dev", manifests=refs, dry_run=False)
+    result = pub.ensure(env="dev", manifests=refs_, dry_run=False)
     assert adapter.created == ["/oauth", "/jwt/account", "/oauth/google"]
     assert result.failed == 0 and len(result.created) == 3
     assert admin.calls == []
-    again = pub.ensure(env="dev", manifests=refs, dry_run=False)
+    again = pub.ensure(env="dev", manifests=refs_, dry_run=False)
     assert again.created == () and adapter.created == ["/oauth", "/jwt/account", "/oauth/google"]
 
-    dry = pub.ensure(env="test", manifests=refs, dry_run=True)
+    dry = pub.ensure(env="test", manifests=refs_, dry_run=True)
     assert dry.created == (
         "environment test",
         "env=test folder /only",
         "env=test folder /only/test",
     )
     assert admin.calls == []
-    pub.ensure(env="test", manifests=refs, dry_run=False)
+    pub.ensure(env="test", manifests=refs_, dry_run=False)
     assert admin.calls == ["env test"]
 
 
 def test_ensure_dry_run_of_a_new_environment_does_not_read_its_folders(tmp_path: Path) -> None:
     """Infisical answers 404 for folders of an env the project lacks: a dry
     run that would create the env plans every folder instead of listing."""
-    target_file = tmp_path / "targets" / "t.yaml"
-    target_file.parent.mkdir()
-    target_file.write_text(
-        "_publishers:\n  infisical: {project_id: proj-1, token: km-tok, services_token: s}\n"
-    )
+    credentials_manifest(tmp_path, _COMPLETE)
     admin = FakeAdmin(initialized=True)
     admin.projects["proj-1"] = {"dev"}
 
@@ -778,7 +782,7 @@ def test_ensure_dry_run_of_a_new_environment_does_not_read_its_folders(tmp_path:
         def list_folders(self, path: str) -> list[dict[str, str]]:
             raise RuntimeError("Failed to list folders: 404 environment not found")
 
-    pub = _ensure_pub(target_file, admin, {"test": _NoEnv("test", set())}, {"host": "http://x"})
+    pub = _ensure_pub(tmp_path, admin, {"test": _NoEnv("test", set())}, _HOST_ONLY)
     dry = pub.ensure(env="test", manifests=_REFS, dry_run=True)
     assert dry.failed == 0
     assert dry.created == (
@@ -790,86 +794,141 @@ def test_ensure_dry_run_of_a_new_environment_does_not_read_its_folders(tmp_path:
 
 
 def test_ensure_with_root_paths_only_creates_no_folders(tmp_path: Path) -> None:
-    target_file = tmp_path / "targets" / "t.yaml"
-    target_file.parent.mkdir()
-    target_file.write_text(
-        "_publishers:\n  infisical: {project_id: proj-1, token: km-tok, services_token: s}\n"
-    )
+    credentials_manifest(tmp_path, _COMPLETE)
     admin = FakeAdmin(initialized=True)
     admin.projects["proj-1"] = {"dev"}
-    pub = _ensure_pub(target_file, admin, config={"host": "http://x"})
-    refs = [ManifestRef(path=Path("m.yaml"), secrets={"k": "v"}, section={"dev": {"k": "/k"}})]
-    assert pub.ensure(env="dev", manifests=refs, dry_run=False).created == ()
+    pub = _ensure_pub(tmp_path, admin, config=_HOST_ONLY)
+    refs_ = [ManifestRef(path=Path("m.yaml"), secrets={"k": "v"}, section={"dev": {"k": "/k"}})]
+    assert pub.ensure(env="dev", manifests=refs_, dry_run=False).created == ()
 
 
-def test_provides_and_values_config() -> None:
-    assert InfisicalPublisher(_ENSURE_CONFIG).provides() == {
-        ("infisical", "secret_manager_project"),
-        ("infisical", "secret_manager_token"),
-    }
-    assert InfisicalPublisher({"host": "h"}).provides() == set()
-    with pytest.raises(ValueError, match="<manifest slug>:<secret>"):
-        InfisicalPublisher({"host": "h", "values": {"project_id": "nocolon"}})
-    with pytest.raises(ValueError, match="<manifest slug>:<secret>"):
-        InfisicalPublisher({"host": "h", "values": {"project_id": "../outside:id"}})
-    with pytest.raises(ValueError, match="unknown key"):
-        InfisicalPublisher({"host": "h", "values": {"admin_token": "a:b"}})
-
-
-_KEYS_CONFIG = {
-    **_ENSURE_CONFIG,
-    "values": {
-        **_ENSURE_CONFIG["values"],
-        "encryption_key": "infisical-server:encryption_key",
-        "auth_secret": "infisical-server:auth_secret",
-    },
-}
-
-
-def test_provides_leaves_out_the_master_keys() -> None:
+def test_provides_names_what_ensure_records_and_leaves_out_the_master_keys(
+    tmp_path: Path,
+) -> None:
     """Only ensure's values may be empty before a publish: an empty master
     key still fails `km publish`."""
-    assert InfisicalPublisher(_KEYS_CONFIG).provides() == {
-        ("infisical", "secret_manager_project"),
-        ("infisical", "secret_manager_token"),
-    }
+    manifest = credentials_manifest(tmp_path).resolve()
+    pub = InfisicalPublisher(_ENSURE_CONFIG)
+    bind(pub, tmp_path)
+    assert pub.provides() == {
+        (manifest, f"/secrets/{k}")
+        for k in ("admin_password", "admin_token", "org_id", "project_id", "token")
+    } | {(manifest, "/secrets/services_token")}
 
 
-def test_value_location_names_the_missing_slot() -> None:
-    pub = InfisicalPublisher(_KEYS_CONFIG)
-    assert pub.value_location("auth_secret") == ("infisical-server", "auth_secret")
-    pub.target_name = "t"
-    with pytest.raises(RuntimeError, match=r"config\.values\.encryption_key"):
-        InfisicalPublisher(_ENSURE_CONFIG).value_location("encryption_key")
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_ensure_refuses_a_ref_under_credentials_before_the_instance_changes(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    # Bootstrap would succeed and the write of admin_token be refused:
+    # the instance would then hold a credential km never recorded.
+    manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
+    manifest.parent.mkdir(parents=True)
+    text = "secrets:\n  admin_token: {$ref: 'other.yaml#/token'}\n"
+    manifest.write_text(text)
+    admin = FakeAdmin()
+    pub = _ensure_pub(tmp_path, admin)
+    with pytest.raises(RuntimeError) as err:
+        pub.ensure(env="dev", manifests=_REFS, dry_run=dry_run)
+    assert "`manifests/infisical/t.yaml#/secrets/admin_token` is a reference" in str(err.value)
+    assert admin.calls == []
+    assert manifest.read_text() == text
+
+
+@pytest.mark.parametrize(
+    ("written", "problems"),
+    [
+        ({"secrets": {"token": "t"}}, []),
+        ({"secrets": None}, []),
+        (
+            {"secrets": {"token": {"$ref": "other.yaml#/token"}}},
+            [
+                "`manifests/infisical/t.yaml#/secrets/token` is a reference ($ref: other.yaml#/token)"
+            ],
+        ),
+        (
+            {"secrets": {"$ref": "other.yaml#/secrets"}},
+            ["`manifests/infisical/t.yaml#/secrets` is a reference ($ref: other.yaml#/secrets)"]
+            * 10,
+        ),
+    ],
+)
+def test_destination_problems_name_a_ref_at_or_above_a_key_under_credentials(
+    tmp_path: Path, written, problems
+) -> None:
+    """F-177 D3: km writes each key under the node, and a write never
+    follows a `$ref`."""
+    manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(yaml.safe_dump(written))
+    pub = InfisicalPublisher(_ENSURE_CONFIG)
+    bind(pub, tmp_path)
+    found = pub.destination_problems()
+    assert len(found) == len(problems)
+    for message, problem in zip(found, problems, strict=True):
+        assert problem in message
+
+
+_OPERATIONS = {"ensure": infisical._ENSURED, "rotate": infisical._ROTATED}
+
+
+@pytest.mark.parametrize(
+    ("operation", "key"),
+    [(op, key) for op in sorted(_OPERATIONS) for key in (*infisical._RECORDED, "new_key")],
+)
+def test_a_write_under_credentials_records_only_its_operations_keys(
+    tmp_path: Path, operation: str, key: str
+) -> None:
+    """Each key an operation records is one that `provides` (ensure's keys)
+    or `destination_problems` (every key) covers; any other key is refused
+    and nothing is written."""
+    manifest = credentials_manifest(tmp_path)
+    before = manifest.read_text()
+    pub = InfisicalPublisher(_ENSURE_CONFIG)
+    bind(pub, tmp_path)
+    owned = _OPERATIONS[operation]
+    covered = {p for _f, p in pub.provides()} if operation == "ensure" else set()
+    if key not in owned:
+        with pytest.raises(RuntimeError, match=f"{key} is not a key that this operation"):
+            pub._set(owned, {key: "v"})
+        assert manifest.read_text() == before
+        return
+    pub._set(owned, {key: "v"})
+    assert recorded(manifest)[key] == "v"
+    assert operation == "rotate" or f"/secrets/{key}" in covered
+    manifest.write_text(f"secrets:\n  {key}: {{$ref: 'other.yaml#/x'}}\n")
+    assert len(pub.destination_problems()) == 1
 
 
 @pytest.mark.parametrize(
     ("config", "state", "missing"),
     [
+        (_HOST_ONLY, {"admin_password": "pw", "org_id": "org-1"}, ["config.admin_email"]),
         (
-            {"host": "http://x"},
-            {"admin_password": "pw", "org_id": "org-1"},
-            ["config.admin_email"],
+            _ENSURE_CONFIG,
+            {"org_id": "org-1"},
+            ["`manifests/infisical/t.yaml#/secrets/admin_password`"],
         ),
-        (_ENSURE_CONFIG, {"org_id": "org-1"}, ["_publishers.infisical.admin_password"]),
-        (_ENSURE_CONFIG, {"admin_password": "pw"}, ["_publishers.infisical.org_id"]),
         (
-            {"host": "http://x"},
+            _ENSURE_CONFIG,
+            {"admin_password": "pw"},
+            ["`manifests/infisical/t.yaml#/secrets/org_id`"],
+        ),
+        (
+            _HOST_ONLY,
             {},
             [
                 "config.admin_email",
-                "_publishers.infisical.admin_password",
-                "_publishers.infisical.org_id",
+                "`manifests/infisical/t.yaml#/secrets/admin_password`",
+                "`manifests/infisical/t.yaml#/secrets/org_id`",
             ],
         ),
     ],
 )
 def test_admin_login_names_each_missing_piece(tmp_path: Path, config, state, missing) -> None:
-    target_file = tmp_path / "targets" / "t.yaml"
-    target_file.parent.mkdir()
-    target_file.write_text(yaml.safe_dump({"_publishers": {"infisical": state}}))
+    credentials_manifest(tmp_path, state)
     admin = FakeAdmin(initialized=True)
-    pub = _ensure_pub(target_file, admin, config=config)
+    pub = _ensure_pub(tmp_path, admin, config=config)
     with pytest.raises(RuntimeError) as err:
         pub.admin_login()
     for piece in missing:
@@ -880,24 +939,23 @@ def test_admin_login_names_each_missing_piece(tmp_path: Path, config, state, mis
 def test_reissue_tokens_records_each_token_right_after_it_is_minted(
     tmp_path: Path, monkeypatch
 ) -> None:
-    target_file = tmp_path / "targets" / "t.yaml"
+    manifest = credentials_manifest(tmp_path)
     admin = FakeAdmin()
-    pub = _ensure_pub(target_file, admin)
+    pub = _ensure_pub(tmp_path, admin)
     pub.ensure(env="dev", manifests=_REFS, dry_run=False)
     events: list[str] = []
-    real_update, real_create = targets_mod.update, admin.create_token
+    real_write, real_create = refs.File.write, admin.create_token
 
-    def update(values, *, manifests=None, publishers=None):
-        keys = set((publishers or {}).get("infisical") or {})
-        keys |= {k for body in (manifests or {}).values() for k in body}
-        events.append(f"record {','.join(sorted(keys))}")
-        return real_update(values, manifests=manifests, publishers=publishers)
+    def write(self, changes, **kw):
+        keys = sorted(pointer.rsplit("/", 1)[1] for pointer in changes)
+        events.append(f"record {','.join(keys)}")
+        return real_write(self, changes, **kw)
 
     def create_token(identity_id, name):
         events.append(f"mint {identity_id}")
         return real_create(identity_id, name)
 
-    monkeypatch.setattr(targets_mod, "update", update)
+    monkeypatch.setattr(refs.File, "write", write)
     monkeypatch.setattr(admin, "create_token", create_token)
     pub.reissue_tokens(admin, pub.token_plan(admin))
 
@@ -907,71 +965,8 @@ def test_reissue_tokens_records_each_token_right_after_it_is_minted(
         "mint id-km",
         "record token",
         "mint id-services",
-        "record secret_manager_token",
+        "record services_token",
     ]
-    on_disk = targets_mod.load(tmp_path, "targets", "t")
-    state = on_disk.publishers["infisical"]
-    assert {admin.tokens[state[k]] for k in ("admin_token", "token")} == {"admin-id", "id-km"}
-    assert admin.tokens[on_disk.manifests["infisical"]["secret_manager_token"]] == "id-services"
-
-
-@pytest.mark.parametrize(
-    "publishers, rejected",
-    [
-        (["infisical", "infisical"], [1]),
-        (["infisical", "template_file", "infisical"], [2]),
-        (["template_file", "template_file"], []),  # keeps no target state
-        (["infisical"], []),
-    ],
-)
-def test_duplicate_stateful_destinations_have_independent_target_values_or_are_rejected(
-    tmp_path: Path, monkeypatch, publishers: list[str], rejected: list[int]
-) -> None:
-    import argparse
-
-    from km.commands import _publish, _validate
-    from km.config import load as load_config
-    from km.project import load_project
-    from km.publishers._discovery import build_destinations
-
-    lines = ["project: demo", "environments: [dev]", "targets:", "  t:"]
-    lines += ["    manifests: [m]", "    destinations:"]
-    for i, name in enumerate(publishers):
-        host = f", host: 'http://host-{i}'" if name == "infisical" else ", root: ./out"
-        lines.append(f"      - {{publisher: {name}, envs: [dev]{host}}}")
-    (tmp_path / "config.yaml").write_text("\n".join(lines) + "\n")
-    (tmp_path / "manifests").mkdir()
-    (tmp_path / "runbooks").mkdir()
-    (tmp_path / "runbooks" / "r.md").write_text("# r\n")
-    (tmp_path / "manifests" / "m.yaml").write_text(
-        "service: m\nsecrets: {a: A}\nrotation:\n  runbook: r.md\n  groups:\n"
-        "    g: {max_age_days: 0, producer: static, secrets: [{name: a}]}\n"
-    )
-    (tmp_path / "targets").mkdir()
-    (tmp_path / "targets" / "t.yaml").write_text(
-        "_publishers:\n  infisical: {project_id: project-on-0, token: token-from-0}\n"
-    )
-    # The first destination reads back clean: only the rejection turns validate red.
-    monkeypatch.setattr(InfisicalPublisher, "collect", lambda self, **kw: CollectResult([]))
-    cfg = load_config(tmp_path / "config.yaml")
-    target = targets_mod.load(tmp_path, "targets", "t")
-
-    loaded = build_destinations(cfg, load_project(tmp_path), target)
-    assert [i for i, ld in enumerate(loaded) if ld.publisher is None] == rejected
-    for i in rejected:
-        assert "may list it once" in (loaded[i].error or "")
-
-    args = argparse.Namespace(
-        config=str(tmp_path / "config.yaml"),
-        target="t",
-        envs=["dev"],
-        all=True,
-        only=None,
-        execute=True,
-        json=True,
-        schema_only=False,
-        verbose=False,
-    )
-    assert _validate.run(args) == (2 if rejected else 0)  # 2: a destination failed to load
-    if rejected:
-        assert _publish.run(args) == 2
+    secrets = recorded(manifest)
+    assert {admin.tokens[secrets[k]] for k in ("admin_token", "token")} == {"admin-id", "id-km"}
+    assert admin.tokens[secrets["services_token"]] == "id-services"

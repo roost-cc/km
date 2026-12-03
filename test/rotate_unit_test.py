@@ -41,7 +41,7 @@ def _make_project(tmp_path: Path) -> Path:
     """Create a project directory containing a minimal `config.yaml`."""
     proj = tmp_path / "proj"
     proj.mkdir()
-    (proj / "config.yaml").write_text("{}\n")
+    (proj / "config.yaml").write_text("schema: 1\n")
     (proj / "manifests").mkdir()
     return proj
 
@@ -235,14 +235,36 @@ def test_an_unknown_slug_is_a_usage_error_listing_the_slugs(
         assert f"no manifest {slug!r} (have: google, jwt)" in capsys.readouterr().err
 
 
-def test_a_nested_file_is_not_a_slug(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_nested_manifest_rotates_by_its_path_slug(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F-177 D14: `km rotate infisical/local` rotates
+    manifests/infisical/local.yaml, and the batch walk reaches it; the
+    file stem alone names no manifest."""
     proj = _make_project(tmp_path)
-    (proj / "manifests" / "accounts").mkdir()
-    (proj / "manifests" / "accounts" / "apple.yaml").write_text("service: apple\n")
-    for slug in ("apple", "accounts/apple"):
-        with pytest.raises(SystemExit) as e:
-            _rotate.run(_make_args(slug=slug, config=str(_config_path(proj))))
-        assert e.value.code == 2
+    (proj / "manifests" / "infisical").mkdir()
+    manifest = proj / "manifests" / "infisical" / "local.yaml"
+    manifest.write_text(
+        "service: infisical\nsecrets:\n  auth_secret: OLD\nrotation:\n  runbook: r.md\n"
+        "  groups:\n    g:\n      max_age_days: 90\n      last_rotated: null\n"
+        "      producer: uuid\n      secrets:\n        - name: auth_secret\n"
+    )
+
+    def secret() -> str:
+        return yaml.safe_load(manifest.read_text())["secrets"]["auth_secret"]
+
+    with pytest.raises(SystemExit) as e:
+        _rotate.run(_make_args(slug="local", config=str(_config_path(proj))))
+    assert e.value.code == 2
+    assert "no manifest 'local' (have: infisical/local)" in capsys.readouterr().err
+
+    assert _rotate.run(_make_args(config=str(_config_path(proj)))) == 0
+    batch = secret()
+    assert batch not in ("OLD", "")
+
+    rc = _rotate.run(_make_args(slug="infisical/local", config=str(_config_path(proj)), force="g"))
+    assert rc == 0
+    assert secret() not in ("OLD", "", batch)
 
 
 def test_the_slug_resolves_from_anywhere_through_the_config(
@@ -330,6 +352,7 @@ _LOGIN_ONLY = (
     "login:\n"
     "  url: https://appleid.apple.com/\n"
     "  id: me@example.com\n"
+    "  password: {$ref: '#/secrets/password'}\n"
     "notes:\n"
     "  backup_codes: [1, 2]\n"
     "secrets:\n"
@@ -385,7 +408,7 @@ def test_run_single_login_only_manifest_writes_only_the_manifest(
     assert not (proj / "accounts").exists()
 
 
-def test_run_single_login_from_shows_the_referenced_login(
+def test_run_single_login_ref_shows_the_referenced_login(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     proj = _make_project(tmp_path)
@@ -393,7 +416,7 @@ def test_run_single_login_from_shows_the_referenced_login(
     manifest = proj / "manifests" / "apple-api.yaml"
     manifest.write_text(
         "service: apple\n"
-        "login: {from: apple-user}\n"
+        "login: {$ref: 'apple-user.yaml#/login'}\n"
         "secrets:\n"
         "  api_key: OLD\n"
         "rotation:\n"
@@ -422,7 +445,7 @@ def test_run_single_login_from_shows_the_referenced_login(
     ("block", "message"),
     [
         ("account:\n  id: me\n", "`account:` was renamed to `login:`"),
-        ("login:\n  from: nope\n", "`login.from` names no manifest"),
+        ("login:\n  from: nope\n", '`login.from` was replaced by `login: {$ref: "'),
     ],
 )
 def test_run_single_malformed_login_fails_without_writing(
@@ -613,8 +636,9 @@ def test_run_batch_skips_interactive_groups(
 
     monkeypatch.setattr("builtins.input", _no_input)
     monkeypatch.chdir(proj)
-    # Batch rotation reads only manifests/*.yaml: a due group anywhere else
-    # in the project (a nested file, a stray yaml at the root) is left alone.
+    # Batch rotation reads every manifest under manifests/, nested ones
+    # too (F-177 D14): a due group anywhere else in the project (a stray
+    # yaml at the root) is left alone.
     stray = (
         "service: stray\nsecrets:\n  k: null\nrotation:\n  runbook: r.md\n  groups:\n"
         "    g:\n      max_age_days: 30\n      producer: uuid\n      secrets:\n"
@@ -630,7 +654,8 @@ def test_run_batch_skips_interactive_groups(
     assert auto["secrets"]["k"]  # minted
     interactive = yaml.safe_load((proj / "manifests" / "interactive.yaml").read_text())
     assert interactive["secrets"]["api_key"] == "OLD"  # untouched
-    assert (proj / "manifests" / "accounts" / "nested.yaml").read_text() == stray
+    nested = yaml.safe_load((proj / "manifests" / "accounts" / "nested.yaml").read_text())
+    assert nested["secrets"]["k"]  # minted
     assert (proj / "stray.yaml").read_text() == stray
 
 
@@ -709,15 +734,27 @@ def test_rotate_calls_no_publisher(tmp_path: Path, monkeypatch, capsys) -> None:
     assert "km publish <target>" in capsys.readouterr().out
 
 
-def test_rotate_cannot_remove_named_login_secret(tmp_path: Path, capsys) -> None:
-    """S-1692: a rotation that would remove a secret named by
-    `login.id_secret` or `login.password_secret` fails, and the manifest
-    keeps its secrets."""
+@pytest.mark.parametrize(
+    "login",
+    [
+        "{id: {$ref: '#/secrets/key_old'}, password: {$ref: '#/secrets/password_old'}}",
+        # A same-file alias, and a second file's login that reads back.
+        "{$ref: '#/alias'}",
+        "{$ref: 'helper.yaml#/login'}",
+    ],
+)
+def test_remove_rejects_indirect_login_secret_reference(tmp_path: Path, capsys, login: str) -> None:
+    """S-1692, F-177: a rotation that would remove a secret that the
+    effective login reads through a `$ref`, at any hop, fails, and the
+    manifest keeps its secrets."""
     proj = _make_project(tmp_path)
+    (proj / "manifests" / "helper.yaml").write_text(
+        "login: {password: {$ref: 'keys.yaml#/secrets/password_old'}}\n"
+    )
     (proj / "producers").mkdir()
-    (proj / "producers" / "pruning.py").write_text(
+    (proj / "producers" / "login_pruning.py").write_text(
         "from km.producers.contract import Producer, ProduceResult, Secret\n"
-        "class Pruning(Producer):\n"
+        "class LoginPruning(Producer):\n"
         "    def produce(self, entries, ctx):\n"
         "        return ProduceResult(\n"
         "            secrets=(Secret('key_new', 'NEW'),), remove=('key_old', 'password_old')\n"
@@ -726,7 +763,8 @@ def test_rotate_cannot_remove_named_login_secret(tmp_path: Path, capsys) -> None
     manifest = proj / "manifests" / "keys.yaml"
     text = (
         "service: keys\n"
-        "login: {id_secret: key_old, password_secret: password_old}\n"
+        f"login: {login}\n"
+        "alias: {password: {$ref: '#/secrets/password_old'}}\n"
         "secrets:\n"
         "  key_old: ID\n"
         "  password_old: PW\n"
@@ -735,7 +773,7 @@ def test_rotate_cannot_remove_named_login_secret(tmp_path: Path, capsys) -> None
         "  groups:\n"
         "    keys:\n"
         "      max_age_days: 30\n"
-        "      producer: pruning\n"
+        "      producer: login_pruning\n"
         "      secrets:\n"
         "        - name: key_new\n"
     )
@@ -744,3 +782,44 @@ def test_rotate_cannot_remove_named_login_secret(tmp_path: Path, capsys) -> None
     assert rc != 0
     assert manifest.read_text() == text
     assert "cannot remove the secret named by" in capsys.readouterr().err
+
+
+def test_rotate_reads_a_ref_in_secrets_and_publishers_as_plain_data(tmp_path: Path) -> None:
+    """F-177 D3: the producer gets a `$ref` in `secrets:` or `publishers:`
+    as the plain data it names; the rotated secret is written as a value."""
+    proj = _make_project(tmp_path)
+    (proj / "producers").mkdir()
+    (proj / "producers" / "copying.py").write_text(
+        "from km.producers.contract import Producer, Secret\n"
+        "class Copying(Producer):\n"
+        "    def produce(self, entries, ctx):\n"
+        "        path = ctx.manifest['publishers']['infisical']['dev']['copy']\n"
+        "        return [Secret('copy', ctx.current_secrets['shared'] + '|' + path)]\n"
+    )
+    (proj / "shared.yaml").write_text(
+        "s: FROM-SHARED\npublishers:\n  infisical:\n    dev:\n      copy: /keys/copy\n"
+    )
+    manifest = proj / "manifests" / "keys.yaml"
+    manifest.write_text(
+        "service: keys\n"
+        "secrets:\n"
+        "  shared: {$ref: '../shared.yaml#/s'}\n"
+        "  copy: OLD\n"
+        "publishers: {$ref: '../shared.yaml#/publishers'}\n"
+        "rotation:\n"
+        "  runbook: r.md\n"
+        "  groups:\n"
+        "    keys:\n"
+        "      max_age_days: 30\n"
+        "      producer: copying\n"
+        "      secrets:\n"
+        "        - name: copy\n"
+    )
+    rc = _rotate.run(_make_args(slug="keys", config=str(_config_path(proj)), force="keys"))
+    assert rc == 0
+    written = yaml.safe_load(manifest.read_text())
+    assert written["secrets"] == {
+        "shared": {"$ref": "../shared.yaml#/s"},
+        "copy": "FROM-SHARED|/keys/copy",
+    }
+    assert written["publishers"] == {"$ref": "../shared.yaml#/publishers"}

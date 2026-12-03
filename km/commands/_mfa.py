@@ -14,13 +14,11 @@ import sys
 import time
 from collections.abc import Callable
 
-import yaml
-
 from km import clipboard, logins, otp
 from km.config import load as load_config
 from km.config import resolve_config_path
-from km.errors import describe_error, load_yaml
-from km.manifest_io import effective_login
+from km.errors import describe_error
+from km.manifest import manifest_path
 from km.project import resolve_project
 
 _HAS_MFA = logins.has_string("mfa")
@@ -44,24 +42,12 @@ def run(
     manifests_dir = logins.manifests_dir(cfg, project)
 
     slug = args.slug
-    path = logins.manifest_path(manifests_dir, slug)
-    if path is None:
-        return _error(logins.unknown_message(slug, manifests_dir, _HAS_MFA, _KIND))
-
     try:
-        data = load_yaml(yaml.safe_load, path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
-        return _error(f"{path}: cannot read file")
-    except yaml.YAMLError as err:
-        return _error(f"{path}: {describe_error(err)}")
-    if not isinstance(data, dict):
-        return _error(f"{path}: not a YAML mapping")
-    try:
-        login = effective_login(data, manifests_dir)
-    except ValueError as e:
-        return _error(f"{path}: {describe_error(e)}")
+        login = logins.load(cfg.loader, manifests_dir, slug)
+    except logins.LoginError as err:
+        return _error(err.message)
     if login is None or not _HAS_MFA(login):
-        return _error(logins.unknown_message(slug, manifests_dir, _HAS_MFA, _KIND))
+        return _error(logins.unknown_message(cfg.loader, slug, manifests_dir, _HAS_MFA, _KIND))
 
     try:
         code, seconds_left = otp.fresh_totp(
@@ -71,7 +57,7 @@ def run(
             on_wait=lambda remaining: sys.stderr.write(f"waiting {remaining}s for the next code\n"),
         )
     except otp.OTPSecretError as e:
-        return _error(f"{path}: {describe_error(e)}")
+        return _error(f"{manifest_path(manifests_dir, slug)}: {describe_error(e)}")
 
     sys.stdout.write(f"{code}\n")
     sys.stdout.flush()

@@ -375,7 +375,8 @@ rotation:
 def project(repo: Path, tmp_path: Path, log: Path) -> Path:
     remote = tmp_path / "remote"
     (repo / "config.yaml").write_text(
-        f"""environments: [dev]
+        f"""schema: 1
+environments: [dev]
 targets:
   guest:
     manifests: [a, b]
@@ -429,8 +430,8 @@ def test_publish_applies_once_after_every_file_and_validate_reads_back(
     assert [ln.split(":")[0] for ln in lines] == ["transport"] * 4 + ["apply"]
     assert (tmp_path / "remote" / "svc" / "a.dev.env").read_text() == "A=1\n"
     assert (tmp_path / "remote" / "svc" / "b.dev.env").read_text() == "B=1\n"
-    # Nothing rendered landed in the project (targets/ holds per-target values).
-    assert [p for p in _tree(project) if p not in before and "targets" not in p.parts] == []
+    # Nothing rendered landed in the project.
+    assert [p for p in _tree(project) if p not in before] == []
 
     code, out = _validate(project, capsys)
     assert code == 0, out

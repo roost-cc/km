@@ -1,28 +1,34 @@
+# Required: the number of the layout of this file and of every manifest.
+# The schema belongs to km; this km supports 1.
+schema: 1
+
 # Project-relative directories. Omit any key to inherit the convention
-# (manifests/, producers/, publishers/, runbooks/, templates/, targets/).
+# (manifests/, producers/, publishers/, runbooks/, templates/).
 # `accounts` is retired: a login is its manifest's `login:`. `files` is
 # retired: rendered files land under each template_file destination's `root:`.
+# `targets` is retired: km keeps no target values file (F-177 D13).
 directories:
   manifests: manifests
   producers: producers
   publishers: publishers
   runbooks: runbooks
   templates: templates # ${var} templates consumed by template_file live here
-  targets: targets # per-target values: targets/<target>.yaml
 
 # The application's deployment environments, declared once.
 environments: [dev, test]
 
 # Targets: each lists the manifests it publishes (`manifests:`, by slug: the
-# file stem of manifests/<slug>.yaml; required, non-empty, every slug must
+# path of manifests/<slug>.yaml without `.yaml`, such as `infisical/local`
+# for manifests/infisical/local.yaml; required, non-empty, every slug must
 # name a manifest) and an ordered list of `destinations:`. Each destination
 # names a publisher, the environments it accepts, and carries the
 # publisher's whole configuration (nothing is inherited). Destinations run
 # in order. Targets sharing manifests list the same slugs; per-instance
-# values (project ids, tokens) live in targets/<target>.yaml.
+# values (project ids, tokens) live in a manifest of their own, such as
+# manifests/infisical/local.yaml.
 targets:
   local:
-    manifests: [infisical, infisical-server, jwt, postgresql, synapse]
+    manifests: [infisical/local, jwt, postgresql, synapse]
     destinations:
       # Rendered files land under `root` (required; absolute after $VAR
       # expansion, or ./-relative to this file), outside every repo.
@@ -37,15 +43,13 @@ targets:
         admin_email: admin@example.com
         org_name: Example Org
         project_name: example-app
-        # Where `ensure` also records the project id and the services' token,
-        # as per-target manifest values (`<slug>:<secret>`), for templates.
-        values:
-          project_id: infisical:secret_manager_project
-          services_token: infisical:secret_manager_token
-          # Where `km infisical rotate-encryption-key` and `rotate-auth-secret`
-          # record the instance's ENCRYPTION_KEY and AUTH_SECRET.
-          encryption_key: infisical-server:encryption_key
-          auth_secret: infisical-server:auth_secret
+        # Required: the node (`<file>#<JSON pointer>`, relative to this file)
+        # where `ensure` records the instance's credentials (admin_password,
+        # admin_token, org_id, project_id, token, services_token) and where
+        # `km infisical rotate-encryption-key` and `rotate-auth-secret` record
+        # encryption_key, auth_secret and the root key's label. A manifest's
+        # `secrets:` lets templates render them in the same run.
+        credentials: manifests/infisical/local.yaml#/secrets
       - publisher: postgresql
         envs: [dev]
         dev:
@@ -78,7 +82,7 @@ targets:
   # the target), then runs `apply`. Nothing is written locally, and `root`
   # is not allowed.
   staging:
-    manifests: [infisical, jwt, postgresql, synapse]
+    manifests: [jwt, postgresql, synapse]
     destinations:
       - publisher: template_file
         envs: [dev]
@@ -91,3 +95,10 @@ targets:
           - --user
           - restart
           - app-stack
+      # Cloudflare Worker secrets. Any value of this file except `schema:`
+      # may be a `$ref` to a node of another file of the project: here the
+      # API token is a manifest's secret, read as written (no $VAR expansion).
+      - publisher: cloudflare_worker
+        envs: [dev]
+        account_id: 0123456789abcdef0123456789abcdef
+        api_token: { $ref: 'manifests/cloudflare-workers.yaml#/secrets/api_token' }

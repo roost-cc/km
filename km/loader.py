@@ -29,7 +29,6 @@ from km.config import Destination, LoadedConfig
 from km.producers.contract import Producer
 from km.project import Project
 from km.publishers import Publisher
-from km.targets import TargetValues
 
 _KM_DIR = Path(__file__).resolve().parent
 
@@ -128,22 +127,17 @@ def load_publisher(
     destination: Destination,
     project: Project,
     cfg: LoadedConfig,
-    target: TargetValues | None = None,
+    target_name: str | None = None,
 ) -> Publisher:
-    """Construct the publisher for one destination of a target.
+    """Construct the publisher for one destination of target ``target_name``.
 
-    The destination's configuration goes to the constructor; the
-    target's per-instance state (``targets/<target>.yaml``
-    ``_publishers.<name>``) is set afterwards, with the project roots.
+    The destination's configuration goes to the constructor; the target's
+    name and the project roots are set afterwards.
     """
     cls = publisher_class(destination.publisher, project, cfg)
     inst = cls(dict(destination.config))
+    inst.target_name = target_name
     _set_roots(inst, project, cfg)
-    if target is not None:
-        inst.target_name = target.name
-        inst.target_state = target.publisher_state(destination.publisher)
-        inst.target_file = target.path
-        inst.target_values = target
     return inst
 
 

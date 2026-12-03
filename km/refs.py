@@ -1,0 +1,527 @@
+"""References between the files of a credentials project (F-177 D1–D5, D8).
+
+A reference is a mapping with the one key ``$ref``. Its value is an RFC
+3986 URI reference whose fragment is an RFC 6901 JSON Pointer:
+``{$ref: "cloudflare-user.yaml#/login"}``. A relative reference resolves
+against the file it is written in, and ``#/secrets/x`` names a node of
+that same file. :func:`parse_ref` is the one place in km that parses a
+reference string; ``urllib.parse`` and ``jsonpointer`` do the parsing.
+
+A :class:`Loader` holds a project directory and the :class:`File`
+objects it has made. :meth:`File.read` follows a ``$ref`` wherever it
+meets one (at the node a pointer names, inside it, and at any step of
+the path) and returns plain data. :meth:`File.write` changes the file as
+written and never follows a ``$ref``.
+
+Every error is a :class:`RefError`. Its message names files, pointers
+and references, never a value: km cannot tell whether a node that a
+reference names is a secret.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import io
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, NoReturn
+from urllib.parse import unquote, urldefrag, urljoin, urlsplit
+from urllib.request import url2pathname
+
+import yaml
+from jsonpointer import JsonPointer, JsonPointerException
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap
+
+from km import fileio
+from km.errors import describe_error, load_yaml
+
+REF = "$ref"
+
+# The value that deletes a node in File.write. A mapping key that is
+# absent already stays absent.
+DELETE = object()
+
+_UNREAD = object()
+
+
+class RefError(ValueError):
+    """A reference km cannot follow, or a write that would replace one."""
+
+
+def parse_ref(text: str, base: Path) -> tuple[Path, JsonPointer]:
+    """The absolute file path and the pointer that the reference ``text``
+    names, resolved against ``base``, the absolute path of the file the
+    reference is written in. A reference without a fragment names the
+    whole file. Raises :class:`RefError` for a scheme other than
+    ``file``, a host, or a fragment that is not a JSON Pointer."""
+    url, fragment = urldefrag(urljoin(base.as_uri(), text))
+    parts = urlsplit(url)
+    if parts.scheme != "file" or parts.netloc:
+        raise RefError(f"`{text}` names no file on this computer")
+    try:
+        pointer = JsonPointer(unquote(fragment))
+    except JsonPointerException as err:
+        raise RefError(f"`{text}`: {describe_error(err)}") from None
+    return Path(url2pathname(parts.path)), pointer
+
+
+def join_pointer(parts: Iterable[str]) -> str:
+    """The JSON Pointer of ``parts``, each escaped (``a/b`` gives ``/a~1b``)."""
+    return JsonPointer.from_parts(parts).path
+
+
+def is_ref(value: Any) -> bool:
+    """True when ``value`` is a reference: a mapping with a ``$ref`` key."""
+    return isinstance(value, Mapping) and REF in value
+
+
+def _ref_label(value: Mapping) -> str:
+    """The text of the ``$ref`` in ``value``, or a stand-in when it is
+    not a string (then it may be anything, so it is not printed)."""
+    text = value[REF]
+    return f"$ref: {text}" if isinstance(text, str) else "a `$ref` that is not a string"
+
+
+def _drop_ref_keys(node: yaml.Node, parts: tuple[str, ...], seen: set[int] | None = None) -> list:
+    """The parts of each mapping under the composed YAML ``node`` that has
+    a ``$ref`` mapping as a key. Each such key and its value leave the
+    node tree, so the rest of it can be constructed. It works on the
+    composed node tree because PyYAML refuses to load a mapping key at
+    all."""
+    seen = set() if seen is None else seen
+    if id(node) in seen:
+        return []
+    seen.add(id(node))
+    out: list = []
+    if isinstance(node, yaml.MappingNode):
+        kept = []
+        for key, value in node.value:
+            if isinstance(key, yaml.MappingNode) and any(
+                isinstance(k, yaml.ScalarNode) and k.value == REF for k, _ in key.value
+            ):
+                out.append(parts)
+            else:
+                kept.append((key, value))
+            label = key.value if isinstance(key, yaml.ScalarNode) else "?"
+            out.extend(_drop_ref_keys(value, (*parts, label), seen))
+        node.value = kept
+    elif isinstance(node, yaml.SequenceNode):
+        for i, item in enumerate(node.value):
+            out.extend(_drop_ref_keys(item, (*parts, str(i)), seen))
+    return list(dict.fromkeys(out))
+
+
+def _round_trip_yaml() -> YAML:
+    rt = YAML()
+    rt.preserve_quotes = True
+    rt.indent(mapping=2, sequence=4, offset=2)
+    # Avoid the default 80-char wrap — long secrets on a single line are
+    # easier to diff than wrapped ones.
+    rt.width = 4096
+    return rt
+
+
+class Loader:
+    """One project's files. A path outside ``root`` is refused."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root).resolve()
+        self._files: dict[Path, File] = {}
+
+    def file(self, path: str | Path) -> File:
+        """The file object for ``path`` (relative to the project directory,
+        or absolute). It opens nothing until a read or a write."""
+        full = (self.root / path).resolve()
+        if not full.is_relative_to(self.root):
+            raise RefError(f"`{path}` is outside the project directory {self.root}")
+        if full not in self._files:
+            self._files[full] = File(self, full)
+        return self._files[full]
+
+
+class File:
+    """One file of a project. Make it with :meth:`Loader.file`."""
+
+    def __init__(self, loader: Loader, path: Path) -> None:
+        self.loader = loader
+        self.path = path
+        self.label = path.relative_to(loader.root).as_posix()
+        self._data: Any = _UNREAD
+        self._stamp: tuple[int, int, int] | None = None
+
+    def _parsed(self) -> Any:
+        """The file's data as written. It is kept while the file on disk
+        stays the same (inode, modification time and size), so a read sees
+        every completed write, also one through another loader or another
+        km run (:func:`km.fileio.write_replacing` makes a new inode)."""
+        st = self.path.stat()
+        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+        if self._data is _UNREAD or stamp != self._stamp:
+            self._data = load_yaml(yaml.safe_load, self.path.read_text(encoding="utf-8"))
+            self._stamp = stamp
+        return self._data
+
+    def read(self, pointer: str = "") -> Any:
+        """The plain data (a string, number, list or dict) at ``pointer``,
+        with every ``$ref`` on the path and inside the node followed.
+        Each hop resolves against its own file. Raises :class:`RefError`
+        for a cycle, a file km cannot read, a path that names no node, or
+        a malformed ``$ref``."""
+        return self._read(pointer)[0]
+
+    def read_each(self, pointer: str, written: Any = _UNREAD) -> tuple[Any, list[RefError]]:
+        """``(data, errors)``: :meth:`read`, except that a ``$ref`` inside
+        the node that km cannot follow gives None in its place and its
+        error in ``errors``. So one broken reference does not hide another
+        or the values next to it. A ``$ref`` at ``pointer`` or on its path
+        that km cannot follow still raises :class:`RefError`. ``written``,
+        when given, is this file's data to use in place of what is on disk
+        (for example :meth:`unkeyed`)."""
+        return self._read(pointer, None if written is _UNREAD else {self: written}, tolerant=True)
+
+    def _read(
+        self, pointer: str, data: Mapping[File, Any] | None = None, *, tolerant: bool = False
+    ) -> tuple[Any, list[RefError]]:
+        """:meth:`read` (or :meth:`read_each` when ``tolerant``) and the
+        errors kept, with the data of each file in ``data`` used in place
+        of what is on disk."""
+        reader = _Reader(f"{self.label}#{pointer}", tolerant=tolerant, data=data)
+        try:
+            parts = tuple(JsonPointer(pointer).parts)
+        except JsonPointerException as err:
+            reader.fail(describe_error(err))
+        return reader.plain(reader.locate(self, parts)), reader.errors
+
+    def written(self) -> Any:
+        """A copy of the file's data as written: no ``$ref`` followed. The
+        file's own load errors propagate as they are (:class:`OSError`,
+        :class:`UnicodeDecodeError`, :class:`yaml.YAMLError`)."""
+        return copy.deepcopy(self._parsed())
+
+    def resolve(self, value: Any, pointer: str = "") -> Any:
+        """``value`` as plain data, with each ``$ref`` in it replaced by the
+        data it names (:meth:`read` at the reference's own pointer).
+
+        ``value`` is the node at ``pointer`` as written (:meth:`written`),
+        in which the caller may have changed scalars, for example by
+        ``$VAR`` expansion, but not keys or structure. So a caller's change
+        reaches only the file's own values, never one read through a
+        ``$ref``. Raises :class:`RefError` like :meth:`read`."""
+
+        def walk(node: Any, parts: tuple[str, ...]) -> Any:
+            if is_ref(node):
+                return self.read(join_pointer(parts))
+            if isinstance(node, Mapping):
+                return {k: walk(v, (*parts, str(k))) for k, v in node.items()}
+            if isinstance(node, list):
+                return [walk(v, (*parts, str(i))) for i, v in enumerate(node)]
+            return node
+
+        return walk(value, tuple(JsonPointer(pointer).parts))
+
+    def reached(self, pointer: str) -> list[tuple[str, Path, tuple[str, ...]]]:
+        """For each ``$ref`` that a :meth:`read` of ``pointer`` follows, at
+        any hop: ``(label, path, parts)``, where ``label`` names the node
+        and its ``$ref`` text, and ``path`` and ``parts`` name the node the
+        reference reads. A reference km cannot follow ends only its own
+        branch, so the list holds every reference km can reach. No value
+        is returned."""
+        reader = _Reader(f"{self.label}#{pointer}", tolerant=True)
+        with contextlib.suppress(RefError, JsonPointerException):
+            reader.plain(reader.locate(self, tuple(JsonPointer(pointer).parts)))
+        return reader.reached
+
+    def check_write(self, pointer: str, written: Any = _UNREAD) -> None:
+        """Raise :class:`RefError` when :meth:`write` would refuse to set
+        ``pointer`` now: a ``$ref`` is at the node or on its path.
+        ``written`` is as in :meth:`read_each`."""
+        data = self._parsed() if written is _UNREAD else written
+        self._refuse_refs(data, tuple(JsonPointer(pointer).parts), pointer)
+
+    def unkeyed(self) -> Any:
+        """A copy of the file's data as written, without each mapping key
+        that is a ``$ref`` and its value. PyYAML cannot load a mapping
+        used as a key, so this is the data that the file's other checks
+        use; :meth:`problems` reports each such key. Load errors
+        propagate as in :meth:`written`."""
+        return self._unkeyed()[1]
+
+    def _unkeyed(self) -> tuple[list[tuple[str, ...]], Any]:
+        """The parts of each mapping that has a ``$ref`` as a key, and
+        :meth:`unkeyed`."""
+        root = load_yaml(yaml.compose, self.path.read_text(encoding="utf-8"))
+        keys = _drop_ref_keys(root, ())
+        if not keys:
+            return keys, self.written()
+        return keys, load_yaml(yaml.SafeLoader("").construct_document, root)
+
+    def problems(self, skip: Iterable[str] = ()) -> list[str]:
+        """One message for each ``$ref`` of the file that km refuses or
+        cannot read, each naming the file and the pointer; the
+        ``km validate`` check of F-177 D3 and D10. Each ``$ref`` that a
+        reference reads through, also in another file, is checked on its
+        own (:meth:`read_each`). A ``$ref`` used as a
+        mapping key is refused: a ``$ref`` is a value. Nodes at or under a
+        pointer in ``skip`` are not checked. The file's own load errors
+        propagate as in :meth:`written`.
+
+        PyYAML cannot load a mapping used as a key. So the other references
+        are checked on :meth:`unkeyed`."""
+        keys, data = self._unkeyed()
+        skipped = {tuple(JsonPointer(p).parts) for p in skip}
+        out = [
+            f"`{self.label}#{join_pointer(parts)}` has a `$ref` as a key; a `$ref` is a value"
+            for parts in keys
+            if not any(parts[: len(s)] == s for s in skipped)
+        ]
+
+        def walk(node: Any, parts: tuple[str, ...]) -> None:
+            if parts in skipped:
+                return
+            if is_ref(node):
+                try:
+                    _, errors = self._read(join_pointer(parts), {self: data}, tolerant=True)
+                except RefError as err:
+                    errors = [err]
+                out.extend(describe_error(err) for err in errors)
+            elif isinstance(node, Mapping):
+                for k, v in node.items():
+                    walk(v, (*parts, str(k)))
+            elif isinstance(node, list):
+                for i, v in enumerate(node):
+                    walk(v, (*parts, str(i)))
+
+        walk(data, ())
+        return out
+
+    @contextlib.contextmanager
+    def locked(self) -> Iterator[None]:
+        """Hold the lock that :meth:`write` takes, and forget what was read
+        before, so each read in the block sees every write another km run
+        made. A :meth:`write` in the block takes the same lock again
+        (:func:`km.fileio.locked` is re-entrant)."""
+        with fileio.locked([self.path.parent]):
+            self._data = _UNREAD
+            yield
+
+    def write(
+        self,
+        changes: Mapping[str, Any],
+        *,
+        check: Callable[[Any], None] | None = None,
+    ) -> None:
+        """Set the node at each pointer of ``changes`` to its value, or
+        delete it for :data:`DELETE`, in one read, change and write under
+        the lock of the file's directory (:func:`km.fileio.locked`). The
+        write is atomic (:func:`km.fileio.write_replacing`) and keeps
+        comments and key order. A missing or empty mapping on the path of
+        a set is created.
+
+        ``check``, when given, gets the file's data as written, under the
+        lock and before any change; it raises to refuse the write.
+
+        A write never follows a ``$ref``: when one is at a changed node or
+        on its path, nothing is written and the :class:`RefError` names
+        it. A later read of this object sees the new values."""
+        with fileio.locked([self.path.parent]):
+            rt = _round_trip_yaml()
+            data = load_yaml(rt.load, self.path.read_text(encoding="utf-8"))
+            if data is None:
+                # An empty file is an empty mapping, as on the path of a set.
+                data = CommentedMap()
+            planned = [(p, tuple(JsonPointer(p).parts), v) for p, v in changes.items()]
+            for pointer, parts, _ in planned:
+                self._refuse_refs(data, parts, pointer)
+            if check is not None:
+                check(data)
+            for pointer, parts, value in planned:
+                self._change(data, parts, pointer, value)
+            out = io.StringIO()
+            rt.dump(data, out)
+            fileio.write_replacing(self.path, out.getvalue(), mode=None)
+            self._data = _UNREAD
+
+    def _fail(self, pointer: str, problem: str) -> NoReturn:
+        raise RefError(f"cannot write `{self.label}#{pointer}`: {problem}")
+
+    def _refuse_refs(self, data: Any, parts: tuple[str, ...], pointer: str) -> None:
+        """Refuse a ``$ref`` at the node at ``parts`` of ``data`` or on its path."""
+        container = self._container(data, parts, pointer, create=False)
+        if container is not None:
+            _, node = self._lookup(container, parts, pointer)
+            self._refuse_ref(node, parts, pointer)
+
+    def _refuse_ref(self, node: Any, parts: tuple[str, ...], pointer: str) -> None:
+        if is_ref(node):
+            self._fail(
+                pointer,
+                f"`{self.label}#{join_pointer(parts)}` is a reference ({_ref_label(node)}),"
+                " and km never writes through one",
+            )
+
+    def _lookup(self, container: Any, parts: tuple[str, ...], pointer: str) -> tuple[Any, Any]:
+        """``(key, node)`` for the last part of ``parts`` in ``container``,
+        the mapping or list that holds it. ``node`` is None for a key the
+        mapping does not have; a list index must name an item."""
+        part = parts[-1]
+        if isinstance(container, Mapping):
+            return part, container.get(part)
+        if not isinstance(container, list):
+            self._fail(pointer, f"`{join_pointer(parts[:-1])}` is not a mapping or list")
+        try:
+            index = JsonPointer.get_part(container, part)
+        except JsonPointerException as err:
+            self._fail(pointer, describe_error(err))
+        if not isinstance(index, int) or index >= len(container):
+            self._fail(pointer, f"`{join_pointer(parts)}` names no item")
+        return index, container[index]
+
+    def _container(self, data: Any, parts: tuple[str, ...], pointer: str, *, create: bool) -> Any:
+        """The mapping or list that holds the node at ``parts``. Refuses a
+        ``$ref`` on the way. A missing or empty node on the way becomes a
+        mapping when ``create`` is true, and gives None otherwise."""
+        if not parts:
+            self._fail(pointer, "a write names a node, not the whole file")
+        node = data
+        for depth in range(1, len(parts)):
+            self._refuse_ref(node, parts[: depth - 1], pointer)
+            key, child = self._lookup(node, parts[:depth], pointer)
+            if child is None:
+                if not create:
+                    return None
+                child = node[key] = CommentedMap()
+            node = child
+        self._refuse_ref(node, parts[:-1], pointer)
+        return node
+
+    def _change(self, data: Any, parts: tuple[str, ...], pointer: str, value: Any) -> None:
+        container = self._container(data, parts, pointer, create=value is not DELETE)
+        if container is None:
+            return
+        key, _ = self._lookup(container, parts, pointer)
+        if value is not DELETE:
+            container[key] = value
+        elif isinstance(container, list):
+            del container[key]
+        else:
+            container.pop(key, None)
+
+
+@dataclass(frozen=True)
+class _Node:
+    """A node as written, and where it is: its file and its pointer."""
+
+    file: File
+    parts: tuple[str, ...]
+    value: Any
+
+    def __str__(self) -> str:
+        return f"{self.file.label}#{join_pointer(self.parts)}"
+
+
+class _Reader:
+    """One :meth:`File.read`. ``chain`` holds the references being
+    followed, outermost first; a reference met again is a cycle.
+    ``reached`` gets, for each reference followed, its label and the file
+    and parts it names. A ``tolerant`` reader goes on past a child it
+    cannot read and keeps its error in ``errors`` (:meth:`File.reached`,
+    :meth:`File.read_each`). ``data`` holds the data to use for a file in
+    place of what is on disk."""
+
+    def __init__(
+        self,
+        address: str,
+        *,
+        tolerant: bool = False,
+        data: Mapping[File, Any] | None = None,
+    ) -> None:
+        self.address = address
+        self.tolerant = tolerant
+        self.data = data or {}
+        self.chain: list[tuple[_Node, str]] = []
+        self.reached: list[tuple[str, Path, tuple[str, ...]]] = []
+        self.errors: list[RefError] = []
+
+    def fail(self, problem: str) -> NoReturn:
+        via = " → ".join(f"`{node}` ($ref: {text})" for node, text in self.chain)
+        raise RefError(
+            f"cannot read `{self.address}`" + (f" through {via}" if via else "") + f": {problem}"
+        )
+
+    def locate(self, file: File, parts: tuple[str, ...]) -> _Node:
+        """The node at ``parts`` of ``file``, with every ``$ref`` on the
+        way and at the node followed; the node itself is not a ``$ref``."""
+        try:
+            data = self.data[file] if file in self.data else file._parsed()
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
+            self.fail(f"cannot load `{file.label}`: {describe_error(err)}")
+        node = self.follow(_Node(file, (), data))
+        for part in parts:
+            node = self.follow(self.step(node, part))
+        return node
+
+    def step(self, node: _Node, part: str) -> _Node:
+        value = node.value
+        if isinstance(value, Mapping):
+            if part not in value:
+                self.fail(f"`{node}` has no `{part}`")
+            return _Node(node.file, (*node.parts, part), value[part])
+        if not isinstance(value, list):
+            self.fail(f"`{node}` is not a mapping or list")
+        try:
+            index = JsonPointer.get_part(value, part)
+        except JsonPointerException as err:
+            self.fail(describe_error(err))
+        if not isinstance(index, int) or index >= len(value):
+            self.fail(f"`{node}` has no item `{part}`")
+        return _Node(node.file, (*node.parts, part), value[index])
+
+    def follow(self, node: _Node) -> _Node:
+        """``node``, or, when it is a ``$ref``, the node it names."""
+        if not is_ref(node.value):
+            return node
+        others = sorted(str(k) for k in node.value if k != REF)
+        if others:
+            self.fail(f"`{node}`: a `$ref` stands alone (also has: {', '.join(others)})")
+        text = node.value[REF]
+        if not isinstance(text, str):
+            self.fail(f"`{node}`: the value of `$ref` is not a string")
+        seen = any(n.file is node.file and n.parts == node.parts for n, _ in self.chain)
+        self.chain.append((node, text))
+        if seen:
+            self.fail("the references form a cycle")
+        try:
+            path, pointer = parse_ref(text, node.file.path)
+            self.reached.append((f"`{node}` ($ref: {text})", path, tuple(pointer.parts)))
+            file = node.file.loader.file(path)
+        except RefError as err:
+            self.fail(describe_error(err))
+        return self.locate(file, tuple(pointer.parts))
+
+    def plain(self, node: _Node) -> Any:
+        """``node``'s value as new plain data, every ``$ref`` in it followed."""
+        value = node.value
+        if isinstance(value, Mapping):
+            return {k: self._plain_child(node, str(k), v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._plain_child(node, str(i), v) for i, v in enumerate(value)]
+        return value
+
+    def _plain_child(self, node: _Node, part: str, value: Any) -> Any:
+        """The child ``part`` of ``node`` as plain data. The references
+        followed for it leave the chain afterwards: they are not on the
+        path of its siblings. A tolerant reader gives None for a child it
+        cannot read, and keeps the error."""
+        depth = len(self.chain)
+        try:
+            return self.plain(self.follow(_Node(node.file, (*node.parts, part), value)))
+        except RefError as err:
+            if not self.tolerant:
+                raise
+            self.errors.append(err)
+            return None
+        finally:
+            del self.chain[depth:]

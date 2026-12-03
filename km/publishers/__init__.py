@@ -9,9 +9,10 @@ loader picks one by name at dispatch time.
 Constructors receive one destination's configuration (the keys of a
 ``targets.<target>`` entry other than ``publisher`` and ``envs``) and
 are responsible for demarshalling what they need (host, paths, etc.)
-into typed instance state. Per-target state (km's own token for the
-instance, a project id) is not configuration: the loader sets
-:attr:`Publisher.target_state` from ``targets/<target>.yaml``.
+into typed instance state. What a publisher creates on a system and
+its own credentials for it (km's token for the instance, a project id)
+are not configuration: they are credentials in that instance's manifest,
+which the destination's configuration names (F-177 D13, D15).
 
 The contract, in the order ``km publish`` drives it per destination:
 
@@ -90,15 +91,13 @@ class EnsureResult:
     """What :meth:`Publisher.ensure` created (or, in a dry run, would create).
 
     ``created`` holds human-readable labels (``folder /jwt/account``);
-    ``failed`` counts structure that could not be created. ``values``
-    names the per-target values (``(manifest slug, secret)``) ensure
-    recorded in ``targets/<target>.yaml``, so the command can overlay
-    them and re-publish the destinations that ran before this one.
+    ``failed`` counts structure that could not be created. What ensure
+    records goes into a manifest, which ``km publish`` reads again after
+    each ensure.
     """
 
     created: tuple[str, ...] = ()
     failed: int = 0
-    values: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -129,17 +128,8 @@ class Publisher(ABC):
     writes is its destination's configuration (F-56 D4), never the
     project.
 
-    The loader also sets :attr:`target_name` and :attr:`target_state`
-    (this publisher's ``_publishers.<name>`` mapping from
-    ``targets/<target>.yaml``, ``{}`` when absent), and
-    :attr:`target_values`, the run's shared :class:`km.targets.TargetValues`,
-    which a publisher whose ``ensure`` creates per-instance credentials
-    records into with :func:`km.targets.update`.
-
-    :attr:`keeps_target_state` is ``True`` for a publisher whose
-    ``_publishers.<name>`` state names one instance (``infisical``): a
-    target may list it once, since a second destination would share the
-    first one's credentials.
+    The loader also sets :attr:`target_name`, the name of the target the
+    destination belongs to.
 
     :attr:`env_partitioned` is ``False`` for stores with no notion of an
     environment: the commands then drive the publisher
@@ -148,12 +138,8 @@ class Publisher(ABC):
 
     name: str  # subclass declares this as a class attribute
     env_partitioned: bool = True
-    keeps_target_state: bool = False
     templates_root: Path | None = None  # set by km.loader.load_publisher
     target_name: str | None = None  # set by km.loader.load_publisher
-    target_state: Mapping[str, Any] = {}  # set by km.loader.load_publisher
-    target_file: Path | None = None  # set by km.loader.load_publisher
-    target_values: Any = None  # km.targets.TargetValues; set by km.loader.load_publisher
 
     def __init__(self, config: Mapping[str, Any]) -> None:
         # Subclasses that need typed config override this and demarshal.
@@ -233,11 +219,18 @@ class Publisher(ABC):
         """
         return EnsureResult()
 
-    def provides(self) -> set[tuple[str, str]]:
-        """The per-target values (``(manifest slug, secret)``) this
-        destination's :meth:`ensure` records. ``km publish`` does not
-        fail on them being empty before ensure has run. Default: none."""
+    def provides(self) -> set[tuple[Path, str]]:
+        """The values this destination's :meth:`ensure` records, each as
+        ``(file path, JSON pointer)``. ``km publish`` does not fail on a
+        manifest secret among them being empty before ensure has run.
+        Default: none."""
         return set()
+
+    def destination_problems(self) -> list[str]:
+        """Errors in the destination's configuration that only the
+        project's files show, for ``km validate``: for example a ``$ref``
+        where the publisher writes (F-177 D3). Default: none."""
+        return []
 
     def apply(self, *, env: str, dry_run: bool) -> None:
         """Restart or reload what reads this destination for ``env``.

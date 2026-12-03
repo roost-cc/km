@@ -47,17 +47,11 @@ def test_integer_mode_survives_the_write(tmp_path: Path, writer: str, mode: int)
 
 def _write_manifest(path: Path) -> str:
     from km.manifest_io import write_secrets
+    from km.refs import Loader
 
     path.write_text('secrets:\n  key: ""\nrotation:\n  groups:\n    g: {}\n')
-    write_secrets(path, "g", {"key": "new"})
+    write_secrets(Loader(path.parent), path, "g", {"key": "new"})
     return 'key: "new"'
-
-
-def _write_target(path: Path) -> str:
-    from km import targets
-
-    targets._replace(targets.TargetValues(name="t", path=path, manifests={"m": {"k": "new"}}))
-    return "k: new"
 
 
 def _write_yaml_file(path: Path) -> str:
@@ -94,9 +88,7 @@ def _write_template_output(path: Path) -> str:
     return "V=new"
 
 
-@pytest.mark.parametrize(
-    "writer", [_write_manifest, _write_target, _write_yaml_file, _write_template_output]
-)
+@pytest.mark.parametrize("writer", [_write_manifest, _write_yaml_file, _write_template_output])
 @pytest.mark.parametrize(
     ("name_max", "name_bytes"),
     [(255, n) for n in (233, 234, 241, 251, 255)] + [(143, n) for n in (120, 121, 140, 143)],

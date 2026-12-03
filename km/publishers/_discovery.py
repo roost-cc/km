@@ -17,7 +17,6 @@ from km.errors import describe_error
 from km.loader import load_publisher
 from km.project import Project
 from km.publishers import Publisher
-from km.targets import TargetValues
 
 
 @dataclass
@@ -30,19 +29,16 @@ class LoadedDestination:
 def build_destinations(
     cfg: LoadedConfig,
     project: Project,
-    target: TargetValues,
+    target: str,
 ) -> list[LoadedDestination]:
-    """Construct a publisher per destination of ``target``, in order.
+    """Construct a publisher per destination of target ``target``, in order.
 
     A destination whose publisher fails to load is returned with
     ``publisher=None`` and the error, so callers can report it and
-    carry on (validate) or stop before any write (publish). A second
-    destination of a publisher that keeps per-target state is such an
-    error: both would read and write the one ``_publishers.<name>``.
+    carry on (validate) or stop before any write (publish).
     """
     out: list[LoadedDestination] = []
-    stateful: dict[str, str] = {}  # publisher name → first destination label
-    for dest in cfg.target(target.name).destinations:
+    for dest in cfg.target(target).destinations:
         try:
             pub = load_publisher(dest, project, cfg, target)
         except Exception as err:  # noqa: BLE001
@@ -50,22 +46,6 @@ def build_destinations(
                 LoadedDestination(destination=dest, publisher=None, error=describe_error(err))
             )
             continue
-        if pub.keeps_target_state:
-            first = stateful.setdefault(dest.publisher, dest.label)
-            if first != dest.label:
-                pub.close()
-                out.append(
-                    LoadedDestination(
-                        destination=dest,
-                        publisher=None,
-                        error=(
-                            f"{dest.publisher} is already destination {first}; its "
-                            f"{target.label} state names one instance, so a target may "
-                            "list it once"
-                        ),
-                    )
-                )
-                continue
         out.append(LoadedDestination(destination=dest, publisher=pub))
     return out
 
@@ -99,7 +79,7 @@ def destination_envs(
     return [e for e in accepted if e in declared]
 
 
-BuildDestinations = Callable[[LoadedConfig, Project, TargetValues], list[LoadedDestination]]
+BuildDestinations = Callable[[LoadedConfig, Project, str], list[LoadedDestination]]
 
 __all__ = [
     "BuildDestinations",

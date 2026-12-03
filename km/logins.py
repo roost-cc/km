@@ -11,8 +11,22 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from km.manifest import TEMPLATE_FILENAMES
-from km.manifest_io import effective_login, read_raw, slug_path
+import yaml
+
+from km import refs
+from km.errors import describe_error
+from km.manifest import manifest_files, manifest_path
+from km.manifest_io import effective_login
+
+
+class LoginError(ValueError):
+    """A manifest whose login km cannot read. ``message`` is the line km
+    prints: the manifest's path, then the problem, which names keys and
+    references and never a value."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 def manifests_dir(cfg, project) -> Path:
@@ -20,26 +34,30 @@ def manifests_dir(cfg, project) -> Path:
     return (project.dir / cfg.directories.manifests).resolve()
 
 
-def manifest_path(manifests_dir: Path, slug: str) -> Path | None:
-    """The manifest for ``slug``, or None if the name is unsafe or unknown
-    (:func:`km.manifest_io.slug_path`)."""
-    return slug_path(manifests_dir, slug)
+def load(loader: refs.Loader, manifests_dir: Path, slug: str) -> dict | None:
+    """The effective login of manifest ``slug``, read through ``loader``.
 
-
-def load(manifests_dir: Path, slug: str) -> dict | None:
-    """The effective login of manifest ``slug``.
-
-    Returns None when the slug names no manifest, the manifest does not
-    parse, or it has no ``login:``. Raises :class:`ValueError` (naming
-    keys, never values) when its login blocks are malformed.
+    Returns None when the slug names no manifest or the manifest has no
+    ``login:``. Raises :class:`LoginError` when the manifest cannot be
+    read, is not a YAML mapping, or its login blocks are malformed or
+    hold a ``$ref`` that does not resolve.
     """
     path = manifest_path(manifests_dir, slug)
     if path is None:
         return None
-    data = read_raw(path)
-    if data is None:
-        return None
-    return effective_login(data, manifests_dir)
+    file = loader.file(path)
+    try:
+        data = file.written()
+    except (OSError, UnicodeDecodeError):
+        raise LoginError(f"{path}: cannot read file") from None
+    except yaml.YAMLError as err:
+        raise LoginError(f"{path}: {describe_error(err)}") from None
+    if not isinstance(data, dict):
+        raise LoginError(f"{path}: not a YAML mapping")
+    try:
+        return effective_login(file)
+    except ValueError as err:
+        raise LoginError(f"{path}: {describe_error(err)}") from None
 
 
 def has_string(field: str) -> Callable[[dict], bool]:
@@ -52,29 +70,31 @@ def has_string(field: str) -> Callable[[dict], bool]:
     return predicate
 
 
-def login_slugs(manifests_dir: Path, predicate: Callable[[dict], bool] | None = None) -> list[str]:
+def login_slugs(
+    loader: refs.Loader, manifests_dir: Path, predicate: Callable[[dict], bool] | None = None
+) -> list[str]:
     """The sorted slugs of manifests with a ``login:`` whose effective
     login satisfies ``predicate`` (any, when None). Manifests that do
-    not parse or whose login blocks are malformed are skipped."""
+    not load or whose login blocks are malformed are skipped."""
     slugs = []
-    if not manifests_dir.is_dir():
-        return slugs
-    for p in manifests_dir.glob("*.yaml"):
-        if p.name in TEMPLATE_FILENAMES:
-            continue
+    for slug in manifest_files(manifests_dir):
         try:
-            login = load(manifests_dir, p.stem)
+            login = load(loader, manifests_dir, slug)
         except ValueError:
             continue
         if login is not None and (predicate is None or predicate(login)):
-            slugs.append(p.stem)
+            slugs.append(slug)
     return sorted(slugs)
 
 
 def unknown_message(
-    slug: str, manifests_dir: Path, predicate: Callable[[dict], bool] | None, kind: str
+    loader: refs.Loader,
+    slug: str,
+    manifests_dir: Path,
+    predicate: Callable[[dict], bool] | None,
+    kind: str,
 ) -> str:
     """Return ``no login '<slug>'; <kind>: a, b`` (or ``none``)."""
-    names = login_slugs(manifests_dir, predicate)
+    names = login_slugs(loader, manifests_dir, predicate)
     known = ", ".join(names) if names else "none"
     return f"no login {slug!r}; {kind}: {known}"

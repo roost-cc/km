@@ -12,9 +12,12 @@ which outlive the secret, as Infisical's do.
 from __future__ import annotations
 
 import warnings
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import jwt
+import yaml
 from jwt.warnings import InsecureKeyLengthWarning
 
 from km.infisical import (
@@ -26,8 +29,32 @@ from km.infisical import (
     TokenRecord,
     TokenRecordLimit,
 )
+from km.refs import Loader
 
 ADMIN_IDENTITY = "Instance Admin Identity"
+
+# The infisical destination's `credentials:` node in the tests' projects.
+CREDENTIALS = "manifests/infisical/t.yaml#/secrets"
+
+
+def credentials_manifest(project_dir: Path, secrets: dict[str, str] | None = None) -> Path:
+    """Write the manifest that :data:`CREDENTIALS` names, its ``secrets:``
+    being ``secrets`` (null when there are none); return its path."""
+    path = project_dir / "manifests" / "infisical" / "t.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({"service": "infisical", "secrets": secrets or None}))
+    return path
+
+
+def bind(pub: Any, project_dir: Path) -> None:
+    """Bind ``pub`` to the project at ``project_dir`` as the loader does,
+    with a loader of its own (one km run)."""
+    pub.bind_config(SimpleNamespace(path=project_dir / "config.yaml", loader=Loader(project_dir)))
+
+
+def recorded(manifest: Path) -> dict[str, Any]:
+    """The ``secrets:`` of the manifest at ``manifest``, as on disk."""
+    return yaml.safe_load(manifest.read_text()).get("secrets") or {}
 
 
 class FakeAdmin:
