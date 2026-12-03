@@ -102,13 +102,6 @@ def test_validate_rejects_absolute_output(repo: Path) -> None:
     assert any(".output" in e and "relative to the destination's root" in e for e in errs)
 
 
-def test_schema_instance_validates_without_a_destination(repo: Path) -> None:
-    pub = TemplateFilePublisher.schema_instance()
-    pub.templates_root = (repo / "templates").resolve()
-    assert pub.validate(slug="x", section=_section()) == []
-    assert not pub.remote and not pub.applies()
-
-
 def test_validate_rejects_local_name_missing_from_secrets(repo: Path) -> None:
     """Vendor-style: when secrets: is non-empty, every template_file
     local_name must resolve to a key in secrets:. Mirrors the

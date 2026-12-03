@@ -73,8 +73,7 @@ def test_constructor_rejects(config: dict, key: str) -> None:
 
 
 def _validate(section: object, secrets: dict | None = None) -> list[str]:
-    pub = CloudflareWorkerPublisher.schema_instance()
-    return pub.validate(slug="m/tsa", section=section, secrets=secrets)
+    return _publisher().validate(slug="m/tsa", section=section, secrets=secrets)
 
 
 def test_validate_good_section() -> None:

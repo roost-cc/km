@@ -164,14 +164,6 @@ class TemplateFilePublisher(Publisher):
         root = config.get("root")
         self._root: Path | None = Path(root).resolve() if root is not None else None
 
-    @classmethod
-    def schema_instance(cls) -> TemplateFilePublisher:
-        """An instance with no destination, good for :meth:`validate` only."""
-        inst = cls.__new__(cls)
-        inst._transport = inst._apply = None
-        inst._remote_dir = inst._root = None
-        return inst
-
     @property
     def remote(self) -> bool:
         return self._transport is not None

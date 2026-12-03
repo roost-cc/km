@@ -177,15 +177,6 @@ class CloudflareWorkerPublisher(Publisher):
         self._client: httpx.Client | None = None
         self._collisions: dict[str, dict[str, str]] = {}
 
-    @classmethod
-    def schema_instance(cls) -> CloudflareWorkerPublisher:
-        """An instance with no destination, good for :meth:`validate` only."""
-        inst = cls.__new__(cls)
-        inst._account_id = inst._api_token = None
-        inst._client = None
-        inst._collisions = {}
-        return inst
-
     # --- HTTP ---
 
     def _token(self) -> str:

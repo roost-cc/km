@@ -35,8 +35,8 @@ and, for the other commands:
 
 A destination's mapping file (``mapping:``, for example
 ``mappings/<name>.yaml``) maps each manifest's slug to its section for
-the publisher (F-181 D3). Each section's shape is opaque to km — the publisher interprets it. Most publishers use an
-env-keyed mapping (``dev:``, ``prod:``, …); ``template_file`` uses a
+the publisher (F-181 D3). Each section's shape is opaque to km — the
+publisher interprets it. Most publishers use an env-keyed mapping (``dev:``, ``prod:``, …); ``template_file`` uses a
 list of per-spec entries instead. The base class's
 :meth:`Publisher.declared_envs` covers the env-keyed-mapping case;
 publishers with other shapes (template_file) override it.
@@ -104,8 +104,9 @@ class EnsureResult:
 class ManifestRef:
     """Per-manifest payload handed to :meth:`Publisher.collect`.
 
-    ``slug`` names the manifest (F-177 D14). ``section`` is opaque to km — typically a Mapping for env-keyed
-    publishers (infisical, postgresql) and a list for template_file.
+    ``slug`` names the manifest (F-177 D14). ``section`` is opaque to
+    km — typically a Mapping for env-keyed publishers (infisical,
+    postgresql) and a list for template_file.
     """
 
     slug: str
@@ -144,14 +145,6 @@ class Publisher(ABC):
     def __init__(self, config: Mapping[str, Any]) -> None:
         # Subclasses that need typed config override this and demarshal.
         return
-
-    @classmethod
-    def schema_instance(cls) -> Publisher:
-        """An instance good enough for :meth:`validate`, built from no
-        destination. Raises :class:`ValueError` (or :class:`TypeError`)
-        when the class cannot check a section without one. Default:
-        construct from ``{}``."""
-        return cls({})
 
     def bind_config(self, cfg: Any) -> None:
         """Called by the loader after construction with the project's

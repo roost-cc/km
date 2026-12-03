@@ -176,13 +176,6 @@ def test_validate_reports_an_unknown_key(files: Path) -> None:
     assert len(errs) == 1 and "unknown file key 'registration'" in errs[0]
 
 
-def test_schema_instance_checks_queries_but_not_keys() -> None:
-    pub = YamlFilePublisher.schema_instance()
-    section = {"dev": {"as_token": "registration:$.as_token", "hs_token": "x:$[?"}}
-    errs = pub.validate(slug="m", section=section, secrets=None)
-    assert len(errs) == 1 and "does not parse" in errs[0]
-
-
 # --- publish ---
 
 
@@ -314,11 +307,6 @@ def test_a_key_no_destination_names_is_an_error_once_bound(files: Path, capsys) 
     assert _publish(pub, section=section).failed == 1
     with pytest.raises(ValueError, match="unknown file key 'registration'"):
         _collect(pub, section=section)
-    # The schema instance checks keys too once bound.
-    schema = YamlFilePublisher.schema_instance()
-    schema.bind_config(argparse.Namespace(targets={}))
-    errs = schema.validate(slug="m", section=section, secrets=None)
-    assert len(errs) == 1 and "unknown file key 'registration'" in errs[0]
 
 
 def test_a_missing_file_fails_and_creates_nothing(files: Path, capsys) -> None:

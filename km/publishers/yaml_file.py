@@ -19,7 +19,7 @@ dir)::
         appservice: $HOME/secrets/synapse/app-bot.{env}.yaml
       apply: [docker, compose, -f, $HOME/stack/docker-compose.yml, restart, synapse]
 
-Manifest section shape (env-keyed; each address is ``<key>:<query>``,
+Section shape (env-keyed; each address is ``<key>:<query>``,
 split at the first ``:``, ``<key>`` one of the destination's ``files``
 and ``<query>`` a JSONPath query starting at ``$``), under the
 manifest's slug in the mapping file::
@@ -211,26 +211,13 @@ class YamlFilePublisher(Publisher):
             or not all(isinstance(a, str) and a for a in apply)
         ):
             raise ValueError("yaml_file publisher: `apply` must be a non-empty list of strings")
-        self._paths: dict[str, str] | None = paths
+        self._paths: dict[str, str] = paths
         self._apply: list[str] | None = list(apply) if apply is not None else None
         self._all_keys: frozenset[str] | None = None
         # env → (path, location) → (what, query, value): the env's update,
         # written by apply. An env in _failed writes nothing this run.
         self._staged: dict[str, dict[tuple[Path, tuple[Any, ...]], tuple[str, str, str]]] = {}
         self._failed: set[str] = set()
-
-    @classmethod
-    def schema_instance(cls) -> YamlFilePublisher:
-        """An instance with no destination: checks addresses and queries,
-        and ``<key>`` only once :meth:`bind_config` has named every
-        destination's keys."""
-        inst = cls.__new__(cls)
-        inst._paths = None
-        inst._apply = None
-        inst._all_keys = None
-        inst._staged = {}
-        inst._failed = set()
-        return inst
 
     def bind_config(self, cfg: Any) -> None:
         """Record the ``files`` keys of every ``yaml_file`` destination of
@@ -253,21 +240,20 @@ class YamlFilePublisher(Publisher):
     # --- paths ---
 
     def _path(self, key: str, env: str) -> Path:
-        assert self._paths is not None
         return Path(self._paths[key].format(env=env)).resolve()
 
     def _check_key(self, key: str, what: str) -> None:
         """Raise unless ``key`` is a file key some destination handles:
         any target's once :meth:`bind_config` ran, else this one's."""
         if self._all_keys is not None:
-            if key not in self._all_keys and (self._paths is None or key not in self._paths):
-                known = sorted(self._all_keys | set(self._paths or ()))
+            if key not in self._all_keys and key not in self._paths:
+                known = sorted(self._all_keys | set(self._paths))
                 raise AddressError(
                     f"{what}: unknown file key {key!r} (no yaml_file destination names it; "
                     f"known: {', '.join(known) or '(none)'})"
                 )
             return
-        if self._paths is not None and key not in self._paths:
+        if key not in self._paths:
             raise AddressError(
                 f"{what}: unknown file key {key!r} (the destination's `files`: "
                 f"{', '.join(self._paths)})"
@@ -276,7 +262,7 @@ class YamlFilePublisher(Publisher):
     def _handles(self, key: str) -> bool:
         """Whether this destination writes ``key``'s file (its ``files``
         name it)."""
-        return self._paths is None or key in self._paths
+        return key in self._paths
 
     # --- validate ---
 
@@ -548,7 +534,6 @@ class YamlFilePublisher(Publisher):
                     continue  # another target's yaml_file destination holds it
                 manifest_value = ref.secrets.get(local_name)
                 manifest_str = "" if manifest_value is None else str(manifest_value)
-                assert self._paths is not None
                 store_address = f"{self._paths[key].format(env=env)}:{query}"
                 data = file_data(key)
                 nodes = _select(data, query) if data is not None else []
