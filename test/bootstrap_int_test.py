@@ -44,6 +44,7 @@ import os
 from pathlib import Path
 
 import pytest
+from _mappings import write_mapping
 
 from km.commands import _publish, _rotate
 from km.infisical import InfisicalClient
@@ -57,7 +58,7 @@ if not INFISICAL_HOST:
     pytest.skip("INFISICAL_HOST not set", allow_module_level=True)
 
 
-CONFIG_TEMPLATE = """schema: 1
+CONFIG_TEMPLATE = """schema: 2
 environments: [dev]
 targets:
   t:
@@ -66,6 +67,7 @@ targets:
       - publisher: infisical
         host: {host}
         envs: [dev]
+        mapping: mappings/infisical.yaml
         credentials: credentials.yaml#/infisical
 """
 
@@ -96,17 +98,12 @@ _MANIFESTS: list[tuple[str, str, list[str], str | None]] = [
 
 def _manifest_body(group: str, producer: str, names: list[str], fmt: str | None) -> str:
     secrets_block = "\n".join(f"  {n}: null" for n in names)
-    publishers_block = "\n".join(f"      {n}: /s432-bootstrap/{n}" for n in names)
     secret_entries = "\n".join(
         f"        - name: {n}" + (f"\n          format: {fmt}" if fmt else "") for n in names
     )
     return f"""service: s432-bootstrap-{group}
 secrets:
 {secrets_block}
-publishers:
-  infisical:
-    dev:
-{publishers_block}
 rotation:
   runbook: r.md
   groups:
@@ -193,6 +190,8 @@ def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> Non
         (proj / "manifests" / fname).write_text(
             _manifest_body(group=Path(fname).stem, producer=producer, names=names, fmt=fmt)
         )
+        section = {"dev": {n: f"/s432-bootstrap/{n}" for n in names}}
+        write_mapping(proj, Path(fname).stem, {"infisical": section})
 
     monkeypatch.chdir(proj)
     cfg_path = str(proj / "config.yaml")

@@ -36,7 +36,7 @@ pytestmark = pytest.mark.integration
 
 EMAIL = "admin@example.com"
 
-CONFIG = """schema: 1
+CONFIG = """schema: 2
 environments: [dev, test]
 targets:
   t:
@@ -44,11 +44,13 @@ targets:
     destinations:
       - publisher: template_file
         envs: [dev]
+        mapping: mappings/template_file.yaml
         root: {root}
         apply: {apply}
       - publisher: infisical
         host: {host}
         envs: [dev, test]
+        mapping: mappings/infisical.yaml
         admin_email: {email}
         org_name: km-rotate
         project_name: km-rotate
@@ -64,20 +66,6 @@ secrets:
   auth_secret: ''
   services_token: ''
   project_id: ''
-publishers:
-  template_file:
-    - template: server.tmpl.env
-      output: infisical-server.env
-      envs:
-        dev:
-          encryption_key: encryption_key
-          auth_secret: auth_secret
-    - template: client.tmpl.env
-      output: client.dev.env
-      envs:
-        dev:
-          services_token: token
-          project_id: project
 rotation:
   runbook: runbooks/r.md
   groups:
@@ -97,12 +85,6 @@ rotation:
     "db.yaml": """service: db
 secrets:
   password: ''
-publishers:
-  infisical:
-    dev:
-      password: /db/password
-    test:
-      password: /db/password
 rotation:
   runbook: runbooks/r.md
   groups:
@@ -114,10 +96,34 @@ rotation:
 """,
 }
 
+# Where each destination puts the manifests' secrets (F-181 D3).
+MAPPINGS = {
+    "template_file.yaml": """infisical/t:
+  - template: server.tmpl.env
+    output: infisical-server.env
+    envs:
+      dev:
+        encryption_key: encryption_key
+        auth_secret: auth_secret
+  - template: client.tmpl.env
+    output: client.dev.env
+    envs:
+      dev:
+        services_token: token
+        project_id: project
+""",
+    "infisical.yaml": """db:
+  dev:
+    password: /db/password
+  test:
+    password: /db/password
+""",
+}
+
 
 def _project(tmp_path: Path, instance) -> Path:
     proj = tmp_path / "proj"
-    for d in ("manifests/infisical", "runbooks", "templates"):
+    for d in ("manifests/infisical", "mappings", "runbooks", "templates"):
         (proj / d).mkdir(parents=True)
     apply = [*instance.compose, "up", "-d", "--force-recreate", "--no-deps", "--wait", "infisical"]
     (proj / "config.yaml").write_text(
@@ -141,6 +147,8 @@ def _project(tmp_path: Path, instance) -> Path:
                 "encryption_key: ''", f"encryption_key: '{keys['ENCRYPTION_KEY']}'"
             ).replace("auth_secret: ''", f"auth_secret: '{keys['AUTH_SECRET']}'")
         )
+    for name, body in MAPPINGS.items():
+        (proj / "mappings" / name).write_text(body)
     return proj
 
 

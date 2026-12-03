@@ -4,7 +4,7 @@ Each project carries its own ``config.yaml`` at the project root. The
 file holds:
 
 - ``schema:`` — required: the integer number of the layout of
-  ``config.yaml`` and every manifest (F-177 D11). km exits on a missing
+  ``config.yaml``, every manifest and every mapping file (F-177 D11). km exits on a missing
   or unsupported number; :data:`SUPPORTED_SCHEMAS` lists the numbers it
   reads.
 - ``directories:`` — project-relative paths to ``manifests``,
@@ -18,9 +18,17 @@ file holds:
   lists the slugs (paths under ``directories.manifests`` without
   ``.yaml``, F-177 D14) the target publishes and validates; each must name a manifest.
   ``destinations`` run in the order listed. Each names a ``publisher:``,
-  the ``envs:`` it accepts (a subset of ``environments:``) and carries the
-  publisher's whole configuration as its remaining keys; nothing is
-  inherited from anywhere else.
+  the ``envs:`` it accepts (a subset of ``environments:``) and its
+  ``mapping:``, and carries the publisher's whole configuration as its
+  remaining keys; nothing is inherited from anywhere else.
+
+  ``mapping:`` is the project-relative path of a mapping file, by
+  convention ``mappings/<publisher>.yaml``: a mapping of manifest slug →
+  that publisher's section, which says where the manifest's secrets go
+  (F-181 D3). Targets of one application name one file; a destination
+  applies only the entries for the slugs of its target's ``manifests:``.
+  km reads the file through the project's loader, expands ``$VAR`` in
+  those entries, and follows each ``$ref`` in them.
 
   A ``destinations`` entry may instead name a ``producer:``; it carries
   that producer's configuration (e.g. ``aws_iam``'s ``aws_profile``) and
@@ -35,10 +43,11 @@ String values may reference environment variables via ``$VAR`` or
 ``schema:`` may be a ``$ref`` (F-177 D3); km reads the file through the
 project's :class:`km.refs.Loader` and follows each ``$ref`` after the
 expansion, so a value read through one is never expanded (D8). Each
-target expands and follows its references on its own: a target that
-references an unset variable, or a ``$ref`` km cannot read, fails only
-when a command names it, so ``local`` still runs without the variables
-and files another target needs (F-55 D1).
+target expands and follows its references, and reads its mapping files,
+on its own: a target that references an unset variable, a ``$ref`` km
+cannot read, or a mapping file km cannot use, fails only when a command
+names it, so ``local`` still runs without the variables and files
+another target needs (F-55 D1).
 """
 
 from __future__ import annotations
@@ -61,7 +70,7 @@ CONFIG_FILENAME = "config.yaml"
 
 # The layouts of ``config.yaml`` and the manifests that this km reads
 # (F-177 D11). The schema belongs to km; ``schema:`` names one of these.
-SUPPORTED_SCHEMAS = frozenset({1})
+SUPPORTED_SCHEMAS = frozenset({2})
 
 DEFAULT_DIRECTORIES: dict[str, str] = {
     "manifests": "manifests",
@@ -87,7 +96,7 @@ RETIRED_DIRECTORIES: dict[str, str] = {
 
 # Keys of a destination entry that km reads; every other key is the
 # publisher's configuration.
-_DESTINATION_KEYS = frozenset({"publisher", "envs"})
+_DESTINATION_KEYS = frozenset({"publisher", "envs", "mapping"})
 
 # Built-in publishers whose module (``km.publishers.<name>``) has a
 # ``check_config(config)`` that km runs at load, so a bad destination
@@ -157,12 +166,25 @@ class Directories:
 
 
 @dataclass(frozen=True)
+class MappingFile:
+    """A destination's mapping file (F-181 D3), as one target reads it."""
+
+    file: str  # project-relative path, as km prints it
+    # Slug → the publisher's section, for each slug of the target's
+    # ``manifests:`` that the file names: ``$VAR`` expanded, ``$ref`` followed.
+    sections: dict[str, Any] = field(default_factory=dict)
+    slugs: tuple[str, ...] = ()  # every slug the file names, in file order
+
+
+@dataclass(frozen=True)
 class Destination:
-    """One entry of a target: a publisher, its envs and its configuration."""
+    """One entry of a target: a publisher, its envs, its mapping and its
+    configuration."""
 
     publisher: str
     envs: tuple[str, ...]
     config: dict[str, Any]
+    mapping: MappingFile
     index: int = 0  # position in the target's list (execution order)
 
     @property
@@ -333,35 +355,115 @@ def _check_schema(raw: dict, path: Path) -> None:
 
 
 def _read_targets(raw: Any, file: refs.File) -> tuple[Any, dict[str, str]]:
-    """Expand each target's ``$VAR`` references, then follow its ``$ref``
-    references, on its own.
+    """Expand each target's ``$VAR`` references, follow its ``$ref``
+    references, then read its mapping files (:func:`_read_mappings`), on
+    its own.
 
-    A target that references an unset variable or a ``$ref`` that does not
-    resolve is left out of the returned mapping and listed, with what is
-    wrong, in the second value. When ``targets:`` itself is a ``$ref``,
-    the targets are read through it as written, and a failure fails the
-    load.
+    A target that references an unset variable, a ``$ref`` that does not
+    resolve, or a mapping file km cannot use is left out of the returned
+    mapping and listed, with what is wrong, in the second value. When
+    ``targets:`` itself is a ``$ref``, the targets are read through it as
+    written, and a failure to follow it fails the load.
     """
+    out: Any
+    unresolved: dict[str, str] = {}
     if refs.is_ref(raw):
         try:
-            return file.read("/targets"), {}
+            out = file.read("/targets")
         except refs.RefError as e:
             _fail(file.path, describe_error(e))
-    if not isinstance(raw, dict):
+    elif not isinstance(raw, dict):
         return raw, {}
-    out: dict[Any, Any] = {}
-    unresolved: dict[str, str] = {}
-    for tname, body in raw.items():
-        names = _undefined_env_vars(body)
-        if names:
-            unresolved[tname] = "undefined env var(s): " + ", ".join(f"${n}" for n in names)
-            continue
-        expanded = _expand_env_vars(body, f"config.targets.{tname}")
-        try:
-            out[tname] = file.resolve(expanded, refs.join_pointer(("targets", str(tname))))
-        except refs.RefError as e:
-            unresolved[tname] = describe_error(e)
+    else:
+        out = {}
+        for tname, body in raw.items():
+            names = _undefined_env_vars(body)
+            if names:
+                unresolved[tname] = "undefined env var(s): " + ", ".join(f"${n}" for n in names)
+                continue
+            expanded = _expand_env_vars(body, f"config.targets.{tname}")
+            try:
+                out[tname] = file.resolve(expanded, refs.join_pointer(("targets", str(tname))))
+            except refs.RefError as e:
+                unresolved[tname] = describe_error(e)
+    if isinstance(out, dict):
+        for tname in list(out):
+            try:
+                out[tname] = _read_mappings(out[tname], file.loader)
+            except _MappingError as e:
+                del out[tname]
+                unresolved[tname] = e.message
     return out, unresolved
+
+
+class _MappingError(Exception):
+    """A destination's ``mapping:`` that km cannot use. ``message`` is km's
+    own text: it names the destination and the file, never a value."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+def _read_mappings(body: Any, loader: refs.Loader) -> Any:
+    """``body`` (one target) with the ``mapping:`` of each ``publisher:``
+    destination replaced by its :class:`MappingFile`. A shape that is not
+    a target's is returned as it is, for :func:`_parse_targets` to report.
+    Raises :class:`_MappingError` for a missing ``mapping:``, a file km
+    cannot read, a file that is not a mapping of slug → section, and an
+    entry of a listed slug that references an unset variable or a
+    ``$ref`` that does not resolve."""
+    if not isinstance(body, dict) or not isinstance(body.get("destinations"), list):
+        return body
+    listed = body.get("manifests")
+    listed = [m for m in listed if isinstance(m, str)] if isinstance(listed, list) else []
+    entries = []
+    for i, entry in enumerate(body["destinations"]):
+        if isinstance(entry, dict) and "publisher" in entry and "producer" not in entry:
+            try:
+                entry = {**entry, "mapping": _read_mapping(entry.get("mapping"), loader, listed)}
+            except _MappingError as e:
+                raise _MappingError(f"destinations[{i}]: {e.message}") from None
+        entries.append(entry)
+    return {**body, "destinations": entries}
+
+
+def _read_mapping(name: Any, loader: refs.Loader, listed: list[str]) -> MappingFile:
+    """The :class:`MappingFile` that ``mapping: <name>`` names, for a
+    target that lists the slugs ``listed``. The file is read through
+    ``loader`` as a manifest is (:func:`km.manifest_io.load_manifest`):
+    ``$VAR`` expanded, then each ``$ref`` followed. Only the entries of
+    ``listed`` are expanded and followed, so a variable or a file that
+    only another target's entries need is not needed here."""
+    if not isinstance(name, str) or not name:
+        raise _MappingError(
+            "`mapping:` is required: the project-relative path of the file that maps "
+            "each manifest slug to the publisher's section, for example "
+            "`mappings/<publisher>.yaml` (F-181 D3)"
+        )
+    try:
+        file = loader.file(name)
+        written = file.written()
+    except (OSError, yaml.YAMLError, refs.RefError) as e:
+        raise _MappingError(f"mapping `{name}`: {describe_error(e)}") from None
+    if not isinstance(written, dict) or not all(isinstance(k, str) and k for k in written):
+        raise _MappingError(f"mapping `{file.label}` must be a mapping of manifest slug → section")
+    sections: dict[str, Any] = {}
+    for slug in listed:
+        if slug not in written:
+            continue
+        names = _undefined_env_vars(written[slug])
+        if names:
+            raise _MappingError(
+                f"mapping `{file.label}`: {slug}: undefined env var(s): "
+                + ", ".join(f"${n}" for n in names)
+            )
+        expanded = _expand_env_vars(written[slug], f"{file.label}.{slug}")
+        try:
+            sections[slug] = file.resolve(expanded, refs.join_pointer((slug,)))
+        except refs.RefError as e:
+            raise _MappingError(f"mapping `{file.label}`: {describe_error(e)}") from None
+    return MappingFile(file=file.label, sections=sections, slugs=tuple(written))
 
 
 def _parse_directories(raw: Any, path: Path) -> Directories:
@@ -487,6 +589,7 @@ def _parse_targets(
                     publisher=pub,
                     envs=tuple(envs),
                     config=config,
+                    mapping=entry["mapping"],
                     index=len(destinations),
                 )
             )

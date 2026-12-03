@@ -41,7 +41,7 @@ def _make_project(tmp_path: Path) -> Path:
     """Create a project directory containing a minimal `config.yaml`."""
     proj = tmp_path / "proj"
     proj.mkdir()
-    (proj / "config.yaml").write_text("schema: 1\n")
+    (proj / "config.yaml").write_text("schema: 2\n")
     (proj / "manifests").mkdir()
     return proj
 
@@ -715,10 +715,6 @@ def test_rotate_calls_no_publisher(tmp_path: Path, monkeypatch, capsys) -> None:
         "service: keys\n"
         "secrets:\n"
         "  key_old: OLD\n"
-        "publishers:\n"
-        "  infisical:\n"
-        "    dev:\n"
-        "      'key_*': /keys/\n"
         "rotation:\n"
         "  runbook: r.md\n"
         "  groups:\n"
@@ -784,28 +780,26 @@ def test_remove_rejects_indirect_login_secret_reference(tmp_path: Path, capsys, 
     assert "cannot remove the secret named by" in capsys.readouterr().err
 
 
-def test_rotate_reads_a_ref_in_secrets_and_publishers_as_plain_data(tmp_path: Path) -> None:
-    """F-177 D3: the producer gets a `$ref` in `secrets:` or `publishers:`
-    as the plain data it names; the rotated secret is written as a value."""
+def test_rotate_reads_a_ref_in_secrets_and_notes_as_plain_data(tmp_path: Path) -> None:
+    """F-177 D3: the producer gets a `$ref` in `secrets:` or `notes:` as
+    the plain data it names; the rotated secret is written as a value."""
     proj = _make_project(tmp_path)
     (proj / "producers").mkdir()
     (proj / "producers" / "copying.py").write_text(
         "from km.producers.contract import Producer, Secret\n"
         "class Copying(Producer):\n"
         "    def produce(self, entries, ctx):\n"
-        "        path = ctx.manifest['publishers']['infisical']['dev']['copy']\n"
+        "        path = ctx.manifest['notes']['copy']\n"
         "        return [Secret('copy', ctx.current_secrets['shared'] + '|' + path)]\n"
     )
-    (proj / "shared.yaml").write_text(
-        "s: FROM-SHARED\npublishers:\n  infisical:\n    dev:\n      copy: /keys/copy\n"
-    )
+    (proj / "shared.yaml").write_text("s: FROM-SHARED\nnotes:\n  copy: /keys/copy\n")
     manifest = proj / "manifests" / "keys.yaml"
     manifest.write_text(
         "service: keys\n"
         "secrets:\n"
         "  shared: {$ref: '../shared.yaml#/s'}\n"
         "  copy: OLD\n"
-        "publishers: {$ref: '../shared.yaml#/publishers'}\n"
+        "notes: {$ref: '../shared.yaml#/notes'}\n"
         "rotation:\n"
         "  runbook: r.md\n"
         "  groups:\n"
@@ -822,4 +816,4 @@ def test_rotate_reads_a_ref_in_secrets_and_publishers_as_plain_data(tmp_path: Pa
         "shared": {"$ref": "../shared.yaml#/s"},
         "copy": "FROM-SHARED|/keys/copy",
     }
-    assert written["publishers"] == {"$ref": "../shared.yaml#/publishers"}
+    assert written["notes"] == {"$ref": "../shared.yaml#/notes"}

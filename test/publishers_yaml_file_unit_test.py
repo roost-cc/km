@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Any
 
 import pytest
 from _malformed_yaml import FAILURES, SECRET, SHAPES, text_and_ending
+from _mappings import write_mapping
 
 from km.commands import _publish as publish_cmd
 from km.publishers import ManifestRef
@@ -31,7 +33,7 @@ hs_token: "old_hs"
 sender_localpart: roost-bot
 """
 
-CONFIG_YAML = """schema: 1
+CONFIG_YAML = """schema: 2
 environments: [dev]
 targets:
   local:
@@ -272,12 +274,11 @@ def test_an_unknown_key_fails_the_secret(files: Path, capsys) -> None:
 def _bound(pub: YamlFilePublisher, *other_keys: str) -> YamlFilePublisher:
     """``pub`` bound to a config whose other target has a yaml_file
     destination naming ``other_keys``."""
-    from km.config import Destination, Target
+    from km.config import Destination, MappingFile, Target
 
-    own = Destination(publisher="yaml_file", envs=("dev",), config={"files": dict(pub._paths)})
-    other = Destination(
-        publisher="yaml_file", envs=("dev",), config={"files": {k: "/x" for k in other_keys}}
-    )
+    mapping = MappingFile(file="mappings/yaml_file.yaml")
+    own = Destination("yaml_file", ("dev",), {"files": dict(pub._paths)}, mapping)
+    other = Destination("yaml_file", ("dev",), {"files": {k: "/x" for k in other_keys}}, mapping)
     cfg = argparse.Namespace(
         targets={
             "local": Target(name="local", manifests=("m",), destinations=[own]),
@@ -380,13 +381,14 @@ def test_publish_applies_once_per_env_after_the_writes(tmp_path: Path) -> None:
         (out / f"s.{env}.yaml").write_text("a: old\nb: old\n")
     log = tmp_path / "apply.log"
     (proj / "config.yaml").write_text(
-        f"""schema: 1
+        f"""schema: 2
 environments: [dev, test]
 targets:
   local:
     manifests: [a, b]
     destinations:
       - publisher: yaml_file
+        mapping: mappings/yaml_file.yaml
         envs: [dev, test]
         files:
           s: {out}/s.{{env}}.yaml
@@ -398,12 +400,6 @@ targets:
             f"""service: {name}
 secrets:
   {name}: new
-publishers:
-  yaml_file:
-    dev:
-      {name}: s:$.{name}
-    test:
-      {name}: s:$.{name}
 rotation:
   runbook: r.md
   groups:
@@ -415,6 +411,8 @@ rotation:
         - name: {name}
 """
         )
+        address = {name: f"s:$.{name}"}
+        write_mapping(proj, name, {"yaml_file": {"dev": address, "test": address}})
     code = publish_cmd.run(
         argparse.Namespace(
             config=str(proj / "config.yaml"),
@@ -784,11 +782,15 @@ _GROUP = (
 
 
 def _project(
-    tmp_path: Path, files: dict[str, str | None], manifests: dict[str, str]
+    tmp_path: Path,
+    files: dict[str, str | None],
+    manifests: dict[str, str],
+    sections: dict[str, Any],
 ) -> tuple[Path, Path, Path]:
     """A project whose target ``local`` has one yaml_file destination for
     dev. ``files`` maps each file key to the text of ``out/<key>.dev.yaml``
-    (None: no file); ``manifests`` maps each slug to its manifest. Returns
+    (None: no file); ``manifests`` maps each slug to its manifest, and
+    ``sections`` to its section in ``mappings/yaml_file.yaml``. Returns
     the project, ``out`` and the file the destination's apply creates."""
     proj = tmp_path / "proj"
     (proj / "manifests").mkdir(parents=True)
@@ -802,13 +804,14 @@ def _project(
     marker = tmp_path / "applied"
     keys = "".join(f"          {key}: {out}/{key}.{{env}}.yaml\n" for key in files)
     (proj / "config.yaml").write_text(
-        f"""schema: 1
+        f"""schema: 2
 environments: [dev]
 targets:
   local:
     manifests: [{", ".join(manifests)}]
     destinations:
       - publisher: yaml_file
+        mapping: mappings/yaml_file.yaml
         envs: [dev]
         files:
 {keys}        apply: [sh, -c, 'touch {marker}']
@@ -816,6 +819,8 @@ targets:
     )
     for slug, body in manifests.items():
         (proj / "manifests" / f"{slug}.yaml").write_text(body)
+    for slug, section in sections.items():
+        write_mapping(proj, slug, {"yaml_file": section})
     return proj, out, marker
 
 
@@ -842,13 +847,12 @@ def _atomic_project(tmp_path: Path, bad_address: str) -> tuple[Path, Path, Path]
             "broken": "a: [unclosed\n",
         },
         {
-            "a": "service: a\nsecrets:\n  a: new\n  a2: new\npublishers:\n  yaml_file:\n"
-            "    dev:\n      a: s:$.a\n      a2: t:$.a\n"
+            "a": "service: a\nsecrets:\n  a: new\n  a2: new\n"
             + _GROUP
             + "        - name: a\n        - name: a2\n",
-            "b": "service: b\nsecrets:\n  b: new\npublishers:\n  yaml_file:\n    dev:\n"
-            f'      b: "{bad_address}"\n' + _GROUP + "        - name: b\n",
+            "b": "service: b\nsecrets:\n  b: new\n" + _GROUP + "        - name: b\n",
         },
+        {"a": {"dev": {"a": "s:$.a", "a2": "t:$.a"}}, "b": {"dev": {"b": bad_address}}},
     )
 
 
@@ -900,10 +904,8 @@ def _one_secret_project(tmp_path: Path, target_text: str, value: str = "new"):
     return _project(
         tmp_path,
         {"t": target_text},
-        {
-            "a": f'service: a\nsecrets:\n  a: "{value}"\npublishers:\n  yaml_file:\n'
-            "    dev:\n      a: t:$.password\n" + _GROUP + "        - name: a\n"
-        },
+        {"a": f'service: a\nsecrets:\n  a: "{value}"\n' + _GROUP + "        - name: a\n"},
+        {"a": {"dev": {"a": "t:$.password"}}},
     )
 
 
@@ -983,19 +985,24 @@ def test_collect_pairs_store_and_manifest_values_on_differs(files: Path) -> None
     assert row.store_address == f"{files}/synapse/roost-bot.dev.yaml:$.as_token"
 
 
-def test_publish_reads_a_ref_in_secrets_and_publishers_as_plain_data(tmp_path: Path) -> None:
-    """F-177 D3: a `$ref` in a manifest's `secrets:` or `publishers:` block
-    reaches the publisher as the plain data it names."""
+def test_publish_reads_a_ref_in_secrets_and_in_a_mapping_file_as_plain_data(
+    tmp_path: Path,
+) -> None:
+    """F-177 D3: a `$ref` in a manifest's `secrets:` or in a mapping file's
+    entry reaches the publisher as the plain data it names."""
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "shared.yaml").write_text(
+        "a: from-shared\nyaml_file:\n  dev:\n    a: s:$.a\n    b: s:$.b\n"
+    )
     proj, out, _marker = _project(
         tmp_path,
         {"s": "a: old\nb: old\n"},
         {
             "a": "service: a\nsecrets:\n  a: {$ref: '../shared.yaml#/a'}\n  b: own\n"
-            "publishers: {$ref: '../shared.yaml#/publishers'}\n" + _GROUP + "        - name: b\n",
+            + _GROUP
+            + "        - name: b\n",
         },
-    )
-    (proj / "shared.yaml").write_text(
-        "a: from-shared\npublishers:\n  yaml_file:\n    dev:\n      a: s:$.a\n      b: s:$.b\n"
+        {"a": {"$ref": "../shared.yaml#/yaml_file"}},
     )
     assert _run_publish(proj) == 0
     assert (out / "s.dev.yaml").read_text() == "a: from-shared\nb: own\n"

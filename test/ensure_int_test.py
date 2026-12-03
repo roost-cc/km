@@ -46,7 +46,7 @@ def infisical_host(infisical_instance):
     return infisical_instance.host
 
 
-CONFIG = """schema: 1
+CONFIG = """schema: 2
 environments: [dev, test]
 targets:
   t:
@@ -55,10 +55,12 @@ targets:
       # The rendered client file comes first, as on the workstation.
       - publisher: template_file
         envs: [dev]
+        mapping: mappings/template_file.yaml
         root: ./secrets
       - publisher: infisical
         host: {host}
         envs: [dev, test]
+        mapping: mappings/infisical.yaml
         admin_email: admin@example.com
         org_name: km-ensure
         project_name: km-ensure
@@ -70,12 +72,6 @@ MANIFESTS = {
     "jwt.yaml": """service: jwt
 secrets:
   account_private_key: ''
-publishers:
-  infisical:
-    dev:
-      account_private_key: /jwt/account/private_key
-    test:
-      account_private_key: /jwt/account/private_key
 rotation:
   runbook: runbooks/r.md
   groups:
@@ -90,13 +86,6 @@ rotation:
 secrets:
   password: ''
   pepper: ''
-publishers:
-  infisical:
-    dev:
-      password: /db/app/password
-      pepper: /db/pepper
-    test:
-      password: /db/app/password
 rotation:
   runbook: runbooks/r.md
   groups:
@@ -112,14 +101,6 @@ rotation:
 secrets:
   services_token: ''
   project_id: ''
-publishers:
-  template_file:
-    - template: client.tmpl.env
-      output: client/client.dev.env
-      envs:
-        dev:
-          services_token: token
-          project_id: project
 rotation:
   runbook: runbooks/r.md
   groups:
@@ -132,16 +113,42 @@ rotation:
 """,
 }
 
+# Where each destination puts the manifests' secrets (F-181 D3).
+MAPPINGS = {
+    "infisical.yaml": """jwt:
+  dev:
+    account_private_key: /jwt/account/private_key
+  test:
+    account_private_key: /jwt/account/private_key
+db:
+  dev:
+    password: /db/app/password
+    pepper: /db/pepper
+  test:
+    password: /db/app/password
+""",
+    "template_file.yaml": """infisical/t:
+  - template: client.tmpl.env
+    output: client/client.dev.env
+    envs:
+      dev:
+        services_token: token
+        project_id: project
+""",
+}
+
 
 def _project(tmp_path: Path, host: str) -> Path:
     proj = tmp_path / "proj"
-    for d in ("manifests/infisical", "runbooks", "templates"):
+    for d in ("manifests/infisical", "mappings", "runbooks", "templates"):
         (proj / d).mkdir(parents=True)
     (proj / "config.yaml").write_text(CONFIG.format(host=host))
     (proj / "runbooks" / "r.md").write_text("# stub\n")
     (proj / "templates" / "client.tmpl.env").write_text("TOKEN=${token}\nPROJECT=${project}\n")
     for name, body in MANIFESTS.items():
         (proj / "manifests" / name).write_text(body)
+    for name, body in MAPPINGS.items():
+        (proj / "mappings" / name).write_text(body)
     return proj
 
 

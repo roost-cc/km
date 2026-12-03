@@ -745,6 +745,9 @@ class InfisicalPublisher(Publisher):
                         f"[{env_name!r}][{local_name!r}]: "
                         f"path must be a string starting with '/' (got {ipath!r})"
                     )
+                # A glob key names the secrets it matches, possibly none.
+                if secrets and "*" not in local_name and local_name not in secrets:
+                    errors.append(f"[{env_name!r}][{local_name!r}]: names no secret in `secrets:`")
         return errors
 
     # --- publish ---

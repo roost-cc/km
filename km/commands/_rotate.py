@@ -1,8 +1,7 @@
 """`km rotate` implementation.
 
 Every rotation-bearing manifest has the same shape: a top-level
-``secrets:`` block, a per-publisher ``publishers:`` block, and a
-``rotation:`` block whose groups each declare a ``producer:``. The
+``secrets:`` block and a ``rotation:`` block whose groups each declare a ``producer:``. The
 rotate command dispatches by the group's ``producer:``.
 
 - ``km rotate`` (no slug): walks every manifest

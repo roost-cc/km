@@ -7,24 +7,25 @@ relative to the destination's ``root``), one per spec in the section's
 list. The template language is Python's ``string.Template`` (only the
 braced ``${name}`` form is accepted).
 
-Manifest schema — the section is a list of specs directly::
+Section schema — under the manifest's slug in the mapping file, the
+section is a list of specs directly::
 
-    publishers:
-      template_file:
-        - template: infisical.tmpl.env
-          output: infisical.{env}.env
-          envs:
-            dev:
-              <local_name>: <template_var>
-            test:
-              <local_name>: <template_var>
-        - template: another.tmpl.env
-          output: another.{env}.env
-          envs:
-            dev: { ... }
+    # mappings/template_file.yaml
+    infisical/local:
+      - template: infisical.tmpl.env
+        output: infisical.{env}.env
+        envs:
+          dev:
+            <local_name>: <template_var>
+          test:
+            <local_name>: <template_var>
+      - template: another.tmpl.env
+        output: another.{env}.env
+        envs:
+          dev: { ... }
 
 For each per-env entry the rendered file's ``${template_var}`` is filled
-from ``secrets[local_name]`` of the manifest carrying this section.
+from ``secrets[local_name]`` of the manifest the section is for.
 Specs whose ``envs:`` map omits the current env are skipped — env
 membership is what selects a spec for an env.
 

@@ -167,6 +167,17 @@ def test_validate_silently_ignores_underscore_meta_keys() -> None:
     assert pub.validate(slug="x", section=section) == []
 
 
+def test_validate_reports_a_local_name_that_is_not_in_secrets() -> None:
+    """F-181 S-1785: an entry must name a secret of its manifest; a glob key
+    may match none, and no `secrets` given skips the check."""
+    pub = InfisicalPublisher(_BASE_CONFIG)
+    section: Mapping = {"dev": {"k": "/a", "gone": "/a", "j*": "/a"}}
+    assert pub.validate(slug="x", section=section, secrets={"k": "v"}) == [
+        "['dev']['gone']: names no secret in `secrets:`"
+    ]
+    assert pub.validate(slug="x", section=section) == []
+
+
 # --- publish ---
 
 

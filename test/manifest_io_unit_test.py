@@ -184,16 +184,44 @@ def test_load_manifest_expands_its_own_values_and_not_those_read_through_a_ref(
     d = _manifests(
         tmp_path,
         x="service: $FOO\n"
-        "publishers:\n  p:\n    dev:\n      own: $FOO\n"
+        "rotation:\n  runbook: $FOO\n  groups:\n    g:\n      own: $FOO\n"
         "      shared: {$ref: '../shared.yaml#/host'}\n"
         "secrets:\n  own: $FOO\n  shared: {$ref: '../shared.yaml#/secret'}\n",
     )
     data = load_manifest(Loader(tmp_path), d / "x.yaml")
     assert data == {
         "service": "expanded",
-        "publishers": {"p": {"dev": {"own": "expanded", "shared": "raw $FOO"}}},
+        "rotation": {
+            "runbook": "expanded",
+            "groups": {"g": {"own": "expanded", "shared": "raw $FOO"}},
+        },
         "secrets": {"own": "$FOO", "shared": "raw $FOO"},
     }
+
+
+@pytest.mark.parametrize(
+    ("block", "files"),
+    [
+        (
+            "publishers:\n  infisical: {dev: {}}\n  template_file: []\n",
+            "`mappings/infisical.yaml`, `mappings/template_file.yaml`",
+        ),
+        ("publishers: {}\n", "`mappings/<publisher>.yaml`"),
+        ("publishers: [infisical]\n", "`mappings/<publisher>.yaml`"),
+    ],
+)
+def test_load_manifest_refuses_a_publishers_key_naming_its_mapping_files(
+    tmp_path: Path, block: str, files: str
+) -> None:
+    """F-181 D6: where a manifest's secrets go is in mapping files."""
+    d = _manifests(tmp_path, x="service: x\nsecrets: {k: v}\n" + block)
+    with pytest.raises(ValueError) as e:
+        load_manifest(Loader(tmp_path), d / "x.yaml")
+    assert str(e.value) == (
+        f"`publishers:` is no longer read from a manifest: move each section to {files} "
+        "under the manifest's slug, and name that file with `mapping:` on the target's "
+        "destination (F-181 D3)"
+    )
 
 
 def _manifest_file(tmp_path: Path, body: str, **others: str) -> File:

@@ -33,9 +33,9 @@ and, for the other commands:
 - :meth:`Publisher.unpublish` — remove named secrets from the store
   (kept for a later prune verb; nothing calls it today; default no-op).
 
-Manifests carry the per-publisher section under
-``publishers.<name>:`` (plural ``publishers``). Each section's shape
-is opaque to km — the publisher interprets it. Most publishers use an
+A destination's mapping file (``mapping:``, for example
+``mappings/<name>.yaml``) maps each manifest's slug to its section for
+the publisher (F-181 D3). Each section's shape is opaque to km — the publisher interprets it. Most publishers use an
 env-keyed mapping (``dev:``, ``prod:``, …); ``template_file`` uses a
 list of per-spec entries instead. The base class's
 :meth:`Publisher.declared_envs` covers the env-keyed-mapping case;

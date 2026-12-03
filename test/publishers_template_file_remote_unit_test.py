@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from _mappings import write_mapping
 
 from km import fileio
 from km.commands import _publish as publish_cmd
@@ -350,13 +351,6 @@ def _manifest(var: str) -> str:
     return f"""service: {var}
 secrets:
   {var}: "1"
-publishers:
-  template_file:
-    - template: {var}.tmpl.env
-      output: svc/{var}.{{env}}.env
-      envs:
-        dev:
-          {var}: {var}
 rotation:
   runbook: r.md
   groups:
@@ -373,7 +367,7 @@ rotation:
 def project(repo: Path, tmp_path: Path, log: Path) -> Path:
     remote = tmp_path / "remote"
     (repo / "config.yaml").write_text(
-        f"""schema: 1
+        f"""schema: 2
 environments: [dev]
 targets:
   guest:
@@ -381,6 +375,7 @@ targets:
     destinations:
       - publisher: template_file
         envs: [dev]
+        mapping: mappings/template_file.yaml
         transport: [sh, {FAKE_TRANSPORT}]
         remote_dir: {remote}
         apply: [sh, -c, 'echo apply >> "$FAKE_TRANSPORT_LOG"']
@@ -391,6 +386,9 @@ targets:
     (repo / "runbooks" / "r.md").write_text("# stub\n")
     (repo / "manifests" / "a.yaml").write_text(_manifest("a"))
     (repo / "manifests" / "b.yaml").write_text(_manifest("b"))
+    for var in ("a", "b"):
+        spec = {"template": f"{var}.tmpl.env", "output": f"svc/{var}.{{env}}.env"}
+        write_mapping(repo, var, {"template_file": [{**spec, "envs": {"dev": {var: var}}}]})
     return repo
 
 

@@ -1,7 +1,7 @@
 """PostgreSQL publisher — sets database user passwords via ``ALTER USER``.
 
 For each ``(env, local_name, pg_user)`` declared in a manifest's
-``publishers.postgresql:`` section, the publisher connects with the
+section of the destination's mapping file, the publisher connects with the
 env's admin credentials and executes::
 
     ALTER USER "<pg_user>" WITH PASSWORD '<secret_value>';
@@ -10,14 +10,14 @@ via ``psycopg.sql.Identifier`` / ``psycopg.sql.Literal`` so identifiers
 and values are escaped by the driver — no string interpolation into
 SQL.
 
-Manifest section shape (env-parent)::
+Section shape (env-parent), under the manifest's slug::
 
-    publishers:
-      postgresql:
-        dev:
-          synapse_password: synapse           # local_name: pg_user
-          infisical_password: infisical
-          assistant_password: assistant
+    # mappings/postgresql.yaml
+    postgres-roles:
+      dev:
+        synapse_password: synapse           # local_name: pg_user
+        infisical_password: infisical
+        assistant_password: assistant
 
 Destination configuration (env-keyed admin connection params)::
 

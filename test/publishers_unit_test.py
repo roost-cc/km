@@ -25,6 +25,7 @@ from _malformed_yaml import (
     break_yaml_file,
     text_and_ending,
 )
+from _mappings import write_mapping
 
 from km import fileio, refs
 from km.commands import _publish, _validate
@@ -184,27 +185,37 @@ targets:
     manifests: SLUGS
     destinations:
       - publisher: fake
+        mapping: mappings/fake.yaml
         envs: [dev, test]
 """
 
 
 def _make_project(tmp_path: Path, config: str = CONFIG, slugs: tuple[str, ...] = ("g",)) -> Path:
-    """Create a project directory with config.yaml (``schema: 1`` and
-    ``config``) and an empty manifests/ dir; target ``t`` lists ``slugs``."""
+    """Create a project directory with config.yaml (``schema: 2`` and
+    ``config``), an empty manifests/ dir and empty mapping files for the
+    publishers ``fake`` and ``other``; target ``t`` lists ``slugs``."""
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / "config.yaml").write_text(
-        "schema: 1\n" + config.replace("SLUGS", f"[{', '.join(slugs)}]")
+        "schema: 2\n" + config.replace("SLUGS", f"[{', '.join(slugs)}]")
     )
     (proj / "manifests").mkdir()
+    (proj / "mappings").mkdir()
+    for publisher in ("fake", "other"):
+        (proj / "mappings" / f"{publisher}.yaml").write_text("{}\n")
     (proj / "runbooks").mkdir()
     (proj / "runbooks" / "r.md").write_text("# stub\n")
     return proj
 
 
-def _write_manifest(proj: Path, name: str, body: str) -> Path:
+def _write_manifest(
+    proj: Path, name: str, body: str, sections: Mapping[str, Any] | None = None
+) -> Path:
+    """Write manifest ``name`` and, for each ``publisher → section`` of
+    ``sections``, its entry in ``mappings/<publisher>.yaml``."""
     p = proj / "manifests" / name
     p.write_text(body)
+    write_mapping(proj, name.removesuffix(".yaml"), sections or {})
     return p
 
 
@@ -237,10 +248,10 @@ def _publish_args(
     )
 
 
-def _validate_args(proj: Path, *envs: str, schema_only: bool = False):
+def _validate_args(proj: Path, *envs: str, schema_only: bool = False, target: str = "t"):
     return argparse.Namespace(
         config=str(proj / "config.yaml"),
-        target="t",
+        target=target,
         envs=list(envs),
         json=True,
         schema_only=schema_only,
@@ -251,12 +262,6 @@ def _validate_args(proj: Path, *envs: str, schema_only: bool = False):
 G_MANIFEST = """service: g
 secrets:
   client_id: CID
-publishers:
-  fake:
-    dev:
-      client_id: /oauth/g/client_id
-    test:
-      client_id: /oauth/g/client_id
 rotation:
   runbook: r.md
   groups:
@@ -266,6 +271,12 @@ rotation:
       secrets:
         - name: client_id
 """
+G_SECTIONS = {
+    "fake": {
+        "dev": {"client_id": "/oauth/g/client_id"},
+        "test": {"client_id": "/oauth/g/client_id"},
+    }
+}
 
 
 # --- protocol-level dataclass smoke tests ---
@@ -320,7 +331,7 @@ def test_publish_drives_fake_publisher_end_to_end(tmp_path, monkeypatch):
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path)
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
 
     rc = _publish.run(_publish_args(proj, "dev"))
     assert rc == 0
@@ -339,12 +350,14 @@ targets:
     manifests: SLUGS
     destinations:
       - publisher: fake
+        mapping: mappings/fake.yaml
         envs: [dev]
       - publisher: fake
+        mapping: mappings/fake.yaml
         envs: [dev, test]
 """,
     )
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
     log: list[tuple[str, ...]] = []
     first.calls = log
     second.calls = log
@@ -383,12 +396,14 @@ targets:
     manifests: SLUGS
     destinations:
       - publisher: fake
+        mapping: mappings/fake.yaml
         envs: [dev]
       - publisher: fake
+        mapping: mappings/fake.yaml
         envs: [dev]
 """,
     )
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
     log: list[tuple[str, ...]] = []
     first.calls = log
     second.calls = log
@@ -429,9 +444,9 @@ def test_apply_is_skipped_when_any_publish_for_the_destination_env_fails(
     fake = _Scripted()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path, slugs=tuple(outcomes))
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
     if "h" in outcomes:
-        _write_manifest(proj, "h.yaml", G_MANIFEST.replace("service: g", "service: h"))
+        _write_manifest(proj, "h.yaml", G_MANIFEST.replace("service: g", "service: h"), G_SECTIONS)
 
     assert _publish.run(_publish_args(proj, "dev")) == (0 if applied else 1)
     assert (("fake:apply", "dev", False) in fake.calls) is applied
@@ -464,11 +479,6 @@ C_MANIFEST = """service: c
 secrets:
   other: O
   tok: ''
-publishers:
-  fake:
-    dev:
-      tok: /c/tok
-      other: /c/other
 rotation:
   runbook: r.md
   groups:
@@ -478,6 +488,7 @@ rotation:
       secrets:
         - name: tok
 """
+C_SECTIONS = {"fake": {"dev": {"tok": "/c/tok", "other": "/c/other"}}}
 
 
 def test_publish_republishes_earlier_destinations_with_values_ensure_recorded(
@@ -504,13 +515,15 @@ targets:
     manifests: SLUGS
     destinations:
       - publisher: fake
+        mapping: mappings/fake.yaml
         envs: [dev]
       - publisher: fake
+        mapping: mappings/fake.yaml
         envs: [dev]
 """,
         slugs=("c",),
     )
-    manifest = _write_manifest(proj, "c.yaml", C_MANIFEST)
+    manifest = _write_manifest(proj, "c.yaml", C_MANIFEST, C_SECTIONS)
 
     # The empty static `tok` is not a mint error: the store's ensure provides it.
     assert _publish.run(_publish_args(proj)) == 0
@@ -573,7 +586,7 @@ def test_concurrent_ensure_creates_and_records_each_external_resource_once(tmp_p
 
     monkeypatch.setattr(_publish, "build_destinations", fake_build)
     proj = _make_project(tmp_path, slugs=("c",))
-    manifest = _write_manifest(proj, "c.yaml", C_MANIFEST)
+    manifest = _write_manifest(proj, "c.yaml", C_MANIFEST, C_SECTIONS)
     codes: list[int] = []
     runs = [
         threading.Thread(target=lambda: codes.append(_publish.run(_publish_args(proj, "dev"))))
@@ -600,8 +613,8 @@ def test_publish_reloads_a_reference_after_another_loader_writes_its_file(tmp_pa
     _write_manifest(
         proj,
         "c.yaml",
-        "secrets:\n  tok: {$ref: 'source.yaml#/secrets/token'}\n"
-        "publishers:\n  fake:\n    dev:\n      tok: /c/tok\n",
+        "secrets:\n  tok: {$ref: 'source.yaml#/secrets/token'}\n",
+        {"fake": {"dev": {"tok": "/c/tok"}}},
     )
     fake = _FakePublisher()
 
@@ -638,7 +651,7 @@ def test_publish_reports_a_failed_ensure_when_the_manifest_stops_loading(
 
     monkeypatch.setattr(_publish, "build_destinations", fake_build)
     proj = _make_project(tmp_path, slugs=("c",))
-    _write_manifest(proj, "c.yaml", C_MANIFEST.replace("  tok: ''\n", "  tok: T\n"))
+    _write_manifest(proj, "c.yaml", C_MANIFEST.replace("  tok: ''\n", "  tok: T\n"), C_SECTIONS)
 
     assert _publish.run(_publish_args(proj, "dev")) == 1
     err = capsys.readouterr().err
@@ -652,7 +665,7 @@ def test_publish_dry_run_writes_nothing(tmp_path, monkeypatch):
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path)
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
 
     rc = _publish.run(_publish_args(proj, execute=False))
     assert rc == 0
@@ -675,6 +688,7 @@ def test_publish_and_validate_read_no_targets_file(tmp_path, monkeypatch, capsys
             "      producer: interactive\n",
             "      producer: interactive\n      last_rotated: 2099-01-01\n",
         ),
+        G_SECTIONS,
     )
     (proj / "targets").mkdir()
     (proj / "targets" / "t.yaml").write_text("g:\n  client_id: PER-TARGET\n  [broken\n")
@@ -699,11 +713,6 @@ MINT_MANIFEST = """service: m
 secrets:
   token: ''
   key: ''
-publishers:
-  fake:
-    dev:
-      token: /m/token
-      key: /m/key
 rotation:
   runbook: r.md
   groups:
@@ -720,13 +729,14 @@ rotation:
       secrets:
         - name: key
 """
+MINT_SECTION = {"dev": {"token": "/m/token", "key": "/m/key"}}
 
 
 def test_publish_mints_empty_generated_secrets_into_the_manifest(tmp_path, monkeypatch):
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path, slugs=("m",))
-    path = _write_manifest(proj, "m.yaml", MINT_MANIFEST)
+    path = _write_manifest(proj, "m.yaml", MINT_MANIFEST, {"fake": MINT_SECTION})
 
     rc = _publish.run(_publish_args(proj, "dev"))
     assert rc == 0
@@ -742,7 +752,7 @@ def test_publish_dry_run_mints_nothing_into_the_manifest(tmp_path, monkeypatch):
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path, slugs=("m",))
-    path = _write_manifest(proj, "m.yaml", MINT_MANIFEST)
+    path = _write_manifest(proj, "m.yaml", MINT_MANIFEST, {"fake": MINT_SECTION})
 
     rc = _publish.run(_publish_args(proj, "dev", execute=False))
     assert rc == 0
@@ -757,18 +767,14 @@ def test_publish_fails_on_empty_third_party_secret_before_any_write(
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path, slugs=("g", "m", "v"))
-    _write_manifest(proj, "g.yaml", G_MANIFEST)  # publishable, sorts first
-    mint_path = _write_manifest(proj, "m.yaml", MINT_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)  # publishable, sorts first
+    mint_path = _write_manifest(proj, "m.yaml", MINT_MANIFEST, {"fake": MINT_SECTION})
     _write_manifest(
         proj,
         "v.yaml",
         f"""service: v
 secrets:
   api_key: ''
-publishers:
-  fake:
-    dev:
-      api_key: /v/api_key
 rotation:
   runbook: r.md
   groups:
@@ -778,6 +784,7 @@ rotation:
       secrets:
         - name: api_key
 """,
+        {"fake": {"dev": {"api_key": "/v/api_key"}}},
     )
 
     rc = _publish.run(_publish_args(proj, "dev"))
@@ -797,9 +804,8 @@ def test_publish_ignores_manifests_the_target_does_not_publish(tmp_path, monkeyp
     _write_manifest(
         proj,
         "o.yaml",
-        MINT_MANIFEST.replace("  fake:\n", "  other:\n").replace(
-            "producer: passphrase", "producer: static"
-        ),
+        MINT_MANIFEST.replace("producer: passphrase", "producer: static"),
+        {"other": MINT_SECTION},
     )
     assert _publish.run(_publish_args(proj, "dev")) == 0
 
@@ -812,8 +818,10 @@ targets:
     manifests: SLUGS
     destinations:
       - publisher: fake
+        mapping: mappings/fake.yaml
         envs: [dev]
       - publisher: other
+        mapping: mappings/other.yaml
         envs: [dev]
 """
 
@@ -822,14 +830,6 @@ S_MANIFEST = """service: s
 secrets:
   jwt_key: JWT
   db_password: DB
-publishers:
-  fake:
-    dev:
-      jwt_key: /s/jwt_key
-      db_password: /s/db_password
-  other:
-    dev:
-      db_password: /pg/s
 rotation:
   runbook: r.md
   groups:
@@ -844,6 +844,10 @@ rotation:
       secrets:
         - name: db_password
 """
+S_SECTIONS = {
+    "fake": {"dev": {"jwt_key": "/s/jwt_key", "db_password": "/s/db_password"}},
+    "other": {"dev": {"db_password": "/pg/s"}},
+}
 
 
 def _two_destinations(tmp_path, monkeypatch):
@@ -853,8 +857,8 @@ def _two_destinations(tmp_path, monkeypatch):
     first.calls = second.calls = log
     _patch_destinations(monkeypatch, _publish, first, second)
     proj = _make_project(tmp_path, TWO_DEST_CONFIG, slugs=("s", "g"))
-    _write_manifest(proj, "s.yaml", S_MANIFEST)
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    _write_manifest(proj, "s.yaml", S_MANIFEST, S_SECTIONS)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
     return proj, first, second, log
 
 
@@ -905,7 +909,7 @@ def test_no_apply_when_nothing_was_written(tmp_path, monkeypatch):
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path)
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
     fake.publish = lambda **_kw: PublishResult(written=0, skipped=1, failed=0)  # type: ignore[method-assign]
 
     assert _publish.run(_publish_args(proj, "dev")) == 0
@@ -948,17 +952,13 @@ def test_minting_considers_only_the_selection(tmp_path, monkeypatch):
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path, slugs=("m", "v"))
-    path = _write_manifest(proj, "m.yaml", MINT_MANIFEST)
+    path = _write_manifest(proj, "m.yaml", MINT_MANIFEST, {"fake": MINT_SECTION})
     _write_manifest(
         proj,
         "v.yaml",
         """service: v
 secrets:
   api_key: ''
-publishers:
-  fake:
-    dev:
-      api_key: /v/api_key
 rotation:
   runbook: r.md
   groups:
@@ -968,6 +968,7 @@ rotation:
       secrets:
         - name: api_key
 """,
+        {"fake": {"dev": {"api_key": "/v/api_key"}}},
     )
 
     assert _publish.run(_publish_args(proj, "dev", only=["m:tokens"])) == 0
@@ -981,7 +982,9 @@ def test_minting_still_fails_on_a_selected_unmintable_secret(tmp_path, monkeypat
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path)
-    _write_manifest(proj, "g.yaml", G_MANIFEST.replace("client_id: CID", "client_id: ''"))
+    _write_manifest(
+        proj, "g.yaml", G_MANIFEST.replace("client_id: CID", "client_id: ''"), G_SECTIONS
+    )
 
     assert _publish.run(_publish_args(proj, "dev", only=["g:g"])) == 1
     assert "manifests/g.yaml: secret 'client_id' is empty" in capsys.readouterr().err
@@ -1010,11 +1013,6 @@ def test_validate_drives_fake_publisher_end_to_end(tmp_path, monkeypatch, capsys
 secrets:
   client_id: CID
   client_secret: SECRET_NOT_PUSHED_YET
-publishers:
-  fake:
-    dev:
-      client_id: /oauth/g/client_id
-      client_secret: /oauth/g/client_secret
 rotation:
   runbook: r.md
   groups:
@@ -1026,6 +1024,14 @@ rotation:
         - name: client_id
         - name: client_secret
 """,
+        {
+            "fake": {
+                "dev": {
+                    "client_id": "/oauth/g/client_id",
+                    "client_secret": "/oauth/g/client_secret",
+                }
+            }
+        },
     )
 
     rc = _validate.run(_validate_args(proj, "dev"))
@@ -1058,6 +1064,7 @@ def test_validate_store_only_is_red(tmp_path, monkeypatch, capsys):
             "      producer: interactive\n",
             "      producer: interactive\n      last_rotated: 2099-01-01\n",
         ),
+        G_SECTIONS,
     )
 
     assert _validate.run(_validate_args(proj)) == 0
@@ -1096,7 +1103,7 @@ def test_publish_and_validate_name_each_manifest_by_its_slug(tmp_path, monkeypat
     proj = _make_project(tmp_path, slugs=("a/local", "b/local"))
     for slug in ("a/local", "b/local"):
         (proj / "manifests" / slug).parent.mkdir()
-        _write_manifest(proj, f"{slug}.yaml", G_MANIFEST)
+        _write_manifest(proj, f"{slug}.yaml", G_MANIFEST, G_SECTIONS)
 
     publishing = _Naming()
     _patch_destinations(monkeypatch, _publish, publishing)
@@ -1112,10 +1119,11 @@ def test_publish_and_validate_name_each_manifest_by_its_slug(tmp_path, monkeypat
     assert validating.slugs == ["a/local", "b/local"]
     assert payload["schema"]["errors"] == [
         {
-            "manifest": f"manifests/{slug}.yaml",
-            "errors": [f"manifests/{slug}.yaml: publishers.fake: no address"],
+            "manifest": "mappings/fake.yaml",
+            "errors": [
+                f"mappings/fake.yaml: {slug}: no address" for slug in ("a/local", "b/local")
+            ],
         }
-        for slug in ("a/local", "b/local")
     ]
 
     # The collect rows name the manifest by its slug too.
@@ -1123,6 +1131,92 @@ def test_publish_and_validate_name_each_manifest_by_its_slug(tmp_path, monkeypat
     assert _validate.run(_validate_args(proj, "dev")) == 1
     missing = json.loads(capsys.readouterr().out)["publication"]["missing"]
     assert sorted(m["manifest"] for m in missing) == ["a/local", "b/local"]
+
+
+# --- a destination's mapping file says where secrets go (F-181 D3, D6) ---
+
+TWO_TARGETS = """environments: [dev, test]
+targets:
+  t:
+    manifests: [g]
+    destinations:
+      - publisher: fake
+        mapping: mappings/fake.yaml
+        envs: [dev]
+  u:
+    manifests: [h]
+    destinations:
+      - publisher: fake
+        mapping: mappings/fake.yaml
+        envs: [dev]
+"""
+
+
+def test_two_targets_that_name_one_mapping_file_each_apply_only_their_own_slugs(
+    tmp_path, monkeypatch, capsys
+):
+    """`t` lists `g` and `u` lists `h`; both name `mappings/fake.yaml`, which
+    has an entry for each. Each target publishes and validates only the
+    entry of its own manifest, and validate reports an entry whose slug
+    names no manifest of the project."""
+    proj = _make_project(tmp_path, TWO_TARGETS)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
+    _write_manifest(
+        proj,
+        "h.yaml",
+        G_MANIFEST.replace("service: g", "service: h"),
+        {"fake": {"dev": {"client_id": "/oauth/h/client_id"}}},
+    )
+
+    for target, address in (("t", "/oauth/g/client_id"), ("u", "/oauth/h/client_id")):
+        fake = _FakePublisher()
+        _patch_destinations(monkeypatch, _publish, fake)
+        assert _publish.run(_publish_args(proj, "dev", target=target)) == 0
+        assert fake.store == {("dev", address): "CID"}
+
+    seen: list[str] = []
+    validating = _FakePublisher()
+    validating.validate = lambda *, slug, **_kw: seen.append(slug) or []  # type: ignore[method-assign]
+    _patch_destinations(monkeypatch, _validate, validating)
+    assert _validate.run(_validate_args(proj, "dev", schema_only=True)) == 0
+    assert seen == ["g"]
+    capsys.readouterr()
+
+    write_mapping(proj, "gone", {"fake": {"dev": {"client_id": "/gone"}}})
+    assert _validate.run(_validate_args(proj, "dev", schema_only=True)) == 1
+    assert json.loads(capsys.readouterr().out)["schema"]["errors"] == [
+        {
+            "manifest": "mappings/fake.yaml",
+            "errors": ["mappings/fake.yaml: gone: names no manifest"],
+        }
+    ]
+
+
+def test_a_manifest_with_publishers_is_reported_by_validate_and_refused_by_publish(
+    tmp_path, monkeypatch, capsys
+):
+    """km reads no `publishers:` in a manifest (F-181 D6): the error names
+    the mapping file that replaces each section."""
+    fake = _FakePublisher()
+    _patch_destinations(monkeypatch, _publish, fake)
+    _patch_destinations(monkeypatch, _validate, fake)
+    proj = _make_project(tmp_path)
+    _write_manifest(proj, "g.yaml", G_MANIFEST + "publishers:\n  fake:\n    dev: {}\n", G_SECTIONS)
+    moved = (
+        "`publishers:` is no longer read from a manifest: move each section to "
+        "`mappings/fake.yaml` under the manifest's slug"
+    )
+
+    assert _publish.run(_publish_args(proj, "dev")) == 1
+    err = capsys.readouterr().err
+    assert f"error: manifests/g.yaml: ValueError: {moved}" in err
+    assert "nothing written" in err and fake.calls == [] and fake.store == {}
+
+    assert _validate.run(_validate_args(proj, "dev", schema_only=True)) == 1
+    [error] = json.loads(capsys.readouterr().out)["schema"]["errors"]
+    assert error["manifest"] == "manifests/g.yaml"
+    [message] = error["errors"]
+    assert message.startswith(f"g.yaml: ValueError: {moved}")
 
 
 def test_validate_schema_only_skips_publication(tmp_path, monkeypatch, capsys):
@@ -1134,7 +1228,7 @@ def test_validate_schema_only_skips_publication(tmp_path, monkeypatch, capsys):
 
     _patch_destinations(monkeypatch, _validate, _NoCollect())
     proj = _make_project(tmp_path)
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
 
     rc = _validate.run(_validate_args(proj, schema_only=True))
     assert rc == 0
@@ -1147,10 +1241,6 @@ def test_validate_schema_only_skips_publication(tmp_path, monkeypatch, capsys):
 UNLISTED_MANIFEST = """service: u
 secrets:
   api_key: ''
-publishers:
-  fake:
-    dev:
-      api_key: /u/api_key
 rotation:
   runbook: r.md
   groups:
@@ -1168,8 +1258,8 @@ def test_publish_loads_only_the_listed_manifests(tmp_path, monkeypatch):
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path)
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
-    _write_manifest(proj, "u.yaml", UNLISTED_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
+    _write_manifest(proj, "u.yaml", UNLISTED_MANIFEST, {"fake": {"dev": {"api_key": "/u/api_key"}}})
     _write_manifest(proj, "broken.yaml", "secrets: [not, a, mapping]\n")
 
     assert _publish.run(_publish_args(proj, "dev")) == 0
@@ -1180,8 +1270,8 @@ def test_only_an_unlisted_slug_is_a_usage_error(tmp_path, monkeypatch, capsys):
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path)
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
-    _write_manifest(proj, "u.yaml", UNLISTED_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
+    _write_manifest(proj, "u.yaml", UNLISTED_MANIFEST, {"fake": {"dev": {"api_key": "/u/api_key"}}})
 
     assert _publish.run(_publish_args(proj, "dev", only=["u:api_key"])) == 2
     err = capsys.readouterr().err
@@ -1201,8 +1291,11 @@ def test_validate_checks_only_the_listed_manifests(tmp_path, monkeypatch, capsys
             "      producer: interactive\n",
             "      producer: interactive\n      last_rotated: 2099-01-01\n",
         ),
+        G_SECTIONS,
     )
-    _write_manifest(proj, "u.yaml", UNLISTED_MANIFEST)  # never rotated, never published
+    _write_manifest(
+        proj, "u.yaml", UNLISTED_MANIFEST, {"fake": {"dev": {"api_key": "/u/api_key"}}}
+    )  # never rotated, never published
     _write_manifest(proj, "broken.yaml", "secrets: [not, a, mapping]\n")
 
     assert _validate.run(_validate_args(proj, "dev")) == 0
@@ -1219,10 +1312,15 @@ def test_a_nested_manifest_is_named_by_its_path(tmp_path, monkeypatch, capsys):
     _patch_destinations(monkeypatch, _publish, fake)
     _patch_destinations(monkeypatch, _validate, fake)
     proj = _make_project(tmp_path, slugs=("g", "infisical/local"))
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
     (proj / "manifests" / "infisical").mkdir()
     (proj / "manifests" / "accounts" / "deep").mkdir(parents=True)
-    _write_manifest(proj, "infisical/local.yaml", G_MANIFEST.replace("/oauth/g/", "/local/"))
+    _write_manifest(
+        proj,
+        "infisical/local.yaml",
+        G_MANIFEST,
+        {"fake": {"dev": {"client_id": "/local/client_id"}}},
+    )
     _write_manifest(proj, "accounts/deep/aws.yaml", "service: aws\nlogin: {id: me}\n")
     _write_manifest(proj, "accounts/_template.yaml", "service: example\n")
     _write_manifest(proj, "accounts/notes.md", "not yaml\n")
@@ -1242,7 +1340,7 @@ def test_validate_fails_while_accounts_dir_exists(tmp_path, monkeypatch, capsys)
     reported before the per-manifest checks."""
     _patch_destinations(monkeypatch, _validate, _FakePublisher())
     proj = _make_project(tmp_path)
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
     assert _validate.run(_validate_args(proj, schema_only=True)) == 0
     capsys.readouterr()
 
@@ -1262,7 +1360,8 @@ def test_a_target_naming_km_account_fails_to_load_it(tmp_path, capsys):
         "    manifests: SLUGS\n"
         "    destinations:\n"
         "      - publisher: km_account\n"
-        "        envs: [dev]\n",
+        "        envs: [dev]\n"
+        "        mapping: mappings/fake.yaml\n",
     )
     _write_manifest(proj, "g.yaml", "service: g\n")
     assert _validate.run(_validate_args(proj, "dev")) == 2
@@ -1295,7 +1394,7 @@ def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(
 
     _patch_destinations(monkeypatch, _publish, _Raising())
     proj = _make_project(tmp_path)
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
 
     assert _publish.run(_publish_args(proj, "dev")) == 1
     err = capsys.readouterr().err
@@ -1348,7 +1447,7 @@ def test_publish_prints_the_note_that_names_a_staging_file_km_could_not_remove(
 
     _patch_destinations(monkeypatch, _publish, _Writing())
     proj = _make_project(tmp_path)
-    _write_manifest(proj, "g.yaml", G_MANIFEST)
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
     monkeypatch.setattr(fileio.os, "replace", _no_replace)
     monkeypatch.setattr(Path, "unlink", _no_unlink)
 
@@ -1364,16 +1463,18 @@ def test_publish_prints_the_note_that_names_a_staging_file_km_could_not_remove(
 
 # --- the infisical destination records under its credentials node (F-177 D13, D15) ---
 
-INFISICAL_CONFIG = """schema: 1
+INFISICAL_CONFIG = """schema: 2
 environments: [dev]
 targets:
   local:
     manifests: [infisical/local]
     destinations:
       - publisher: template_file
+        mapping: mappings/template_file.yaml
         envs: [dev]
         root: ./out
       - publisher: infisical
+        mapping: mappings/infisical.yaml
         envs: [dev]
         host: http://x
         admin_email: admin@example.com
@@ -1387,16 +1488,6 @@ service: infisical
 secrets:
   project_id: ''
   services_token: ''
-publishers:
-  template_file:
-    - template: client.env.tmpl
-      output: client.{env}.env
-      envs:
-        dev:
-          project_id: PROJECT_ID
-          services_token: TOKEN
-  infisical:
-    dev: {}
 rotation:
   runbook: r.md
   groups:
@@ -1433,6 +1524,20 @@ def test_publish_records_what_ensure_creates_and_renders_it_in_the_same_run(
     (proj / "config.yaml").write_text(INFISICAL_CONFIG)
     manifest = proj / "manifests" / "infisical" / "local.yaml"
     manifest.write_text(INFISICAL_MANIFEST)
+    write_mapping(
+        proj,
+        "infisical/local",
+        {
+            "template_file": [
+                {
+                    "template": "client.env.tmpl",
+                    "output": "client.{env}.env",
+                    "envs": {"dev": {"project_id": "PROJECT_ID", "services_token": "TOKEN"}},
+                }
+            ],
+            "infisical": {"dev": {}},
+        },
+    )
 
     args = _publish_args(proj, target="local")
     assert _publish.run(args) == 0, capsys.readouterr().err

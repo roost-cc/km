@@ -21,13 +21,14 @@ dir)::
 
 Manifest section shape (env-keyed; each address is ``<key>:<query>``,
 split at the first ``:``, ``<key>`` one of the destination's ``files``
-and ``<query>`` a JSONPath query starting at ``$``)::
+and ``<query>`` a JSONPath query starting at ``$``), under the
+manifest's slug in the mapping file::
 
-    publishers:
-      yaml_file:
-        dev:
-          db_password: homeserver:$.database.args.password
-          as_token: appservice:$.as_token
+    # mappings/yaml_file.yaml
+    synapse:
+      dev:
+        db_password: homeserver:$.database.args.password
+        as_token: appservice:$.as_token
 
 A query must select exactly one node, a scalar that already exists: the
 publisher edits a file, it does not write one, and a filter that starts

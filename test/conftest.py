@@ -15,7 +15,6 @@ import httpx
 import pytest
 
 TEST_DIR = Path(__file__).resolve().parent
-FIXTURES = TEST_DIR / "fixtures" / "manifests"
 DOTENV_PATH = TEST_DIR / ".env"
 
 
@@ -52,11 +51,6 @@ def _load_dotenv(path: Path) -> None:
 # evaluate at import time, so the file has to be in os.environ before
 # collection runs.
 _load_dotenv(DOTENV_PATH)
-
-
-@pytest.fixture
-def fixtures_dir() -> Path:
-    return FIXTURES
 
 
 INFISICAL_COMPOSE = TEST_DIR / "infisical-empty.compose.yml"

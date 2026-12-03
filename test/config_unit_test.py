@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from km.config import Destination, load
+from km.config import Destination, MappingFile, load
 
-SCHEMA = "schema: 1\n"
+SCHEMA = "schema: 2\n"
 
 
 def _load(
@@ -18,10 +18,15 @@ def _load(
     *,
     schema: str = SCHEMA,
 ):
+    """Load ``body`` as config.yaml, with a manifest per slug of
+    ``manifests`` and an empty mapping file ``mappings/m.yaml``."""
     for slug in manifests:
         path = tmp_path / "manifests" / f"{slug}.yaml"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("service: x\n")
+    (tmp_path / "mappings").mkdir(exist_ok=True)
+    if not (tmp_path / "mappings" / "m.yaml").exists():
+        (tmp_path / "mappings" / "m.yaml").write_text("{}\n")
     p = tmp_path / "config.yaml"
     p.write_text(schema + body)
     return load(p)
@@ -30,17 +35,17 @@ def _load(
 @pytest.mark.parametrize(
     ("schema", "message"),
     [
-        ("", "schema: is required; km supports: 1"),
-        ("schema:\n", "schema: None is not supported; km supports: 1"),
-        ("schema: 2\n", "schema: 2 is not supported; km supports: 1"),
-        ("schema: '1'\n", "schema: '1' is not supported; km supports: 1"),
-        ("schema: 1.0\n", "schema: 1.0 is not supported; km supports: 1"),
-        ("schema: true\n", "schema: True is not supported; km supports: 1"),
-        ("schema: [1]\n", "schema: [1] is not supported; km supports: 1"),
+        ("", "schema: is required; km supports: 2"),
+        ("schema:\n", "schema: None is not supported; km supports: 2"),
+        ("schema: 1\n", "schema: 1 is not supported; km supports: 2"),
+        ("schema: '2'\n", "schema: '2' is not supported; km supports: 2"),
+        ("schema: 2.0\n", "schema: 2.0 is not supported; km supports: 2"),
+        ("schema: true\n", "schema: True is not supported; km supports: 2"),
+        ("schema: [2]\n", "schema: [2] is not supported; km supports: 2"),
         (
             "schema: {$ref: 'manifests/app.yaml#/v'}\n",
             "`config.yaml#/schema` is a `$ref`; km reads `schema:` before it follows any "
-            "reference, so write the number (km supports: 1)",
+            "reference, so write the number (km supports: 2)",
         ),
     ],
 )
@@ -60,12 +65,15 @@ targets:
     destinations:
       - publisher: template_file
         envs: [dev]
+        mapping: mappings/m.yaml
         root: ./secrets
       - publisher: infisical
         host: http://localhost:8888
         envs: [dev, test]
+        mapping: mappings/m.yaml
       - publisher: postgresql
         envs: [dev, test]
+        mapping: mappings/m.yaml
         dev: {host: localhost, database: postgres, user: roost}
         test: {host: localhost, database: postgres, user: roost}
       - producer: aws_iam
@@ -76,6 +84,7 @@ targets:
       - publisher: infisical
         host: $KM_TEST_HOST
         envs: [test]
+        mapping: mappings/m.yaml
 """
 
 
@@ -95,6 +104,7 @@ def test_targets_and_environments_parse_in_order(tmp_path, monkeypatch) -> None:
         publisher="infisical",
         envs=("dev", "test"),
         config={"host": "http://localhost:8888"},
+        mapping=MappingFile(file="mappings/m.yaml"),
         index=1,
     )
     # Every destination carries its whole configuration; nothing inherited.
@@ -163,7 +173,7 @@ def test_directories_have_no_targets(tmp_path) -> None:
 def test_values_on_an_infisical_destination_fails_the_load(tmp_path, capsys) -> None:
     body = (
         "environments: [dev]\ntargets:\n  t:\n    manifests: [app]\n    destinations:\n"
-        "      - publisher: infisical\n        envs: [dev]\n        host: http://x\n"
+        "      - publisher: infisical\n        envs: [dev]\n        host: http://x\n        mapping: mappings/m.yaml\n"
         "        values: {services_token: 'infisical:secret_manager_token'}\n"
     )
     with pytest.raises(SystemExit) as e:
@@ -177,7 +187,8 @@ def test_values_on_an_infisical_destination_fails_the_load(tmp_path, capsys) -> 
 def _template_file(extra: str) -> str:
     return (
         "environments: [dev]\ntargets:\n  t:\n    manifests: [app]\n    destinations:\n"
-        "      - publisher: template_file\n        envs: [dev]\n" + extra
+        "      - publisher: template_file\n        envs: [dev]\n        mapping: mappings/m.yaml\n"
+        + extra
     )
 
 
@@ -218,7 +229,7 @@ def test_a_template_file_root_is_absolute_or_config_relative(tmp_path, monkeypat
 def test_relative_paths_resolve_in_nested_mappings(tmp_path) -> None:
     body = (
         "environments: [dev]\ntargets:\n  t:\n    manifests: [app]\n    destinations:\n"
-        "      - publisher: yaml_file\n        envs: [dev]\n"
+        "      - publisher: yaml_file\n        envs: [dev]\n        mapping: mappings/m.yaml\n"
         "        files: {config: ./config.yaml, abs: /etc/x.yaml}\n"
     )
     cfg = _load(tmp_path, body)
@@ -265,37 +276,45 @@ def _target(destinations: str, manifests: str = "manifests: [app]\n") -> str:
     "body, message",
     [
         (
-            _target("      - publisher: x\n        envs: [prod]\n"),
+            _target(
+                "      - publisher: x\n        envs: [prod]\n        mapping: mappings/m.yaml\n"
+            ),
             "targets.t.destinations[0].envs: prod not in `environments:`",
         ),
-        (_target("      - publisher: x\n"), ".envs is required"),
+        (_target("      - publisher: x\n        mapping: mappings/m.yaml\n"), ".envs is required"),
         (_target("      - envs: [dev]\n"), ".publisher is required"),
         (_target("      []\n"), "targets.t.destinations must be a non-empty list"),
         (
             "targets:\n  t:\n    manifests: [app]\n    destinations:\n"
-            "      - publisher: x\n        envs: [dev]\n",
+            "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n",
             "needs `environments:`",
         ),
         ("environments: dev\n", "must be a list"),
         # A target lists the manifests it publishes, by slug.
         (
-            _target("      - publisher: x\n        envs: [dev]\n", manifests=""),
+            _target(
+                "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n",
+                manifests="",
+            ),
             "targets.t.manifests is required (non-empty list of slugs)",
         ),
         (
-            _target("      - publisher: x\n        envs: [dev]\n", manifests="manifests: []\n"),
+            _target(
+                "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n",
+                manifests="manifests: []\n",
+            ),
             "targets.t.manifests is required",
         ),
         (
             _target(
-                "      - publisher: x\n        envs: [dev]\n",
+                "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n",
                 manifests="manifests: [app, nope]\n",
             ),
             "targets.t.manifests: nope names no manifest (have: app, svc)",
         ),
         (
             _target(
-                "      - publisher: x\n        envs: [dev]\n",
+                "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n",
                 manifests="manifests: [app, app]\n",
             ),
             "targets.t.manifests lists a slug twice",
@@ -335,7 +354,10 @@ def test_a_slug_is_the_path_under_manifests(tmp_path, capsys) -> None:
     (tmp_path / "manifests" / "_template.yaml").write_text("service: x\n")
     cfg = _load(
         tmp_path,
-        _target("      - publisher: x\n        envs: [dev]\n", "manifests: [infisical/local]\n"),
+        _target(
+            "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n",
+            "manifests: [infisical/local]\n",
+        ),
         manifests=("app", "infisical/local", "infisical/_template"),
     )
     assert cfg.targets["t"].manifests == ("infisical/local",)
@@ -343,7 +365,10 @@ def test_a_slug_is_the_path_under_manifests(tmp_path, capsys) -> None:
         with pytest.raises(SystemExit) as e:
             _load(
                 tmp_path,
-                _target("      - publisher: x\n        envs: [dev]\n", f"manifests: [{slug}]\n"),
+                _target(
+                    "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n",
+                    f"manifests: [{slug}]\n",
+                ),
             )
         assert e.value.code == 2
         assert f"{slug} names no manifest" in capsys.readouterr().err
@@ -353,7 +378,7 @@ def test_producer_entries_sit_among_the_destinations(tmp_path) -> None:
     cfg = _load(
         tmp_path,
         _target(
-            "      - producer: aws_iam\n        aws_profile: p\n      - publisher: x\n        envs: [dev]\n"
+            "      - producer: aws_iam\n        aws_profile: p\n      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n"
         ),
     )
     assert [d.label for d in cfg.targets["t"].destinations] == ["0:x"]
@@ -416,7 +441,7 @@ def test_a_ref_in_a_destination_and_a_producer_entry_reaches_them_as_plain_data(
         _target(
             "      - producer: aws_iam\n"
             "        aws_profile: {$ref: 'manifests/cf.yaml#/secrets/token'}\n"
-            "      - publisher: x\n        envs: [dev]\n"
+            "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n"
             "        host: $KM_TEST_HOST\n"
             "        token: {$ref: 'manifests/cf.yaml#/secrets/token'}\n"
             "        all: {$ref: 'manifests/cf.yaml#/secrets'}\n"
@@ -455,9 +480,9 @@ def test_a_ref_that_does_not_resolve_fails_only_the_target_that_has_it(tmp_path,
     body = (
         "environments: [dev]\ntargets:\n"
         "  good:\n    manifests: [app]\n    destinations:\n"
-        "      - publisher: x\n        envs: [dev]\n"
+        "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n"
         "  bad:\n    manifests: [app]\n    destinations:\n"
-        "      - publisher: x\n        envs: [dev]\n"
+        "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n"
         "        token: {$ref: 'manifests/cf.yaml#/secrets/nope'}\n"
     )
     cfg = _ref_project(tmp_path, body)
@@ -477,7 +502,7 @@ def test_targets_may_be_a_ref(tmp_path) -> None:
     (tmp_path / "manifests").mkdir()
     (tmp_path / "manifests" / "t.yaml").write_text(
         "notes:\n  targets:\n    t:\n      manifests: [app]\n"
-        "      destinations: [{publisher: x, envs: [dev], host: $NOT_EXPANDED}]\n"
+        "      destinations: [{publisher: x, envs: [dev], mapping: mappings/m.yaml, host: $NOT_EXPANDED}]\n"
     )
     cfg = _load(
         tmp_path,
@@ -485,3 +510,115 @@ def test_targets_may_be_a_ref(tmp_path) -> None:
         manifests=("app",),
     )
     assert cfg.targets["t"].destinations[0].config == {"host": "$NOT_EXPANDED"}
+
+
+# ---------- a destination's mapping file (F-181 D3, D6) ----------
+
+
+def _two_targets(mapping: str) -> str:
+    """Target ``good`` with a usable mapping file, and target ``bad`` whose
+    destination's mapping is ``mapping`` (a line, or nothing)."""
+    return (
+        "environments: [dev]\ntargets:\n"
+        "  good:\n    manifests: [app]\n    destinations:\n"
+        "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n"
+        "  bad:\n    manifests: [app, svc]\n    destinations:\n"
+        "      - producer: aws_iam\n"
+        f"      - publisher: x\n        envs: [dev]\n{mapping}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("mapping", "content", "message"),
+    [
+        ("", None, "destinations[1]: `mapping:` is required"),
+        ("        mapping: ''\n", None, "destinations[1]: `mapping:` is required"),
+        (
+            "        mapping: mappings/nope.yaml\n",
+            None,
+            "destinations[1]: mapping `mappings/nope.yaml`: FileNotFoundError:",
+        ),
+        (
+            "        mapping: ../outside.yaml\n",
+            None,
+            "destinations[1]: mapping `../outside.yaml`: RefError: `../outside.yaml` is outside",
+        ),
+        (
+            "        mapping: mappings/x.yaml\n",
+            "- app\n",
+            "destinations[1]: mapping `mappings/x.yaml` must be a mapping of manifest slug → section",
+        ),
+        (
+            "        mapping: mappings/x.yaml\n",
+            "1: {dev: {}}\n",
+            "destinations[1]: mapping `mappings/x.yaml` must be a mapping of manifest slug → section",
+        ),
+        (
+            "        mapping: mappings/x.yaml\n",
+            "app: [unclosed\n",
+            "destinations[1]: mapping `mappings/x.yaml`: ParserError: line 2, column 1",
+        ),
+        (
+            "        mapping: mappings/x.yaml\n",
+            "svc: {dev: {k: $KM_TEST_UNSET/k}}\n",
+            "destinations[1]: mapping `mappings/x.yaml`: svc: undefined env var(s): $KM_TEST_UNSET",
+        ),
+        (
+            "        mapping: mappings/x.yaml\n",
+            "app: {$ref: '../manifests/app.yaml#/nope'}\n",
+            "destinations[1]: mapping `mappings/x.yaml`: RefError: cannot read `mappings/x.yaml#/app`",
+        ),
+    ],
+)
+def test_a_destination_without_a_usable_mapping_fails_only_its_target(
+    tmp_path, monkeypatch, capsys, mapping, content, message
+) -> None:
+    """A missing `mapping:`, a file km cannot read, and a file that is not
+    a mapping of slug → section fail the target as an unresolved `$ref`
+    does: another target still loads, and the target fails when a command
+    names it."""
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    (tmp_path / "mappings").mkdir()
+    if content is not None:
+        (tmp_path / "mappings" / "x.yaml").write_text(content)
+    cfg = _load(tmp_path, _two_targets(mapping))
+    assert [d.publisher for d in cfg.target("good").destinations] == ["x"]
+    with pytest.raises(SystemExit) as e:
+        cfg.target("bad")
+    assert e.value.code == 2
+    assert f"target 'bad': {message}" in capsys.readouterr().err
+
+
+def test_a_mapping_file_gives_each_destination_the_sections_of_its_target(
+    tmp_path, monkeypatch
+) -> None:
+    """One mapping file, two targets: each destination holds the sections of
+    the slugs its target lists, `$VAR` expanded and `$ref` followed; an
+    unset variable in another target's entry does not matter. `mapping:`
+    is not part of the publisher's configuration."""
+    monkeypatch.setenv("KM_TEST_DIR", "/srv/t")
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    (tmp_path / "mappings").mkdir()
+    (tmp_path / "mappings" / "x.yaml").write_text(
+        "app:\n  dev: {k: $KM_TEST_DIR/k, r: {$ref: '../manifests/svc.yaml#/service'}}\n"
+        "svc:\n  dev: {k: $KM_TEST_UNSET/k}\n"
+        "gone:\n  dev: {}\n"
+    )
+    cfg = _load(
+        tmp_path,
+        "environments: [dev]\ntargets:\n"
+        "  one:\n    manifests: [app]\n    destinations:\n"
+        "      - publisher: x\n        envs: [dev]\n        mapping: mappings/x.yaml\n"
+        "        host: h\n"
+        "  two:\n    manifests: [svc]\n    destinations:\n"
+        "      - publisher: x\n        envs: [dev]\n        mapping: ./mappings/x.yaml\n",
+    )
+    (dest,) = cfg.target("one").destinations
+    assert dest.config == {"host": "h"}
+    assert dest.mapping == MappingFile(
+        file="mappings/x.yaml",
+        sections={"app": {"dev": {"k": "/srv/t/k", "r": "x"}}},
+        slugs=("app", "svc", "gone"),
+    )
+    with pytest.raises(SystemExit):
+        cfg.target("two")

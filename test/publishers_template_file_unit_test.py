@@ -412,3 +412,42 @@ def test_ensure_creates_the_output_directories(tmp_path: Path) -> None:
     assert (tmp_path / "files" / "svc").is_dir()
     assert not (tmp_path / "files" / "other").exists()
     assert pub.ensure(env="dev", manifests=refs, dry_run=False).created == ()
+
+
+# --- through km publish: the mapping file (F-181 D3) ---
+
+
+def test_publish_renders_from_a_template_path_expanded_in_the_mapping_file(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """km reads `mappings/template_file.yaml` as it reads a manifest: a
+    `$VAR` in an entry is expanded, so the section names the template by
+    the expanded path."""
+    import argparse
+
+    from km.commands import _publish
+
+    monkeypatch.setenv("KM_TEST_TEMPLATES", "svc")
+    proj = tmp_path / "proj"
+    for d in ("manifests", "mappings", "runbooks", "templates/svc"):
+        (proj / d).mkdir(parents=True)
+    (proj / "runbooks" / "r.md").write_text("# stub\n")
+    (proj / "templates" / "svc" / "t.tmpl").write_text("PASSWORD=${password}\n")
+    (proj / "manifests" / "db.yaml").write_text(
+        "secrets: {pw: hunter2}\nrotation:\n  runbook: r.md\n  groups:\n"
+        "    g: {max_age_days: 0, producer: static, secrets: [pw]}\n"
+    )
+    (proj / "mappings" / "template_file.yaml").write_text(
+        "db:\n  - template: $KM_TEST_TEMPLATES/t.tmpl\n"
+        "    output: db.{env}.env\n    envs: {dev: {pw: password}}\n"
+    )
+    (proj / "config.yaml").write_text(
+        "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [db]\n"
+        "    destinations:\n      - publisher: template_file\n        envs: [dev]\n"
+        "        mapping: mappings/template_file.yaml\n        root: ./out\n"
+    )
+    args = argparse.Namespace(
+        config=str(proj / "config.yaml"), target="local", envs=[], all=True, only=None, execute=True
+    )
+    assert _publish.run(args) == 0
+    assert (proj / "out" / "db.dev.env").read_text() == "PASSWORD=hunter2\n"

@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 import yaml
+from _mappings import write_mapping
 from pytest_httpx import HTTPXMock
 
 from km.cli import main
@@ -474,36 +475,41 @@ def test_collect_rejects_duplicate_addresses(
     assert mapped == want
 
 
-def _manifest(secrets: dict, section: dict) -> str:
+def _manifest(secrets: dict, section: dict) -> tuple[str, dict]:
+    """A manifest's text and its cloudflare_worker section."""
     doc = {
         "secrets": secrets,
-        "publishers": {"cloudflare_worker": section},
         "rotation": {
             "runbook": "r.md",
             "groups": {"g": {"max_age_days": 0, "producer": "static", "secrets": list(secrets)}},
         },
     }
-    return yaml.safe_dump(doc)
+    return yaml.safe_dump(doc), section
 
 
 TOKEN_REF = '{$ref: "manifests/cloudflare-workers.yaml#/secrets/api_token"}'
 
 
-def _km(tmp_path: Path, manifests: dict[str, str], *argv: str, api_token: str = TOKEN_REF) -> int:
+def _km(
+    tmp_path: Path, manifests: dict[str, tuple[str, dict]], *argv: str, api_token: str = TOKEN_REF
+) -> int:
     """``km <argv>`` on a project with target ``t``: ``manifests`` (slug →
-    text) and one cloudflare_worker destination for prod and dev, whose
-    ``api_token`` is ``api_token`` (a ``$ref`` to the token's manifest)."""
+    text and section, :func:`_manifest`) and one cloudflare_worker
+    destination for prod and dev, whose ``api_token`` is ``api_token`` (a
+    ``$ref`` to the token's manifest)."""
     (tmp_path / "manifests").mkdir(exist_ok=True)
     (tmp_path / "config.yaml").write_text(
-        f"schema: 1\nenvironments: [prod, dev]\ntargets:\n  t:\n    manifests: [{', '.join(manifests)}]\n"
+        f"schema: 2\nenvironments: [prod, dev]\ntargets:\n  t:\n    manifests: [{', '.join(manifests)}]\n"
         "    destinations:\n      - publisher: cloudflare_worker\n        envs: [prod, dev]\n"
+        "        mapping: mappings/cloudflare_worker.yaml\n"
         f"        account_id: acc\n        api_token: {api_token}\n"
     )
     (tmp_path / "manifests" / "cloudflare-workers.yaml").write_text(
         f"secrets:\n  api_token: {TOKEN}\n  empty: ''\n"
     )
-    for slug, text in manifests.items():
+    for slug, (text, section) in manifests.items():
         (tmp_path / "manifests" / f"{slug}.yaml").write_text(text)
+        write_mapping(tmp_path, slug, {"cloudflare_worker": section})
     try:
         return main(["--config", str(tmp_path / "config.yaml"), *argv])
     except SystemExit as e:

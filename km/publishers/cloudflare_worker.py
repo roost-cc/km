@@ -15,14 +15,15 @@ config, and the manifest need not be in the target's ``manifests:``.
 :func:`check_config` refuses the retired ``<manifest slug>:<secret>``
 string at load.
 
-Manifest section shape (env-parent): each env maps a local secret name
-to the address ``<worker>/<VARIABLE>``::
+Section shape (env-parent), under the manifest's slug in the mapping
+file: each env maps a local secret name to the address
+``<worker>/<VARIABLE>``::
 
-    publishers:
-      cloudflare_worker:
-        prod:
-          signing_key: paraph-tsa/TSA_SIGNING_KEY
-          signing_cert: paraph-tsa/TSA_SIGNING_CERT
+    # mappings/cloudflare_worker.yaml
+    tsa:
+      prod:
+        signing_key: paraph-tsa/TSA_SIGNING_KEY
+        signing_cert: paraph-tsa/TSA_SIGNING_CERT
 
 A secret that no env body names is never sent.
 
