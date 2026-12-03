@@ -177,9 +177,7 @@ def _rotate_one_manifest(
         sys.stderr.write(f"error: {manifest_path}: top-level must be a mapping\n")
         return (0, 1)
     try:
-        login = effective_login(
-            parsed, (project.dir / cfg.directories.manifests).resolve(), cfg.loader
-        )
+        login = effective_login(cfg.loader.file(manifest_path))
     except ValueError as err:
         sys.stderr.write(f"error: {manifest_path}: {describe_error(err)}\n")
         return (0, 1)

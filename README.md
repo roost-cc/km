@@ -36,9 +36,9 @@ km resolves the active project by walking up until a directory containing
 | `km infisical rotate-encryption-key <target> [--execute]`                     | Rotate the target's Infisical `ENCRYPTION_KEY` (dry run by default). See [Infisical master keys](#infisical-master-keys).    |
 | `km infisical rotate-auth-secret <target> [--execute]`                        | Rotate the target's Infisical `AUTH_SECRET` and every token km records (dry run by default).                                 |
 
-`km login` and `km mfa` take the slug of any manifest with a `login:` block (inline or
-`from`) and read its effective login. An unknown slug, or a manifest without `login:`, is an
-error listing the slugs that have one (for `km mfa`, those whose login has an `mfa`).
+`km login` and `km mfa` take the slug of any manifest with a `login:` block (written there, or
+a `$ref` to another manifest's) and read its effective login. An unknown slug, or a manifest
+without `login:`, is an error listing the slugs that have one (for `km mfa`, those whose login has an `mfa`).
 `km login` shows a one-key menu: `u` copies `id`, `p` copies `password`, `t` copies a fresh TOTP
 from `mfa`, and `x`, `q`, Esc, Ctrl-C or Ctrl-D exit. Only the keys the login can use are
 listed, and no value is ever printed. Running the command hands km the clipboard: each key
@@ -220,10 +220,9 @@ target publishes.
 service: google
 
 # Optional: the login used to rotate this credential (see Logins below).
-# Either inline (any of url, id, mfa, id_secret, password_secret) or
-# `from: <slug>` alone.
-login:
-  from: google-user
+# Some of url, id, password and mfa, or a `$ref` to another manifest's
+# login.
+login: { $ref: 'google-user.yaml#/login' }
 
 # Optional: anything else about the account (backup codes, SSO
 # settings, hints). km never reads it.
@@ -292,6 +291,7 @@ service: aws
 login:
   url: https://signin.aws.amazon.com/console
   id: robert@example.com
+  password: { $ref: '#/secrets/password' }
   mfa: '<base32 TOTP secret>'
 notes:
   backup_codes: ['…']
@@ -313,46 +313,54 @@ the manifest. Without `secrets:` it may omit `rotation:` too, and
 
 ### Logins
 
-A login lives in one manifest (F-56 D2). `login:` holds only what the
-login verbs use:
+A login lives in one manifest (F-56 D2). `login:` is a mapping of some
+of `url` (the well-known login URL), `id` (the username), `password`
+and `mfa` (a base32 TOTP secret), each a string. `login:` itself and
+each of its values may be a `$ref` (see References below):
 
-- **Inline**: a mapping of some of `url` (the well-known login URL),
-  `id` (the username), `mfa` (a base32 TOTP secret), `id_secret` and
-  `password_secret`, each a string. `id_secret` names the secret of the
-  same manifest that holds the id, in place of `id`. `password_secret`
-  names the secret of the same manifest that holds the password, such
-  as `s3`'s console login from `access_key_id` and `secret_access_key`.
-  A manifest with an inline login is its own login.
-- **`from: <slug>`**, alone: the login is the one in manifest `<slug>`,
-  such as `apple-api` naming `apple-user`, the login used to rotate the
-  API key. The named manifest must have an inline `login:` (one hop).
+```yaml
+# manifests/s3.yaml: the console login from the access key
+login:
+  url: http://localhost:9001
+  id: { $ref: '#/secrets/access_key_id' }
+  password: { $ref: '#/secrets/secret_access_key' }
 
-The password value is never in `login:`; it is the `secrets.password`,
-or the secret that `password_secret` names, of the manifest that holds
-the inline login. A manifest's **effective login** is that inline
-`login:` plus `password` when `secrets.password` is a string. The
-effective login never holds `id_secret` or `password_secret`: it holds
-`id` and `password` resolved from the secrets they name, when those
-values are strings. With `from`, nothing merges over the referenced
-login: it is used as is, with the referenced manifest's secrets.
-`km login`, `km mfa` and the `interactive` producer read the effective
-login. `km rotate` fails a group whose producer would remove a secret
-that `id_secret` or `password_secret` names.
+# manifests/apple-api.yaml: the login used to rotate the API key
+login: { $ref: 'apple-user.yaml#/login' }
+```
+
+A manifest's **effective login** is its `login:` with every `$ref`
+followed, each hop against its own file, so `apple-api`'s password is
+the secret that `apple-user`'s login names. A value that is null (a
+secret before its first rotation) is left out. The login's password is
+only what `password` states: a login without it has no password, and
+`km login` then offers the id and the TOTP only. `km login`, `km mfa`
+and the `interactive` producer read the effective login. `km rotate`
+fails a group whose producer would remove a secret that a `$ref` in the
+manifest's own `login:` names, and the error names that reference.
 
 Every other field goes in `notes:`, an optional mapping (`notes: {}`
 is allowed) that km never reads.
 
-`km validate` reports, naming the manifest and never a value: a
-`login:` key other than `url`, `id`, `mfa`, `id_secret`,
-`password_secret` or a lone `from`; a non-string value; `login: {}`; an
-`id_secret` or `password_secret` that names no secret in `secrets:`;
-both `id` and `id_secret`; both `password_secret` and
-`secrets.password`; a `from` naming no manifest, a manifest without an
-inline `login:`, or one whose own `login:` has `from`; a
-non-mapping `notes:`; and the old `account:` block ("renamed to
-`login:`"). A leftover `accounts/` directory fails `km validate`, and
-`directories.accounts` in `config.yaml` fails the load: both are
-retired.
+`km validate`, `km login`, `km mfa` and `km rotate` report, naming the
+manifest and never a value: a `login:` key other than `url`, `id`,
+`password` and `mfa`; a value that is not a string or null (naming the
+`$ref` it was read through); `login: {}`; a `login:` that is not a
+mapping; a `$ref` that does not resolve; a non-mapping `notes:`; and
+each retired form, with its replacement:
+
+| Retired                      | Replacement                                 |
+| ---------------------------- | ------------------------------------------- |
+| `login: {from: <slug>}`      | `login: { $ref: '<slug>.yaml#/login' }`     |
+| `login.id_secret: <name>`    | `login.id: { $ref: '#/secrets/<name>' }`    |
+| `login.password_secret: <n>` | `login.password: { $ref: '#/secrets/<n>' }` |
+| `account:`                   | `login:` (other fields go in `notes:`)      |
+
+km no longer reads `secrets.password` as the login's password, and it
+reports nothing for it: such a login has no password until it states
+`password: { $ref: '#/secrets/password' }`. A leftover `accounts/`
+directory fails `km validate`, and `directories.accounts` in
+`config.yaml` fails the load: both are retired.
 
 ### References
 

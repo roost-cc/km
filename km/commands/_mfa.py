@@ -14,14 +14,11 @@ import sys
 import time
 from collections.abc import Callable
 
-import yaml
-
 from km import clipboard, logins, otp
 from km.config import load as load_config
 from km.config import resolve_config_path
 from km.errors import describe_error
-from km.manifest import manifest_path, read_manifest
-from km.manifest_io import effective_login
+from km.manifest import manifest_path
 from km.project import resolve_project
 
 _HAS_MFA = logins.has_string("mfa")
@@ -45,22 +42,10 @@ def run(
     manifests_dir = logins.manifests_dir(cfg, project)
 
     slug = args.slug
-    path = manifest_path(manifests_dir, slug)
-    if path is None:
-        return _error(logins.unknown_message(cfg.loader, slug, manifests_dir, _HAS_MFA, _KIND))
-
     try:
-        data = read_manifest(cfg.loader, path)
-    except (OSError, UnicodeDecodeError):
-        return _error(f"{path}: cannot read file")
-    except (yaml.YAMLError, ValueError) as err:
-        return _error(f"{path}: {describe_error(err)}")
-    if not isinstance(data, dict):
-        return _error(f"{path}: not a YAML mapping")
-    try:
-        login = effective_login(data, manifests_dir, cfg.loader)
-    except ValueError as e:
-        return _error(f"{path}: {describe_error(e)}")
+        login = logins.load(cfg.loader, manifests_dir, slug)
+    except logins.LoginError as err:
+        return _error(err.message)
     if login is None or not _HAS_MFA(login):
         return _error(logins.unknown_message(cfg.loader, slug, manifests_dir, _HAS_MFA, _KIND))
 
@@ -72,7 +57,7 @@ def run(
             on_wait=lambda remaining: sys.stderr.write(f"waiting {remaining}s for the next code\n"),
         )
     except otp.OTPSecretError as e:
-        return _error(f"{path}: {describe_error(e)}")
+        return _error(f"{manifest_path(manifests_dir, slug)}: {describe_error(e)}")
 
     sys.stdout.write(f"{code}\n")
     sys.stdout.flush()

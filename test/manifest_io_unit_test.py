@@ -16,7 +16,7 @@ from km.manifest_io import (
     parse_secret_ref,
     write_secrets,
 )
-from km.refs import Loader
+from km.refs import File, Loader
 
 SAMPLE_MANIFEST = """# top-level comment
 service: acme
@@ -153,10 +153,6 @@ def _manifests(tmp_path: Path, **files: str) -> Path:
     return d
 
 
-def _parsed(body: str) -> dict:
-    return yaml.safe_load(body)
-
-
 def test_load_manifest_takes_no_accounts_dir(tmp_path: Path) -> None:
     d = _manifests(tmp_path, x="service: x\n")
     with pytest.raises(TypeError):
@@ -201,19 +197,26 @@ def test_load_manifest_expands_its_own_values_and_not_those_read_through_a_ref(
     }
 
 
+def _manifest_file(tmp_path: Path, body: str, **others: str) -> File:
+    """The file object of ``manifests/m.yaml`` holding ``body``, beside a
+    manifest for each keyword of ``others`` (as :func:`_manifests`)."""
+    d = _manifests(tmp_path, **others)
+    (d / "m.yaml").write_text(body)
+    return Loader(tmp_path).file(d / "m.yaml")
+
+
 def test_no_login_is_none_and_valid(tmp_path: Path) -> None:
-    d = _manifests(tmp_path)
-    parsed = _parsed("service: x\nsecrets:\n  password: pw\n")
-    assert login_errors(parsed, d, Loader(tmp_path)) == []
-    assert effective_login(parsed, d, Loader(tmp_path)) is None
+    file = _manifest_file(tmp_path, "service: x\nsecrets:\n  password: pw\n")
+    assert login_errors(file) == []
+    assert effective_login(file) is None
 
 
-def test_inline_login_plus_own_password(tmp_path: Path) -> None:
-    d = _manifests(tmp_path)
-    parsed = _parsed(
-        "login:\n  url: https://x/\n  id: me\n  mfa: ABC\nsecrets:\n  password: pw\n  other: o\n"
+def test_login_is_the_block_as_written(tmp_path: Path) -> None:
+    file = _manifest_file(
+        tmp_path, "login:\n  url: https://x/\n  id: me\n  mfa: ABC\n  password: pw\n"
     )
-    assert effective_login(parsed, d, Loader(tmp_path)) == {
+    assert login_errors(file) == []
+    assert effective_login(file) == {
         "url": "https://x/",
         "id": "me",
         "mfa": "ABC",
@@ -221,246 +224,170 @@ def test_inline_login_plus_own_password(tmp_path: Path) -> None:
     }
 
 
-@pytest.mark.parametrize("login", ["{url: https://x/}", "{id: me}", "{mfa: ABC}"])
-def test_inline_login_any_subset(tmp_path: Path, login: str) -> None:
-    d = _manifests(tmp_path)
-    parsed = _parsed(f"login: {login}\n")
-    assert login_errors(parsed, d, Loader(tmp_path)) == []
-    assert effective_login(parsed, d, Loader(tmp_path)) == parsed["login"]
+@pytest.mark.parametrize("login", ["{url: https://x/}", "{id: me}", "{mfa: ABC}", "{password: pw}"])
+def test_login_any_subset(tmp_path: Path, login: str) -> None:
+    file = _manifest_file(tmp_path, f"login: {login}\n")
+    assert login_errors(file) == []
+    assert effective_login(file) == yaml.safe_load(login)
 
 
-@pytest.mark.parametrize("password", ["123", "~", "[a]", "{a: b}"])
-def test_non_string_password_is_left_out(tmp_path: Path, password: str) -> None:
-    d = _manifests(tmp_path)
-    parsed = _parsed(f"login: {{id: me}}\nsecrets:\n  password: {password}\n")
-    assert effective_login(parsed, d, Loader(tmp_path)) == {"id": "me"}
+def test_password_comes_only_from_the_block(tmp_path: Path) -> None:
+    # F-177 D9: `secrets.password` is not the login's password.
+    file = _manifest_file(tmp_path, "login: {id: me}\nsecrets:\n  password: pw\n")
+    assert login_errors(file) == []
+    assert effective_login(file) == {"id": "me"}
 
 
-def test_from_reads_the_referenced_login_and_its_password(tmp_path: Path) -> None:
-    d = _manifests(
+def test_each_value_may_be_a_ref(tmp_path: Path) -> None:
+    file = _manifest_file(
         tmp_path,
-        apple_user="login:\n  url: https://appleid/\n  id: me\nsecrets:\n  password: theirs\n",
+        "login:\n"
+        "  url: {$ref: 'shared.yaml#/url'}\n"
+        "  id: {$ref: '#/secrets/access_key_id'}\n"
+        "  password: {$ref: '#/secrets/secret_access_key'}\n"
+        "  mfa: {$ref: 'shared.yaml#/totp'}\n"
+        "secrets:\n  access_key_id: AKID\n  secret_access_key: SK\n",
+        shared="url: http://localhost:9001\ntotp: ABC\n",
     )
-    parsed = _parsed("login:\n  from: apple-user\nsecrets:\n  password: mine\n")
-    assert login_errors(parsed, d, Loader(tmp_path)) == []
-    assert effective_login(parsed, d, Loader(tmp_path)) == {
-        "url": "https://appleid/",
-        "id": "me",
-        "password": "theirs",
+    assert login_errors(file) == []
+    assert effective_login(file) == {
+        "url": "http://localhost:9001",
+        "id": "AKID",
+        "password": "SK",
+        "mfa": "ABC",
     }
 
 
-def test_from_referenced_without_password_has_none(tmp_path: Path) -> None:
-    d = _manifests(tmp_path, apple_user="login: {id: me}\n")
-    parsed = _parsed("login: {from: apple-user}\nsecrets:\n  password: mine\n")
-    assert effective_login(parsed, d, Loader(tmp_path)) == {"id": "me"}
+def test_a_login_ref_reads_the_named_login_and_its_refs(tmp_path: Path) -> None:
+    # `login: {$ref: …}` replaces `login.from`. A `$ref` inside the named
+    # login resolves against its own file (F-177 D4), so the password is
+    # the named manifest's.
+    file = _manifest_file(
+        tmp_path,
+        "login: {$ref: 'apple-user.yaml#/login'}\nsecrets:\n  password: mine\n",
+        apple_user="login:\n  url: https://appleid/\n  id: me\n"
+        "  password: {$ref: '#/secrets/password'}\nsecrets:\n  password: theirs\n",
+    )
+    assert login_errors(file) == []
+    assert effective_login(file) == {"url": "https://appleid/", "id": "me", "password": "theirs"}
 
 
-def test_from_reads_the_referenced_manifest_unexpanded(
+def test_a_login_ref_reads_the_named_manifest_unexpanded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("BAR", raising=False)
-    d = _manifests(
+    file = _manifest_file(
         tmp_path,
-        apple_user="service: $BAR\nlogin: {id: '$BAR'}\nsecrets:\n  password: 'x$BAR'\n",
+        "login: {$ref: 'apple-user.yaml#/login'}\n",
+        apple_user="service: $BAR\nlogin: {id: '$BAR', password: {$ref: '#/secrets/password'}}\n"
+        "secrets:\n  password: 'x$BAR'\n",
     )
-    assert effective_login(_parsed("login: {from: apple-user}\n"), d, Loader(tmp_path)) == {
-        "id": "$BAR",
-        "password": "x$BAR",
-    }
+    assert effective_login(file) == {"id": "$BAR", "password": "x$BAR"}
+
+
+def test_a_value_not_set_yet_is_left_out(tmp_path: Path) -> None:
+    # Before the first rotation a secret is null: the login has no such field.
+    file = _manifest_file(
+        tmp_path,
+        "login: {url: u, id: {$ref: '#/secrets/k'}, password: {$ref: '#/secrets/s'}, mfa: ~}\n"
+        "secrets: {k: ~, s: ~}\n",
+    )
+    assert login_errors(file) == []
+    assert effective_login(file) == {"url": "u"}
 
 
 def test_notes_may_be_empty_and_hold_anything(tmp_path: Path) -> None:
-    d = _manifests(tmp_path)
-    assert login_errors(_parsed("notes: {}\n"), d, Loader(tmp_path)) == []
-    parsed = _parsed("login: {id: me}\nnotes:\n  backup_codes: [1, 2]\n  sso: {a: b}\n")
-    assert login_errors(parsed, d, Loader(tmp_path)) == []
+    assert login_errors(_manifest_file(tmp_path, "notes: {}\n")) == []
+    file = _manifest_file(
+        tmp_path, "login: {id: me}\nnotes:\n  backup_codes: [1, 2]\n  sso: {a: b}\n"
+    )
+    assert login_errors(file) == []
     # km reads nothing from notes:
-    assert effective_login(parsed, d, Loader(tmp_path)) == {"id": "me"}
+    assert effective_login(file) == {"id": "me"}
+
+
+_OTHER = "list: [a]\nbad: {mfa: 42}\nold: {from: x}\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("notes: [a]\n", "`notes:` must be a mapping"),
+        ("notes: text\n", "`notes:` must be a mapping"),
+        ("login: me\n", "`login:` must be a mapping"),
+        ("login: ~\n", "`login:` must be a mapping"),
+        ("login: {}\n", "`login: {}` is empty"),
+        ("login: {login_url: https://x/}\n", "unknown key(s) login_url"),
+        ("login: {id: 42}\n", "`login.id` must be a string"),
+        ("login: {url: [a]}\n", "`login.url` must be a string"),
+        ("login: {password: {a: b}}\n", "`login.password` must be a string"),
+        (
+            "login: {id: {$ref: '#/secrets/k'}}\nsecrets: {k: 42}\n",
+            "`login.id` must be a string (read through `$ref: #/secrets/k`)",
+        ),
+        (
+            "login: {password: {$ref: '#/secrets/k'}}\nsecrets: {k: [a]}\n",
+            "`login.password` must be a string (read through `$ref: #/secrets/k`)",
+        ),
+        (
+            "login: {$ref: 'other.yaml#/list'}\n",
+            "`login:` must be a mapping (read through `$ref: other.yaml#/list`)",
+        ),
+        (
+            "login: {$ref: 'other.yaml#/bad'}\n",
+            "`login.mfa` must be a string (read through `$ref: other.yaml#/bad`)",
+        ),
+        ("login: {id: {$ref: '#/secrets/nope'}}\nsecrets: {k: v}\n", "has no `nope`"),
+        ("login: {$ref: 'missing.yaml#/login'}\n", "cannot load `manifests/missing.yaml`"),
+        ("login: {$ref: '#/login'}\n", "the references form a cycle"),
+        ("login: {$ref: 'other.yaml#/login', id: me}\n", "a `$ref` stands alone"),
+    ],
+)
+def test_login_rejections(tmp_path: Path, body: str, message: str) -> None:
+    file = _manifest_file(tmp_path, body, other=_OTHER)
+    errors = login_errors(file)
+    assert any(message in e for e in errors), errors
+    with pytest.raises(ValueError, match=re.escape(message)):
+        effective_login(file)
 
 
 @pytest.mark.parametrize(
     ("body", "message"),
     [
         ("account: {id: me}\n", "`account:` was renamed to `login:`"),
-        ("notes: [a]\n", "`notes:` must be a mapping"),
-        ("notes: text\n", "`notes:` must be a mapping"),
-        ("login: me\n", "`login:` must be a mapping"),
-        ("login: ~\n", "`login:` must be a mapping"),
-        ("login: {}\n", "`login: {}` is empty"),
-        ("login: {id: me, password: pw}\n", "unknown key(s) password"),
-        ("login: {login_url: https://x/}\n", "unknown key(s) login_url"),
-        ("login: {id: 42}\n", "`login.id` must be a string"),
-        ("login: {mfa: ~}\n", "`login.mfa` must be a string"),
-        ("login: {url: [a]}\n", "`login.url` must be a string"),
-        ("login: {from: apple-user, id: me}\n", "`login.from` stands alone (also has: id)"),
-        ("login: {from: nope}\n", "`login.from` names no manifest"),
-        ("login: {from: 42}\n", "`login.from` names no manifest"),
-        ("login: {from: ../apple-user}\n", "`login.from` names no manifest"),
-        ("login: {from: nested}\n", "manifest it names has `login.from` itself"),
-        ("login: {from: plain}\n", "manifest it names has no `login:` mapping"),
-        ("login: {from: malformed}\n", "manifest it names has a malformed `login:`"),
-        ("login: {id_secret: nope}\n", "`login.id_secret` names no secret in `secrets:`"),
         (
-            "login: {password_secret: nope}\nsecrets: {k: v}\n",
-            "`login.password_secret` names no secret in `secrets:`",
-        ),
-        ("login: {id_secret: k}\nsecrets: [k]\n", "`login.id_secret` names no secret"),
-        (
-            "login: {id: me, id_secret: k}\nsecrets: {k: v}\n",
-            "`login.id` and `login.id_secret` are both set",
+            "login: {from: apple-user}\n",
+            '`login.from` was replaced by `login: {$ref: "<file>.yaml#/login"}`',
         ),
         (
-            "login: {password_secret: k}\nsecrets: {k: v, password: pw}\n",
-            "`login.password_secret` and `secrets.password` are both set",
+            "login: {id_secret: k}\nsecrets: {k: v}\n",
+            '`login.id_secret` was replaced by `login.id: {$ref: "#/secrets/<name>"}`',
         ),
-        ("login: {id_secret: 42}\nsecrets: {42: v}\n", "`login.id_secret` must be a string"),
-        ("login: {password_secret: [k]}\n", "`login.password_secret` must be a string"),
         (
-            "login: {from: apple-user, id_secret: k}\n",
-            "`login.from` stands alone (also has: id_secret)",
+            "login: {password_secret: k}\nsecrets: {k: v}\n",
+            '`login.password_secret` was replaced by `login.password: {$ref: "#/secrets/<name>"}`',
         ),
-        ("login: {from: dangling}\n", "manifest it names has a malformed `login:`"),
+        # An old form reached through a `$ref` is refused too.
+        ("login: {$ref: 'other.yaml#/old'}\n", "`login.from` was replaced by"),
     ],
 )
-def test_login_rejections(tmp_path: Path, body: str, message: str) -> None:
-    d = _manifests(
-        tmp_path,
-        apple_user="login: {id: me}\n",
-        nested="login: {from: apple-user}\n",
-        plain="service: plain\n",
-        malformed="login: {id: me, hint: x}\n",
-        dangling="login: {id_secret: k}\nsecrets: {other: v}\n",
-    )
-    parsed = _parsed(body)
-    errors = login_errors(parsed, d, Loader(tmp_path))
-    assert any(message in e for e in errors), errors
+def test_old_login_forms_name_their_replacement(tmp_path: Path, body: str, message: str) -> None:
+    file = _manifest_file(tmp_path, body, other=_OTHER)
+    assert any(message in e for e in login_errors(file)), login_errors(file)
     with pytest.raises(ValueError, match=re.escape(message)):
-        effective_login(parsed, d, Loader(tmp_path))
-
-
-def test_from_never_names_the_manifest_template(tmp_path: Path) -> None:
-    # `_template.yaml` sits in manifests/ but is not a manifest, so no
-    # login may come from it.
-    d = _manifests(tmp_path)
-    (d / "_template.yaml").write_text("login: {id: me}\n")
-    parsed = _parsed("login: {from: _template}\n")
-    assert login_errors(parsed, d, Loader(tmp_path)) == ["`login.from` names no manifest"]
+        effective_login(file)
 
 
 def test_rejections_never_name_values(tmp_path: Path) -> None:
-    d = _manifests(tmp_path)
-    parsed = _parsed("login: {id: hunter2, password: hunter2, mfa: 42}\naccount: {x: hunter2}\n")
-    errors = login_errors(parsed, d, Loader(tmp_path))
-    assert errors
-    assert not any("hunter2" in e for e in errors)
-
-
-@pytest.mark.parametrize(
-    ("target", "body"),
-    [
-        ("missing", None),
-        ("plain", "service: plain\n"),
-        ("nested", "login: {from: other}\n"),
-        ("malformed", "login: {id_secret: absent}\nsecrets: {}\n"),
-    ],
-)
-def test_from_rejections_never_name_values(tmp_path: Path, target: str, body: str | None) -> None:
-    d = _manifests(tmp_path)
-    slug = f"hunter2-{target}"
-    if body is not None:
-        (d / f"{slug}.yaml").write_text(body)
-    parsed = _parsed(f"login: {{from: {slug}}}\n")
-    errors = login_errors(parsed, d, Loader(tmp_path))
-    assert len(errors) == 1 and "hunter2" not in errors[0], errors
-    with pytest.raises(ValueError) as raised:
-        effective_login(parsed, d, Loader(tmp_path))
-    assert "hunter2" not in str(raised.value)
-
-
-# ---------- id_secret and password_secret (S-1692) ----------
-
-
-def test_inline_login_reads_named_secrets(tmp_path: Path) -> None:
-    d = _manifests(tmp_path)
-    parsed = _parsed(
-        "login:\n  url: http://localhost:9001\n  id_secret: access_key_id\n"
-        "  password_secret: secret_access_key\n"
-        "secrets:\n  access_key_id: AKID\n  secret_access_key: SK\n"
-    )
-    assert login_errors(parsed, d, Loader(tmp_path)) == []
-    assert effective_login(parsed, d, Loader(tmp_path)) == {
-        "url": "http://localhost:9001",
-        "id": "AKID",
-        "password": "SK",
-    }
-
-
-@pytest.mark.parametrize("value", ["123", "~", "[a]", "{a: b}"])
-def test_non_string_named_secret_is_left_out(tmp_path: Path, value: str) -> None:
-    d = _manifests(tmp_path)
-    parsed = _parsed(
-        f"login: {{url: u, id_secret: k, password_secret: k}}\nsecrets:\n  k: {value}\n"
-    )
-    assert effective_login(parsed, d, Loader(tmp_path)) == {"url": "u"}
-
-
-def test_from_resolves_named_secrets_in_the_referenced_manifest(tmp_path: Path) -> None:
-    d = _manifests(
+    file = _manifest_file(
         tmp_path,
-        s3="login: {id_secret: k, password_secret: s}\nsecrets: {k: theirs-k, s: theirs-s}\n",
+        "login: {id: {$ref: '#/secrets/k'}, password: [hunter2], mfa: 42, hint: hunter2,"
+        " password_secret: hunter2}\n"
+        "account: {x: hunter2}\nsecrets: {k: [hunter2]}\n",
     )
-    parsed = _parsed("login: {from: s3}\nsecrets: {k: mine-k, s: mine-s, password: mine}\n")
-    assert login_errors(parsed, d, Loader(tmp_path)) == []
-    assert effective_login(parsed, d, Loader(tmp_path)) == {
-        "id": "theirs-k",
-        "password": "theirs-s",
-    }
-
-
-def test_named_secret_rejections_never_name_values(tmp_path: Path) -> None:
-    d = _manifests(tmp_path)
-    parsed = _parsed(
-        "login: {id: hunter2, id_secret: k, password_secret: hunter2}\n"
-        "secrets: {k: hunter2, password: hunter2}\n"
-    )
-    errors = login_errors(parsed, d, Loader(tmp_path))
-    assert len(errors) == 3, errors
+    errors = login_errors(file)
+    assert len(errors) == 6, errors
     assert not any("hunter2" in e for e in errors)
-
-
-@pytest.mark.parametrize(
-    "changed",
-    [
-        {"login": {"id_secret": "k", "password_secret": "s"}, "secrets": {"s": "new-s"}},
-        {"login": {"id_secret": "k", "password_secret": "s"}, "secrets": {"k": "new-k"}},
-        {"login": {"id_secret": "k"}, "secrets": {}},
-        None,
-    ],
-    ids=["id-secret-gone", "password-secret-gone", "login-changed", "unreadable"],
-)
-def test_from_target_changes_after_validation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: dict | None
-) -> None:
-    # A `from` target that changes after the check must not reach
-    # `effective_login`: it reads the target once and resolves that state.
-    import km.manifest_io as mio
-
-    d = _manifests(
-        tmp_path,
-        s3="login: {id_secret: k, password_secret: s}\nsecrets: {k: old-k, s: old-s}\n",
-    )
-    original = mio.read_raw
-    reads = []
-
-    def read_then_change(loader: Loader, path: Path) -> dict | None:
-        reads.append(path)
-        return original(loader, path) if len(reads) == 1 else changed
-
-    monkeypatch.setattr(mio, "read_raw", read_then_change)
-    login = effective_login(_parsed("login: {from: s3}\n"), d, Loader(tmp_path))
-    assert login == {"id": "old-k", "password": "old-s"}
-    assert len(reads) == 1
 
 
 _NAMED_LOGIN_MANIFEST = (
@@ -469,21 +396,24 @@ _NAMED_LOGIN_MANIFEST = (
     "secrets: {{k: K, s: S, other: O}}\n"
     "rotation:\n  groups:\n    g: {{producer: p}}\n"
 )
+_ID_AND_PASSWORD = "{id: {$ref: '#/secrets/k'}, password: {$ref: 's3.yaml#/secrets/s'}}"
 
 
 @pytest.mark.parametrize(
     ("login", "remove", "refused"),
     [
-        ("{id_secret: k, password_secret: s}", ("k",), "`login.id_secret`"),
-        ("{id_secret: k, password_secret: s}", ("s",), "`login.password_secret`"),
+        (_ID_AND_PASSWORD, ("k",), "`login.id` ($ref: #/secrets/k)"),
+        (_ID_AND_PASSWORD, ("s",), "`login.password` ($ref: s3.yaml#/secrets/s)"),
         (
-            "{id_secret: k, password_secret: s}",
+            _ID_AND_PASSWORD,
             ("k", "s"),
-            "`login.id_secret` and `login.password_secret`",
+            "`login.id` ($ref: #/secrets/k) and `login.password` ($ref: s3.yaml#/secrets/s)",
         ),
-        ("{id_secret: k, password_secret: s}", ("other",), None),
+        (_ID_AND_PASSWORD, ("other",), None),
         ("{id: me}", ("k", "s"), None),
-        ("{from: elsewhere}", ("k", "s"), None),
+        ("{$ref: 'elsewhere.yaml#/login'}", ("k", "s"), None),
+        # The secret of another manifest is not this manifest's `k`.
+        ("{id: {$ref: 'other.yaml#/secrets/k'}}", ("k",), None),
     ],
 )
 def test_write_secrets_keeps_named_login_secrets(

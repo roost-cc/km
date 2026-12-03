@@ -352,6 +352,7 @@ _LOGIN_ONLY = (
     "login:\n"
     "  url: https://appleid.apple.com/\n"
     "  id: me@example.com\n"
+    "  password: {$ref: '#/secrets/password'}\n"
     "notes:\n"
     "  backup_codes: [1, 2]\n"
     "secrets:\n"
@@ -407,7 +408,7 @@ def test_run_single_login_only_manifest_writes_only_the_manifest(
     assert not (proj / "accounts").exists()
 
 
-def test_run_single_login_from_shows_the_referenced_login(
+def test_run_single_login_ref_shows_the_referenced_login(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     proj = _make_project(tmp_path)
@@ -415,7 +416,7 @@ def test_run_single_login_from_shows_the_referenced_login(
     manifest = proj / "manifests" / "apple-api.yaml"
     manifest.write_text(
         "service: apple\n"
-        "login: {from: apple-user}\n"
+        "login: {$ref: 'apple-user.yaml#/login'}\n"
         "secrets:\n"
         "  api_key: OLD\n"
         "rotation:\n"
@@ -444,7 +445,7 @@ def test_run_single_login_from_shows_the_referenced_login(
     ("block", "message"),
     [
         ("account:\n  id: me\n", "`account:` was renamed to `login:`"),
-        ("login:\n  from: nope\n", "`login.from` names no manifest"),
+        ("login:\n  from: nope\n", '`login.from` was replaced by `login: {$ref: "'),
     ],
 )
 def test_run_single_malformed_login_fails_without_writing(
@@ -734,9 +735,8 @@ def test_rotate_calls_no_publisher(tmp_path: Path, monkeypatch, capsys) -> None:
 
 
 def test_rotate_cannot_remove_named_login_secret(tmp_path: Path, capsys) -> None:
-    """S-1692: a rotation that would remove a secret named by
-    `login.id_secret` or `login.password_secret` fails, and the manifest
-    keeps its secrets."""
+    """S-1692, F-177: a rotation that would remove a secret that a `$ref`
+    in `login:` names fails, and the manifest keeps its secrets."""
     proj = _make_project(tmp_path)
     (proj / "producers").mkdir()
     (proj / "producers" / "pruning.py").write_text(
@@ -750,7 +750,7 @@ def test_rotate_cannot_remove_named_login_secret(tmp_path: Path, capsys) -> None
     manifest = proj / "manifests" / "keys.yaml"
     text = (
         "service: keys\n"
-        "login: {id_secret: key_old, password_secret: password_old}\n"
+        "login: {id: {$ref: '#/secrets/key_old'}, password: {$ref: '#/secrets/password_old'}}\n"
         "secrets:\n"
         "  key_old: ID\n"
         "  password_old: PW\n"

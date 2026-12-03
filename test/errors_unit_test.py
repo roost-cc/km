@@ -17,7 +17,7 @@ from _malformed_yaml import SECRET as _YAML_SECRET
 from _malformed_yaml import SHAPES as _SHAPES
 
 import km
-from km import config, manifest, manifest_io, refs, targets
+from km import config, logins, manifest, manifest_io, refs, targets
 from km.errors import YAMLLoadError, describe_error, load_yaml
 from km.publishers import postgresql, yaml_file
 
@@ -104,11 +104,11 @@ def test_load_yaml_passes_a_yaml_error_unchanged(lib):
 # Every function in km that loads a YAML file, called on the file `path`.
 _LOAD_SITES = {
     "config.load": config.load,
+    "logins.load": lambda path: logins.load(refs.Loader(path.parent), path.parent, path.stem),
     "manifest.read_manifest": lambda path: manifest.read_manifest(refs.Loader(path.parent), path),
     "manifest_io.load_manifest": lambda path: manifest_io.load_manifest(
         refs.Loader(path.parent), path
     ),
-    "manifest_io.read_raw": lambda path: manifest_io.read_raw(refs.Loader(path.parent), path),
     "manifest_io.write_secrets": lambda path: manifest_io.write_secrets(
         refs.Loader(path.parent), path, "g", {"k": "v"}
     ),
@@ -128,19 +128,16 @@ def test_a_yaml_load_failure_that_is_not_a_yaml_error_prints_no_value(
 ):
     path = tmp_path / "f.yaml"
     path.write_text(TAGGED[shape])
-    result = out = None
+    out = None
     try:
-        result = _LOAD_SITES[site](path)
+        _LOAD_SITES[site](path)
     except SystemExit:
         out = ""
     except Exception as err:  # noqa: BLE001
         out = describe_error(err)
     out = (out or "") + capsys.readouterr().err
     assert _YAML_SECRET not in out
-    if site == "manifest_io.read_raw":
-        assert result is None
-    else:
-        assert "YAMLLoadError" in out
+    assert "YAMLLoadError" in out
 
 
 _YAML_LOAD_FUNCS = {

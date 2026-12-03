@@ -94,40 +94,53 @@ def _manifests(proj: Project, **files: str) -> Path:
     return d
 
 
-def test_login_from_a_manifest_with_a_login_is_valid(tmp_path: Path) -> None:
+def test_a_login_ref_to_a_manifest_with_a_login_is_valid(tmp_path: Path) -> None:
     proj, cfg = _project(tmp_path)
     d = _manifests(
         proj,
-        apple_user="service: apple\nlogin: {id: me}\n",
-        apple_api="service: apple\nlogin: {from: apple-user}\n",
+        apple_user="service: apple\nlogin: {id: me, password: {$ref: '#/secrets/pw'}}\n"
+        "secrets: {pw: x}\n",
+        apple_api="service: apple\nlogin: {$ref: 'apple-user.yaml#/login'}\n",
+        chained="service: apple\nlogin: {$ref: 'apple-api.yaml#/login'}\n",
     )
     assert _errs(d / "apple-api.yaml", proj, cfg) == []
+    assert _errs(d / "chained.yaml", proj, cfg) == []
 
 
-@pytest.mark.parametrize(
-    ("block", "message"),
-    [
-        ("account:\n  id: me\n", "`account:` was renamed to `login:`"),
-        ("login: {}\n", "`login: {}` is empty"),
-        ("login: [a]\n", "`login:` must be a mapping"),
-        ("login: {id: me, hint: HUNTER2}\n", "unknown key(s) hint"),
-        ("login: {mfa: 123}\n", "`login.mfa` must be a string"),
-        ("login: {from: apple-user, url: x}\n", "`login.from` stands alone"),
-        ("login: {from: nope}\n", "`login.from` names no manifest"),
-        ("login: {from: chained}\n", "manifest it names has `login.from` itself"),
-        ("notes: [HUNTER2]\n", "`notes:` must be a mapping"),
-    ],
-)
+# The login schema errors, with each old form naming its `$ref` replacement.
+_LOGIN_ERRORS = [
+    ("account:\n  id: me\n", "`account:` was renamed to `login:`"),
+    ("login: {}\n", "`login: {}` is empty"),
+    ("login: [a]\n", "`login:` must be a mapping"),
+    ("login: {id: me, hint: HUNTER2}\n", "unknown key(s) hint"),
+    ("login: {mfa: 123}\n", "`login.mfa` must be a string"),
+    (
+        "login: {id: {$ref: '#/notes/k'}}\nnotes: {k: [HUNTER2]}\n",
+        "`login.id` must be a string (read through `$ref: #/notes/k`)",
+    ),
+    (
+        "login: {from: apple-user}\n",
+        '`login.from` was replaced by `login: {$ref: "<file>.yaml#/login"}`',
+    ),
+    (
+        "login: {id_secret: k}\n",
+        '`login.id_secret` was replaced by `login.id: {$ref: "#/secrets/<name>"}`',
+    ),
+    (
+        "login: {password_secret: k}\n",
+        '`login.password_secret` was replaced by `login.password: {$ref: "#/secrets/<name>"}`',
+    ),
+    ("login: {$ref: 'no-login.yaml#/login'}\n", "has no `login`"),
+    ("notes: [HUNTER2]\n", "`notes:` must be a mapping"),
+]
+
+
+@pytest.mark.parametrize(("block", "message"), _LOGIN_ERRORS)
 def test_login_and_notes_schema_errors_name_the_manifest(
     tmp_path: Path, block: str, message: str
 ) -> None:
     proj, cfg = _project(tmp_path)
-    d = _manifests(
-        proj,
-        apple_user="service: apple\nlogin: {id: me}\n",
-        chained="service: apple\nlogin: {from: apple-user}\n",
-        bad="service: bad\n" + block,
-    )
+    d = _manifests(proj, no_login="service: none\n", bad="service: bad\n" + block)
     errs = _errs(d / "bad.yaml", proj, cfg)
     assert [e for e in errs if message in e] == [
         e for e in errs if e.startswith("manifests/bad.yaml: ")
@@ -147,16 +160,8 @@ _LISTED = (
     ("block", "message"),
     [
         ("", None),
-        ("account:\n  id: me\n", "`account:` was renamed to `login:`"),
-        ("login: {}\n", "`login: {}` is empty"),
-        ("login: [a]\n", "`login:` must be a mapping"),
-        ("login: {id: me, hint: HUNTER2}\n", "unknown key(s) hint"),
-        ("login: {mfa: 123}\n", "`login.mfa` must be a string"),
-        ("login: {from: apple-user, url: x}\n", "`login.from` stands alone"),
-        ("login: {from: nope}\n", "`login.from` names no manifest"),
-        ("login: {from: chained}\n", "manifest it names has `login.from` itself"),
-        ("login: {from: no-login}\n", "manifest it names has no `login:` mapping"),
-        ("notes: [HUNTER2]\n", "`notes:` must be a mapping"),
+        ("login: {$ref: 'chained.yaml#/login'}\n", None),
+        *_LOGIN_ERRORS,
         ("- a\n", "top-level must be a mapping"),
     ],
 )
@@ -174,7 +179,7 @@ def test_validate_checks_login_schema_for_every_manifest(
         proj,
         published=_LISTED,
         apple_user="service: apple\nlogin: {id: me}\n",
-        chained="service: apple\nlogin: {from: apple-user}\n",
+        chained="service: apple\nlogin: {$ref: 'apple-user.yaml#/login'}\n",
         no_login="service: none\n",
         unlisted=block if block.startswith("-") else "service: unlisted\n" + block,
     )

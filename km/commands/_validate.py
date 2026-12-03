@@ -190,8 +190,7 @@ def _validate_file(
     if data is None:
         return [f"{path.name}: top-level must be a mapping"], None
 
-    manifests_dir = (project.dir / cfg.directories.manifests).resolve()
-    errors.extend(f"{loc}: {e}" for e in login_errors(data, manifests_dir, cfg.loader))
+    errors.extend(f"{loc}: {e}" for e in login_errors(file))
 
     secrets = data.get("secrets") or {}
     if not isinstance(secrets, dict):
@@ -737,9 +736,8 @@ def run(args: argparse.Namespace) -> int:
             if parsed is not None and not errors:
                 parsed_per_file[slug] = (fp, parsed)
         # A manifest no target lists (a login-only one) is still read by
-        # `km login`, `km mfa` and `login.from`: its `login:` and `notes:`
-        # are checked whichever target is validated.
-        manifests_dir = (project.dir / cfg.directories.manifests).resolve()
+        # `km login`, `km mfa` and a `$ref` to its `login:`: its `login:`
+        # and `notes:` are checked whichever target is validated.
         for slug, fp in all_files.items():
             if slug not in unlisted:
                 continue
@@ -755,7 +753,7 @@ def run(args: argparse.Namespace) -> int:
             if data is None:
                 result.schema_errors[rel] = [f"{rel}: top-level must be a mapping"]
                 continue
-            errors = [f"{rel}: {e}" for e in login_errors(data, manifests_dir, cfg.loader)]
+            errors = [f"{rel}: {e}" for e in login_errors(cfg.loader.file(fp))]
             if errors:
                 result.schema_errors[rel] = errors
         target_errors = undeclared_target_values(target, declared, unlisted)

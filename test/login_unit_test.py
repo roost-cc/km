@@ -389,11 +389,13 @@ def _args(slug="aws-sso", no_open=False) -> argparse.Namespace:
 
 
 def _manifest(login: str, password: str | None = None) -> str:
-    """A manifest with ``login: <login>`` (flow yaml) and an optional password."""
-    body = f"service: x\nlogin: {login}\n"
-    if password is not None:
-        body += f"secrets:\n  password: {password}\n"
-    return body
+    """A manifest with ``login: <login>`` (a flow mapping) and, when
+    ``password`` is given, the secret ``password`` that ``login.password``
+    names with a ``$ref``."""
+    if password is None:
+        return f"service: x\nlogin: {login}\n"
+    login = login[:-1] + ", password: {$ref: '#/secrets/password'}}"
+    return f"service: x\nlogin: {login}\nsecrets:\n  password: {password}\n"
 
 
 def _login_run(args, keys=("x",), *, isatty=True, clip=None):
@@ -426,12 +428,12 @@ def test_km_login_happy_path(project: Path, capsys) -> None:
     _assert_no_secret(err)
 
 
-def test_km_login_from_uses_the_referenced_login_and_its_password(project: Path) -> None:
+def test_km_login_ref_uses_the_referenced_login_and_its_password(project: Path) -> None:
     (project / "apple-user.yaml").write_text(
         _manifest("{id: me, url: 'https://appleid.apple.com/'}", "hunter2")
     )
     (project / "apple-api.yaml").write_text(
-        "service: x\nlogin: {from: apple-user}\nsecrets:\n  password: not-this-one\n"
+        "service: x\nlogin: {$ref: 'apple-user.yaml#/login'}\nsecrets:\n  password: not-this-one\n"
     )
     rc, clip, opened = _login_run(_args("apple-api"), keys=("u", "p", "x"))
     assert rc == 0
@@ -439,10 +441,10 @@ def test_km_login_from_uses_the_referenced_login_and_its_password(project: Path)
     assert clip.copies == ["me", "hunter2"]
 
 
-def test_km_login_copies_named_secrets(project: Path) -> None:
+def test_km_login_copies_secrets_named_by_refs(project: Path) -> None:
     (project / "s3.yaml").write_text(
-        "service: x\nlogin: {url: 'http://localhost:9001', id_secret: access_key_id, "
-        "password_secret: secret_access_key}\n"
+        "service: x\nlogin: {url: 'http://localhost:9001', id: {$ref: '#/secrets/access_key_id'}, "
+        "password: {$ref: '#/secrets/secret_access_key'}}\n"
         "secrets:\n  access_key_id: AKID\n  secret_access_key: hunter2\n"
     )
     rc, clip, opened = _login_run(_args("s3"), keys=("u", "p", "x"))
@@ -451,13 +453,28 @@ def test_km_login_copies_named_secrets(project: Path) -> None:
     assert clip.copies == ["AKID", "hunter2"]
 
 
+def test_km_login_without_password_offers_the_id_and_the_totp_only(project: Path, capsys) -> None:
+    # F-177 D9: `secrets.password` is not the login's password.
+    (project / "aws-sso.yaml").write_text(
+        f"service: x\nlogin: {{id: me, mfa: {SECRET}}}\nsecrets:\n  password: hunter2\n"
+    )
+    rc, clip, _ = _login_run(_args(), keys=("u", "t", "x"))
+    assert rc == 0
+    assert clip.copies == ["me", otp.totp(SECRET, at=10.0)]
+    err = capsys.readouterr().err
+    assert "aws-sso — press a key:\n  u  copy username\n  t  copy MFA token\n  x  exit\n" in err
+    _assert_no_secret(err)
+
+
 def test_km_login_password_must_be_a_string(project: Path, capsys) -> None:
-    # A non-string password is not part of the effective login.
+    # F-177 D5: a value of another type is an error naming the reference.
     (project / "aws-sso.yaml").write_text(_manifest("{url: 'https://example.com/'}", "123"))
     rc, _, opened = _login_run(_args())
     assert rc == 1
     assert opened.calls == []
-    assert "no non-empty string" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "`login.password` must be a string (read through `$ref: #/secrets/password`)" in err
+    assert "123" not in err
 
 
 @pytest.mark.parametrize("key", ["x", "\x03", "\x04"])
@@ -488,23 +505,23 @@ def test_km_login_no_usable_fields(project: Path, capsys) -> None:
     assert rc == 1
     assert opened.calls == []
     assert capsys.readouterr().err == (
-        f"error: {path.resolve()}: no non-empty string `login.id`, `login.mfa`, "
-        "`secrets.password` or secret named by `login.id_secret` or "
-        "`login.password_secret`\n"
+        f"error: {path.resolve()}: no non-empty string `login.id`, `login.password` or `login.mfa`\n"
     )
 
 
 def test_km_login_named_secrets_not_yet_set(project: Path, capsys) -> None:
     # Before the first rotation the named secrets are null: no usable field.
     (project / "s3.yaml").write_text(
-        "service: x\nlogin: {url: 'http://localhost:9001', id_secret: access_key_id, "
-        "password_secret: secret_access_key}\n"
+        "service: x\nlogin: {url: 'http://localhost:9001', id: {$ref: '#/secrets/access_key_id'}, "
+        "password: {$ref: '#/secrets/secret_access_key'}}\n"
         "secrets:\n  access_key_id: ~\n  secret_access_key: ~\n"
     )
     rc, _, opened = _login_run(_args("s3"))
     assert rc == 1
     assert opened.calls == []
-    assert "`login.id_secret`" in capsys.readouterr().err
+    assert "no non-empty string `login.id`, `login.password` or `login.mfa`" in (
+        capsys.readouterr().err
+    )
 
 
 def test_km_login_not_a_tty(project: Path, capsys) -> None:
@@ -517,7 +534,8 @@ def test_km_login_not_a_tty(project: Path, capsys) -> None:
 
 def _populate(project: Path) -> None:
     (project / "a.yaml").write_text(_manifest("{id: me}"))
-    (project / "b.yaml").write_text(_manifest("{from: a}"))
+    (project / "b.yaml").write_text("service: x\nlogin: {$ref: 'a.yaml#/login'}\n")
+    (project / "old.yaml").write_text(_manifest("{from: a}"))
     (project / "c.yaml").write_text(_manifest("{url: 'https://example.com/'}"))
     (project / "jwt.yaml").write_text("service: jwt\nsecrets:\n  key: hunter2\n")
     (project / "notes-only.yaml").write_text("service: x\nnotes: {id: me}\n")
@@ -558,7 +576,16 @@ def test_km_login_missing_manifests_dir(project: Path, capsys) -> None:
     [
         ("account: {id: me}\n", "`account:` was renamed to `login:`"),
         (_manifest("{id: me, hint: hunter2}"), "unknown key(s) hint"),
-        (_manifest("{from: nope}"), "`login.from` names no manifest"),
+        (_manifest("{from: hunter2}"), '`login.from` was replaced by `login: {$ref: "'),
+        (
+            _manifest("{id_secret: hunter2}"),
+            '`login.id_secret` was replaced by `login.id: {$ref: "',
+        ),
+        (
+            _manifest("{password_secret: hunter2}"),
+            '`login.password_secret` was replaced by `login.password: {$ref: "',
+        ),
+        ("login: {$ref: 'nope.yaml#/login'}\n", "cannot load `manifests/nope.yaml`"),
         ("login: {id: !!int hunter2}\n", "YAMLLoadError"),
         ("login: {id: !!bool hunter2}\n", "YAMLLoadError"),
     ],

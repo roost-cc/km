@@ -11,9 +11,22 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+import yaml
+
 from km import refs
+from km.errors import describe_error
 from km.manifest import manifest_files, manifest_path
-from km.manifest_io import effective_login, read_raw
+from km.manifest_io import effective_login
+
+
+class LoginError(ValueError):
+    """A manifest whose login km cannot read. ``message`` is the line km
+    prints: the manifest's path, then the problem, which names keys and
+    references and never a value."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 def manifests_dir(cfg, project) -> Path:
@@ -24,18 +37,27 @@ def manifests_dir(cfg, project) -> Path:
 def load(loader: refs.Loader, manifests_dir: Path, slug: str) -> dict | None:
     """The effective login of manifest ``slug``, read through ``loader``.
 
-    Returns None when the slug names no manifest, the manifest does not
-    parse, or it has no ``login:``. Raises :class:`ValueError` (naming
-    keys and references, never values) when its login blocks are
-    malformed or a ``$ref`` in it does not resolve.
+    Returns None when the slug names no manifest or the manifest has no
+    ``login:``. Raises :class:`LoginError` when the manifest cannot be
+    read, is not a YAML mapping, or its login blocks are malformed or
+    hold a ``$ref`` that does not resolve.
     """
     path = manifest_path(manifests_dir, slug)
     if path is None:
         return None
-    data = read_raw(loader, path)
-    if data is None:
-        return None
-    return effective_login(data, manifests_dir, loader)
+    file = loader.file(path)
+    try:
+        data = file.written()
+    except (OSError, UnicodeDecodeError):
+        raise LoginError(f"{path}: cannot read file") from None
+    except yaml.YAMLError as err:
+        raise LoginError(f"{path}: {describe_error(err)}") from None
+    if not isinstance(data, dict):
+        raise LoginError(f"{path}: not a YAML mapping")
+    try:
+        return effective_login(file)
+    except ValueError as err:
+        raise LoginError(f"{path}: {describe_error(err)}") from None
 
 
 def has_string(field: str) -> Callable[[dict], bool]:
@@ -53,7 +75,7 @@ def login_slugs(
 ) -> list[str]:
     """The sorted slugs of manifests with a ``login:`` whose effective
     login satisfies ``predicate`` (any, when None). Manifests that do
-    not parse or whose login blocks are malformed are skipped."""
+    not load or whose login blocks are malformed are skipped."""
     slugs = []
     for slug in manifest_files(manifests_dir):
         try:

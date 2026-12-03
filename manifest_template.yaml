@@ -13,31 +13,25 @@
 #      `rotation:`, with each group declaring a `producer:` (typically
 #      `interactive` for vendor dashboards, or a registered minting
 #      producer like `ed25519`/`uuid`/`passphrase`/`base64-32`).
-#   2. Login-only — one console or vendor login: `login:` (url, id, mfa,
-#      id_secret, password_secret),
-#      `notes:`, the password secret (`secrets.password`, or the secret
-#      that `password_secret` names) and its rotation group. No
-#      `publishers:`, and no target lists it.
+#   2. Login-only — one console or vendor login: `login:` (url, id,
+#      password, mfa), `notes:`, the password secret that
+#      `login.password` names and its rotation group. No `publishers:`,
+#      and no target lists it.
 
 service: example
 
-# Optional: the login used to rotate these credentials. Either
-# `from: <slug>` alone, naming the manifest that holds the login (e.g.
-# `example-user`), or inline keys, each a string:
+# Optional: the login used to rotate these credentials. Either a `$ref`
+# to the manifest that holds the login (e.g. `example-user`), or some
+# of these keys, each a string or a `$ref`:
 #   url: https://example.com/login   # opened by the interactive producer
-#   id: vendor-login@example.com
+#   id: vendor-login@example.com     # or { $ref: '#/secrets/<name>' }
+#   password: { $ref: '#/secrets/<name>' }   # the secret that holds it
 #   mfa: <base32 TOTP secret>        # used to derive rotating codes
-#   id_secret: <name>        # in place of `id`: the secret of this
-#                            # manifest that holds the id
-#   password_secret: <name>  # the secret of this manifest that holds
-#                            # the password
-# An inline login's password is this manifest's `secrets.password` or
-# the secret that `password_secret` names, never both.
+# A login without `password` has no password.
 # During rotation the `interactive` producer opens `url` and shows the
 # `km login` menu, which copies `id`, `password` or a fresh TOTP from
 # `mfa` on keypress, then prompts for the new value(s).
-login:
-  from: example-user
+login: { $ref: 'example-user.yaml#/login' }
 
 # Optional: anything else about the account (backup codes, SSO settings,
 # hints). km never reads it.

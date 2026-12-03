@@ -80,8 +80,9 @@ class ProduceContext:
     current_secrets: Mapping[str, str]
     group: Mapping[str, Any] = field(default_factory=dict)
     revoke_old: bool = False
-    # The manifest's effective login (km.manifest_io.effective_login), or
-    # None when it has no ``login:``.
+    # The manifest's effective login (km.manifest_io.effective_login): its
+    # ``login:`` as plain data, every ``$ref`` followed, with a ``password``
+    # only when the block states one. None when it has no ``login:``.
     login: Mapping[str, Any] | None = None
 
 
