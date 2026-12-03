@@ -637,7 +637,8 @@ def test_publish_dry_run_writes_nothing(tmp_path, monkeypatch):
 
 def test_publish_and_validate_read_no_targets_file(tmp_path, monkeypatch, capsys):
     """km keeps no target values file (F-177 D13): a leftover
-    `targets/<target>.yaml` is neither read nor laid over a manifest."""
+    `targets/<target>.yaml` is neither read nor laid over a manifest, and
+    validate reports the directory as retired, before the manifests."""
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     _patch_destinations(monkeypatch, _validate, fake)
@@ -655,8 +656,17 @@ def test_publish_and_validate_read_no_targets_file(tmp_path, monkeypatch, capsys
 
     assert _publish.run(_publish_args(proj, "dev")) == 0
     assert fake.store == {("dev", "/oauth/g/client_id"): "CID"}
-    assert _validate.run(_validate_args(proj, "dev")) == 0
-    assert json.loads(capsys.readouterr().out)["valid"] is True
+    capsys.readouterr()
+    assert _validate.run(_validate_args(proj, "dev")) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["publication"]["missing"] == [] and out["publication"]["differs"] == []
+    [error] = out["schema"]["errors"]
+    assert error["manifest"] == "targets/"
+    [message] = error["errors"]
+    assert message.startswith("targets/: the targets directory is retired (km keeps no target")
+    assert "`credentials:` node in a manifest under manifests/" in message
+    assert message.endswith("and delete targets/")
+    assert "PER-TARGET" not in message
     assert (proj / "targets" / "t.yaml").read_text().startswith("g:\n  client_id: PER-TARGET")
 
 

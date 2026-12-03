@@ -208,6 +208,12 @@ write never follows a `$ref`, so `km validate` reports a `$ref` at or
 above a key under the node (F-177 D3). Each infisical destination names
 its own node, so one target may publish to two instances.
 
+The target values file (`targets/<target>.yaml`) and the infisical
+destination's `values:` are retired. km never reads a `targets/` file;
+`directories.targets` and `values:` in `config.yaml` fail the load, and a
+leftover `targets/` directory fails `km validate`, each naming
+`credentials:`.
+
 ## Manifest schema
 
 Two shapes. Most files use the **rotation-bearing** shape — every

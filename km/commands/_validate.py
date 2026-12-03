@@ -48,7 +48,7 @@ import yaml
 
 from km import refs
 from km.commands._manifests import manifest_refs, manifest_secrets, project_manifests
-from km.config import LoadedConfig, resolve_config_path
+from km.config import RETIRED_DIRECTORIES, LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
 from km.loader import producer_class, schema_publisher
@@ -665,6 +665,17 @@ def _render_json(result: ValidateResult) -> str:
 
 # ---------- orchestration ----------
 
+# Retired directories (``km.config.RETIRED_DIRECTORIES``) that a project
+# may still hold, each with what to do with its contents before deleting
+# it: ``accounts/`` (F-56 D2) and ``targets/`` (F-177 D13).
+_RETIRED_DIRS = {
+    "accounts": "move each login into its manifest's `login:` block ({manifests}/<slug>.yaml)",
+    "targets": (
+        "move each value under its infisical destination's `credentials:` node "
+        "in a manifest under {manifests}/ (F-177 D15)"
+    ),
+}
+
 
 def run(args: argparse.Namespace) -> int:
     cfg = load_config(resolve_config_path(args.config))
@@ -713,15 +724,14 @@ def run(args: argparse.Namespace) -> int:
         if destination_errors:
             result.schema_errors[cfg.path.name] = destination_errors
 
-        # `accounts/` was retired (F-56 D2): a login is its manifest's
-        # `login:` block. Report a leftover directory before the
+        # Directories of a retired layout: report a leftover one before the
         # per-manifest checks.
-        if (project.dir / "accounts").is_dir():
-            result.schema_errors["accounts/"] = [
-                "accounts/: the accounts directory is retired; move each login into "
-                f"its manifest's `login:` block ({cfg.directories.manifests}/<slug>.yaml) "
-                "and delete accounts/"
-            ]
+        for name, move in _RETIRED_DIRS.items():
+            if (project.dir / name).is_dir():
+                result.schema_errors[f"{name}/"] = [
+                    f"{name}/: the {name} directory is retired ({RETIRED_DIRECTORIES[name]}); "
+                    f"{move.format(manifests=cfg.directories.manifests)} and delete {name}/"
+                ]
 
         parsed_per_file: dict[str, tuple[Path, dict]] = {}
         for slug, fp in files.items():
