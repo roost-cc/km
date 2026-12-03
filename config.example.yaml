@@ -96,3 +96,10 @@ targets:
           - --user
           - restart
           - app-stack
+      # Cloudflare Worker secrets. Any value of this file except `schema:`
+      # may be a `$ref` to a node of another file of the project: here the
+      # API token is a manifest's secret, read as written (no $VAR expansion).
+      - publisher: cloudflare_worker
+        envs: [dev]
+        account_id: 0123456789abcdef0123456789abcdef
+        api_token: { $ref: 'manifests/cloudflare-workers.yaml#/secrets/api_token' }

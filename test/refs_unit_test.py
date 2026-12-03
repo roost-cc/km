@@ -352,8 +352,35 @@ def test_write_secrets_names_a_ref_on_its_path(tmp_path: Path) -> None:
     path = tmp_path / "m.yaml"
     path.write_text(text)
     with pytest.raises(ValueError, match=re.escape("`m.yaml#/rotation` is a reference")):
-        write_secrets(path, "g", {"a": "NEW"})
+        write_secrets(Loader(path.parent), path, "g", {"a": "NEW"})
     assert path.read_text() == text
+
+
+# --- File.written and File.resolve (S-1771) ---
+
+
+def test_resolve_keeps_the_callers_change_and_follows_each_ref(tmp_path: Path) -> None:
+    loader = _files(
+        tmp_path,
+        {"a.yaml": "x: own\ny: {$ref: 'b.yaml#/v'}\nz: [{$ref: '#/x'}]\n", "b.yaml": "v: theirs\n"},
+    )
+    f = loader.file("a.yaml")
+    data = f.written()
+    assert data["y"] == {"$ref": "b.yaml#/v"}
+    data["x"] = "changed"
+    assert f.resolve(data) == {"x": "changed", "y": "theirs", "z": ["own"]}
+    assert f.resolve(data["z"], "/z") == ["own"]
+    assert f.written()["x"] == "own"
+
+
+def test_check_write_refuses_a_ref_at_the_node_or_on_its_path(tmp_path: Path) -> None:
+    loader = _files(tmp_path, {"a.yaml": "s: {a: {$ref: '#/x'}, b: 1}\nr: {$ref: '#/s'}\nx: 2\n"})
+    f = loader.file("a.yaml")
+    f.check_write("/s/b")
+    f.check_write("/s/new")
+    for pointer, named in (("/s/a", "a.yaml#/s/a"), ("/r/b", "a.yaml#/r")):
+        with pytest.raises(RefError, match=re.escape(f"`{named}` is a reference")):
+            f.check_write(pointer)
 
 
 # --- README ---

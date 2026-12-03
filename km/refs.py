@@ -20,6 +20,7 @@ reference names is a secret.
 
 from __future__ import annotations
 
+import copy
 import io
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -71,7 +72,8 @@ def join_pointer(parts: Iterable[str]) -> str:
     return JsonPointer.from_parts(parts).path
 
 
-def _is_ref(value: Any) -> bool:
+def is_ref(value: Any) -> bool:
+    """True when ``value`` is a reference: a mapping with a ``$ref`` key."""
     return isinstance(value, Mapping) and REF in value
 
 
@@ -80,6 +82,29 @@ def _ref_label(value: Mapping) -> str:
     not a string (then it may be anything, so it is not printed)."""
     text = value[REF]
     return f"$ref: {text}" if isinstance(text, str) else "a `$ref` that is not a string"
+
+
+def _ref_keys(node: yaml.Node, parts: tuple[str, ...], seen: set[int] | None = None) -> list:
+    """The parts of each mapping under the composed YAML ``node`` that has
+    a ``$ref`` mapping as a key. It works on the composed node tree
+    because PyYAML refuses to load a mapping key at all."""
+    seen = set() if seen is None else seen
+    if id(node) in seen:
+        return []
+    seen.add(id(node))
+    out: list = []
+    if isinstance(node, yaml.MappingNode):
+        for key, value in node.value:
+            if isinstance(key, yaml.MappingNode) and any(
+                isinstance(k, yaml.ScalarNode) and k.value == REF for k, _ in key.value
+            ):
+                out.append(parts)
+            label = key.value if isinstance(key, yaml.ScalarNode) else "?"
+            out.extend(_ref_keys(value, (*parts, label), seen))
+    elif isinstance(node, yaml.SequenceNode):
+        for i, item in enumerate(node.value):
+            out.extend(_ref_keys(item, (*parts, str(i)), seen))
+    return list(dict.fromkeys(out))
 
 
 def _round_trip_yaml() -> YAML:
@@ -138,6 +163,74 @@ class File:
             reader.fail(describe_error(err))
         return reader.plain(reader.locate(self, parts))
 
+    def written(self) -> Any:
+        """A copy of the file's data as written: no ``$ref`` followed. The
+        file's own load errors propagate as they are (:class:`OSError`,
+        :class:`UnicodeDecodeError`, :class:`yaml.YAMLError`)."""
+        return copy.deepcopy(self._parsed())
+
+    def resolve(self, value: Any, pointer: str = "") -> Any:
+        """``value`` as plain data, with each ``$ref`` in it replaced by the
+        data it names (:meth:`read` at the reference's own pointer).
+
+        ``value`` is the node at ``pointer`` as written (:meth:`written`),
+        in which the caller may have changed scalars, for example by
+        ``$VAR`` expansion, but not keys or structure. So a caller's change
+        reaches only the file's own values, never one read through a
+        ``$ref``. Raises :class:`RefError` like :meth:`read`."""
+
+        def walk(node: Any, parts: tuple[str, ...]) -> Any:
+            if is_ref(node):
+                return self.read(join_pointer(parts))
+            if isinstance(node, Mapping):
+                return {k: walk(v, (*parts, str(k))) for k, v in node.items()}
+            if isinstance(node, list):
+                return [walk(v, (*parts, str(i))) for i, v in enumerate(node)]
+            return node
+
+        return walk(value, tuple(JsonPointer(pointer).parts))
+
+    def check_write(self, pointer: str) -> None:
+        """Raise :class:`RefError` when :meth:`write` would refuse to set
+        ``pointer`` now: a ``$ref`` is at the node or on its path."""
+        self._refuse_refs(self._parsed(), tuple(JsonPointer(pointer).parts), pointer)
+
+    def problems(self, skip: Iterable[str] = ()) -> list[str]:
+        """One message for each ``$ref`` of the file that km refuses or
+        cannot read, each naming the file and the pointer; the
+        ``km validate`` check of F-177 D3 and D10. A ``$ref`` used as a
+        mapping key is refused: a ``$ref`` is a value. Nodes at or under a
+        pointer in ``skip`` are not checked. The file's own load errors
+        propagate as in :meth:`written`."""
+        keys = _ref_keys(load_yaml(yaml.compose, self.path.read_text(encoding="utf-8")), ())
+        if keys:
+            # PyYAML cannot load a mapping used as a key, so nothing more
+            # of the file can be checked.
+            return [
+                f"`{self.label}#{join_pointer(parts)}` has a `$ref` as a key; a `$ref` is a value"
+                for parts in keys
+            ]
+        skipped = {tuple(JsonPointer(p).parts) for p in skip}
+        out: list[str] = []
+
+        def walk(node: Any, parts: tuple[str, ...]) -> None:
+            if parts in skipped:
+                return
+            if is_ref(node):
+                try:
+                    self.read(join_pointer(parts))
+                except RefError as err:
+                    out.append(describe_error(err))
+            elif isinstance(node, Mapping):
+                for k, v in node.items():
+                    walk(v, (*parts, str(k)))
+            elif isinstance(node, list):
+                for i, v in enumerate(node):
+                    walk(v, (*parts, str(i)))
+
+        walk(self._parsed(), ())
+        return out
+
     def write(
         self,
         changes: Mapping[str, Any],
@@ -162,10 +255,7 @@ class File:
             data = load_yaml(rt.load, self.path.read_text(encoding="utf-8"))
             planned = [(p, tuple(JsonPointer(p).parts), v) for p, v in changes.items()]
             for pointer, parts, _ in planned:
-                container = self._container(data, parts, pointer, create=False)
-                if container is not None:
-                    _, node = self._lookup(container, parts, pointer)
-                    self._refuse_ref(node, parts, pointer)
+                self._refuse_refs(data, parts, pointer)
             if check is not None:
                 check(data)
             for pointer, parts, value in planned:
@@ -178,8 +268,15 @@ class File:
     def _fail(self, pointer: str, problem: str) -> NoReturn:
         raise RefError(f"cannot write `{self.label}#{pointer}`: {problem}")
 
+    def _refuse_refs(self, data: Any, parts: tuple[str, ...], pointer: str) -> None:
+        """Refuse a ``$ref`` at the node at ``parts`` of ``data`` or on its path."""
+        container = self._container(data, parts, pointer, create=False)
+        if container is not None:
+            _, node = self._lookup(container, parts, pointer)
+            self._refuse_ref(node, parts, pointer)
+
     def _refuse_ref(self, node: Any, parts: tuple[str, ...], pointer: str) -> None:
-        if _is_ref(node):
+        if is_ref(node):
             self._fail(
                 pointer,
                 f"`{self.label}#{join_pointer(parts)}` is a reference ({_ref_label(node)}),"
@@ -290,7 +387,7 @@ class _Reader:
 
     def follow(self, node: _Node) -> _Node:
         """``node``, or, when it is a ``$ref``, the node it names."""
-        if not _is_ref(node.value):
+        if not is_ref(node.value):
             return node
         others = sorted(str(k) for k in node.value if k != REF)
         if others:

@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from km import refs
 from km.manifest import manifest_files, manifest_path
 from km.manifest_io import effective_login, read_raw
 
@@ -20,20 +21,21 @@ def manifests_dir(cfg, project) -> Path:
     return (project.dir / cfg.directories.manifests).resolve()
 
 
-def load(manifests_dir: Path, slug: str) -> dict | None:
-    """The effective login of manifest ``slug``.
+def load(loader: refs.Loader, manifests_dir: Path, slug: str) -> dict | None:
+    """The effective login of manifest ``slug``, read through ``loader``.
 
     Returns None when the slug names no manifest, the manifest does not
     parse, or it has no ``login:``. Raises :class:`ValueError` (naming
-    keys, never values) when its login blocks are malformed.
+    keys and references, never values) when its login blocks are
+    malformed or a ``$ref`` in it does not resolve.
     """
     path = manifest_path(manifests_dir, slug)
     if path is None:
         return None
-    data = read_raw(path)
+    data = read_raw(loader, path)
     if data is None:
         return None
-    return effective_login(data, manifests_dir)
+    return effective_login(data, manifests_dir, loader)
 
 
 def has_string(field: str) -> Callable[[dict], bool]:
@@ -46,14 +48,16 @@ def has_string(field: str) -> Callable[[dict], bool]:
     return predicate
 
 
-def login_slugs(manifests_dir: Path, predicate: Callable[[dict], bool] | None = None) -> list[str]:
+def login_slugs(
+    loader: refs.Loader, manifests_dir: Path, predicate: Callable[[dict], bool] | None = None
+) -> list[str]:
     """The sorted slugs of manifests with a ``login:`` whose effective
     login satisfies ``predicate`` (any, when None). Manifests that do
     not parse or whose login blocks are malformed are skipped."""
     slugs = []
     for slug in manifest_files(manifests_dir):
         try:
-            login = load(manifests_dir, slug)
+            login = load(loader, manifests_dir, slug)
         except ValueError:
             continue
         if login is not None and (predicate is None or predicate(login)):
@@ -62,9 +66,13 @@ def login_slugs(manifests_dir: Path, predicate: Callable[[dict], bool] | None = 
 
 
 def unknown_message(
-    slug: str, manifests_dir: Path, predicate: Callable[[dict], bool] | None, kind: str
+    loader: refs.Loader,
+    slug: str,
+    manifests_dir: Path,
+    predicate: Callable[[dict], bool] | None,
+    kind: str,
 ) -> str:
     """Return ``no login '<slug>'; <kind>: a, b`` (or ``none``)."""
-    names = login_slugs(manifests_dir, predicate)
+    names = login_slugs(loader, manifests_dir, predicate)
     known = ", ".join(names) if names else "none"
     return f"no login {slug!r}; {kind}: {known}"

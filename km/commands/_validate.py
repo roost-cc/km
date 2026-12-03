@@ -4,10 +4,13 @@ Only the manifests the target lists are checked, except that every
 manifest's ``login:`` and ``notes:`` are (a login-only manifest belongs
 to no target). Three gates, run in order:
 
-1. **Schema**: every listed manifest parses; required keys present;
-   producer/publisher names resolve via the loader; per-publisher
-   ``validate()`` checks pass; every per-target value overlays a secret
-   its manifest declares.
+1. **Schema**: every listed manifest parses; every ``$ref`` in it
+   resolves, none is a mapping key and none is at a secret of a rotation
+   group (F-177 D3, D10); required keys present; producer/publisher
+   names resolve via the loader; per-publisher ``validate()`` checks
+   pass; every per-target value overlays a secret its manifest declares.
+   When a ``$ref`` of the target in ``config.yaml`` does not resolve,
+   every such ``$ref`` is reported and nothing else is checked.
 2. **Freshness**: every rotation group's ``last_rotated`` is
    non-null and within ``max_age_days``.
 3. **Publication**: read back through every destination of the target
@@ -41,6 +44,7 @@ from typing import Any
 
 import yaml
 
+from km import refs
 from km import targets as targets_mod
 from km.commands._manifests import (
     declared_secrets,
@@ -172,8 +176,13 @@ def _validate_file(
     configuration, and otherwise only for resolving.
     """
     errors: list[str] = []
+    loc = path.relative_to(project.dir).as_posix()
+    file = cfg.loader.file(path)
     try:
-        data = load_manifest(path)
+        ref_problems = file.problems()
+        if ref_problems:
+            return [f"{loc}: {e}" for e in ref_problems], None
+        data = load_manifest(cfg.loader, path)
     except yaml.YAMLError as e:
         return [f"{path.name}: YAML parse error: {describe_error(e)}"], None
     except (FileNotFoundError, ValueError) as e:
@@ -181,10 +190,8 @@ def _validate_file(
     if data is None:
         return [f"{path.name}: top-level must be a mapping"], None
 
-    loc = path.relative_to(project.dir).as_posix()
-
     manifests_dir = (project.dir / cfg.directories.manifests).resolve()
-    errors.extend(f"{loc}: {e}" for e in login_errors(data, manifests_dir))
+    errors.extend(f"{loc}: {e}" for e in login_errors(data, manifests_dir, cfg.loader))
 
     secrets = data.get("secrets") or {}
     if not isinstance(secrets, dict):
@@ -342,6 +349,14 @@ def _validate_file(
             if sname in grouped_names:
                 errors.append(f"{loc}: secret '{sname}' appears in multiple groups")
             grouped_names.add(sname)
+            if isinstance(data.get("secrets"), dict):
+                # `km rotate` writes the secret, and a write never follows a $ref.
+                try:
+                    file.check_write(refs.join_pointer(("secrets", sname)))
+                except refs.RefError as err:
+                    errors.append(
+                        f"{loc}: group {gname!r} rotates {sname!r}: {describe_error(err)}"
+                    )
             if secrets and sname not in secrets and sname not in declared_in_publisher:
                 errors.append(
                     f"{loc}: group '{gname}' references '{sname}' which is in neither "
@@ -665,22 +680,32 @@ def run(args: argparse.Namespace) -> int:
     cfg = load_config(resolve_config_path(args.config))
     project = load_project(cfg.project_dir)
     target_name: str = args.target
+    result = ValidateResult(
+        project_name=project.name,
+        project_dir=project.dir,
+        manifests_dir=cfg.directories.manifests,
+        files_checked=0,
+        target=target_name,
+    )
+    if target_name in cfg.unresolved:
+        # Report every `$ref` of the config that does not resolve, except
+        # in other targets: their files may be ones this user cannot read.
+        others = [*cfg.targets, *cfg.unresolved]
+        config_errors = cfg.loader.file(cfg.path).problems(
+            skip=[refs.join_pointer(("targets", str(t))) for t in others if t != target_name]
+        )
+        if config_errors:
+            result.schema_errors[cfg.path.name] = [f"{cfg.path.name}: {e}" for e in config_errors]
+            return _report(result, args)
     target_cfg = cfg.target(target_name)
-    envs = cfg.select_envs(target_name, list(getattr(args, "envs", None) or []))
+    result.envs = cfg.select_envs(target_name, list(getattr(args, "envs", None) or []))
+    envs = result.envs
     target = targets_mod.load(project.dir, cfg.directories.targets, target_name)
 
     all_files = project_manifests(project, cfg)
     files = {s: fp for s, fp in all_files.items() if s in target_cfg.manifests}
     unlisted = set(all_files) - set(target_cfg.manifests)
-
-    result = ValidateResult(
-        project_name=project.name,
-        project_dir=project.dir,
-        manifests_dir=cfg.directories.manifests,
-        files_checked=len(files),
-        target=target_name,
-        envs=envs,
-    )
+    result.files_checked = len(files)
 
     # Constructing a destination opens nothing (clients are lazy), so the
     # schema gate can use the target's instances for section checks.
@@ -720,7 +745,7 @@ def run(args: argparse.Namespace) -> int:
                 continue
             rel = fp.relative_to(project.dir).as_posix()
             try:
-                data = load_manifest(fp)
+                data = load_manifest(cfg.loader, fp)
             except yaml.YAMLError as e:
                 result.schema_errors[rel] = [f"{rel}: YAML parse error: {describe_error(e)}"]
                 continue
@@ -730,7 +755,7 @@ def run(args: argparse.Namespace) -> int:
             if data is None:
                 result.schema_errors[rel] = [f"{rel}: top-level must be a mapping"]
                 continue
-            errors = [f"{rel}: {e}" for e in login_errors(data, manifests_dir)]
+            errors = [f"{rel}: {e}" for e in login_errors(data, manifests_dir, cfg.loader)]
             if errors:
                 result.schema_errors[rel] = errors
         target_errors = undeclared_target_values(target, declared, unlisted)
@@ -751,7 +776,11 @@ def run(args: argparse.Namespace) -> int:
             result.publication_errors.extend(reach)
     finally:
         close_all(loaded)
+    return _report(result, args)
 
+
+def _report(result: ValidateResult, args: argparse.Namespace) -> int:
+    """Write ``result`` to stdout and give the exit status."""
     as_json = bool(getattr(args, "json", False))
     verbose = bool(getattr(args, "verbose", False))
 

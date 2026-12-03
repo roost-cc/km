@@ -37,6 +37,11 @@ def _load(
         ("schema: 1.0\n", "schema: 1.0 is not supported; km supports: 1"),
         ("schema: true\n", "schema: True is not supported; km supports: 1"),
         ("schema: [1]\n", "schema: [1] is not supported; km supports: 1"),
+        (
+            "schema: {$ref: 'manifests/app.yaml#/v'}\n",
+            "`config.yaml#/schema` is a `$ref`; km reads `schema:` before it follows any "
+            "reference, so write the number (km supports: 1)",
+        ),
     ],
 )
 def test_a_missing_or_unsupported_schema_exits_2(tmp_path, capsys, schema, message) -> None:
@@ -359,3 +364,96 @@ def test_select_envs(tmp_path, monkeypatch, capsys) -> None:
 def test_a_config_of_only_its_schema_has_no_targets(tmp_path) -> None:
     cfg = _load(tmp_path, "")
     assert cfg.environments == [] and cfg.targets == {} and cfg.producers == {}
+
+
+# ---------- $ref in config.yaml (F-177 D3, D8) ----------
+
+_REF_MANIFEST = "secrets:\n  token: 'has $KM_TEST_HOST inside'\n"
+
+
+def _ref_project(tmp_path: Path, body: str):
+    (tmp_path / "manifests").mkdir(exist_ok=True)
+    (tmp_path / "manifests" / "cf.yaml").write_text(_REF_MANIFEST)
+    return _load(tmp_path, body, manifests=("app",))
+
+
+def test_a_ref_in_a_destination_and_a_producer_entry_reaches_them_as_plain_data(
+    tmp_path, monkeypatch
+) -> None:
+    """A `$ref` gives the value as written: the config's own strings are
+    expanded, a value read through a `$ref` is not."""
+    monkeypatch.setenv("KM_TEST_HOST", "expanded")
+    cfg = _ref_project(
+        tmp_path,
+        _target(
+            "      - producer: aws_iam\n"
+            "        aws_profile: {$ref: 'manifests/cf.yaml#/secrets/token'}\n"
+            "      - publisher: x\n        envs: [dev]\n"
+            "        host: $KM_TEST_HOST\n"
+            "        token: {$ref: 'manifests/cf.yaml#/secrets/token'}\n"
+            "        all: {$ref: 'manifests/cf.yaml#/secrets'}\n"
+        ),
+    )
+    (dest,) = cfg.targets["t"].destinations
+    assert dest.config["host"] == "expanded"
+    assert dest.config["token"] == "has $KM_TEST_HOST inside"
+    assert dest.config["all"]["token"] == "has $KM_TEST_HOST inside"
+    assert cfg.producers == {"aws_iam": {"aws_profile": "has $KM_TEST_HOST inside"}}
+
+
+def test_a_ref_outside_targets_resolves_at_load(tmp_path) -> None:
+    (tmp_path / "manifests").mkdir()
+    (tmp_path / "manifests" / "layout.yaml").write_text("notes: {envs: [dev, prod]}\n")
+    cfg = _load(
+        tmp_path,
+        "environments: {$ref: 'manifests/layout.yaml#/notes/envs'}\n",
+        manifests=("app",),
+    )
+    assert cfg.environments == ["dev", "prod"]
+
+
+def test_a_ref_outside_targets_that_does_not_resolve_fails_the_load(tmp_path, capsys) -> None:
+    with pytest.raises(SystemExit) as e:
+        _ref_project(tmp_path, "environments: {$ref: 'manifests/cf.yaml#/nope'}\n")
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert "cannot read `config.yaml#/environments`" in err and "has no `nope`" in err
+    assert "has $KM_TEST_HOST" not in err
+
+
+def test_a_ref_that_does_not_resolve_fails_only_the_target_that_has_it(tmp_path, capsys) -> None:
+    """Like an unset variable: another target still loads, and the target
+    fails when a command names it, with the reference and no value."""
+    body = (
+        "environments: [dev]\ntargets:\n"
+        "  good:\n    manifests: [app]\n    destinations:\n"
+        "      - publisher: x\n        envs: [dev]\n"
+        "  bad:\n    manifests: [app]\n    destinations:\n"
+        "      - publisher: x\n        envs: [dev]\n"
+        "        token: {$ref: 'manifests/cf.yaml#/secrets/nope'}\n"
+    )
+    cfg = _ref_project(tmp_path, body)
+    assert [d.publisher for d in cfg.target("good").destinations] == ["x"]
+    with pytest.raises(SystemExit) as e:
+        cfg.target("bad")
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert (
+        "target 'bad': RefError: cannot read `config.yaml#/targets/bad/destinations/0/token`" in err
+    )
+    assert "`manifests/cf.yaml#/secrets` has no `nope`" in err
+    assert "has $KM_TEST_HOST" not in err
+
+
+def test_targets_may_be_a_ref(tmp_path) -> None:
+    (tmp_path / "manifests").mkdir()
+    (tmp_path / "manifests" / "t.yaml").write_text(
+        "notes:\n  targets:\n    t:\n      manifests: [app]\n"
+        "      destinations: [{publisher: x, envs: [dev], host: $NOT_EXPANDED}]\n"
+    )
+    cfg = _load(
+        tmp_path,
+        "environments: [dev]\ntargets: {$ref: 'manifests/t.yaml#/notes/targets'}\n",
+        manifests=("app",),
+    )
+    assert cfg.targets["t"].destinations[0].config == {"host": "$NOT_EXPANDED"}

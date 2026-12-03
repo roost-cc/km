@@ -1,10 +1,13 @@
 """Manifest yaml IO.
 
-The read side (:func:`load_manifest`) parses a manifest, env-expands
-``$VAR`` / ``${VAR}`` references in every string value *except* those
-under ``secrets:``, ``login:`` and ``notes:`` (operator-controlled cells
-that might legitimately contain a literal ``$``), and returns a plain
-dict.
+Every read goes through the project's :class:`km.refs.Loader`. The read
+side (:func:`load_manifest`) parses a manifest, env-expands ``$VAR`` /
+``${VAR}`` references in every string value *except* those under
+``secrets:``, ``login:`` and ``notes:`` (operator-controlled cells that
+might legitimately contain a literal ``$``), then follows every ``$ref``
+and returns a plain dict. A value read through a ``$ref`` is never
+expanded (F-177 D8). :func:`read_raw` reads a manifest with no
+expansion.
 
 :func:`effective_login` resolves a manifest's ``login:`` (inline, or
 ``from: <slug>`` naming another manifest's) into the mapping ``km login``,
@@ -23,17 +26,14 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import yaml
 
 from km import refs
 from km._envexpand import expand as _expand_env_vars
-from km.errors import load_yaml
-from km.manifest import is_slug, manifest_path
-
-if TYPE_CHECKING:
-    from km.targets import TargetValues
+from km.errors import describe_error
+from km.manifest import is_slug, manifest_path, read_manifest
 
 # Top-level manifest keys whose sub-trees are NOT env-expanded. These
 # hold operator-controlled values where a literal ``$`` could be
@@ -52,24 +52,28 @@ LOGIN_KEYS = frozenset({"url", "id", "mfa", *LOGIN_SECRET_KEYS})
 _LAST_ROTATED_DEFAULT = object()
 
 
-def load_manifest(path: Path) -> dict | None:
-    """Read + parse a manifest yaml, env-expanding non-secret cells.
+def load_manifest(loader: refs.Loader, path: Path) -> dict | None:
+    """Read + parse a manifest yaml through ``loader``, env-expanding
+    non-secret cells and then following every ``$ref``.
 
     Returns ``None`` for empty files or non-mapping top levels. Yaml
-    parse errors propagate as :class:`yaml.YAMLError`. Undefined env
-    vars exit with status 2 (consistent with the config loader).
+    parse errors propagate as :class:`yaml.YAMLError`, and a ``$ref`` km
+    cannot follow as :class:`km.refs.RefError`. Undefined env vars exit
+    with status 2 (consistent with the config loader).
     """
-    raw = path.read_text(encoding="utf-8")
-    parsed = load_yaml(yaml.safe_load, raw)
-    if parsed is None or not isinstance(parsed, dict):
+    file = loader.file(path)
+    parsed = file.written()
+    if not isinstance(parsed, dict):
         return None
-    return _expand_env_vars(parsed, f"manifest {path}", skip_keys=_NO_EXPAND_KEYS)
+    data = file.resolve(_expand_env_vars(parsed, f"manifest {path}", skip_keys=_NO_EXPAND_KEYS))
+    return data if isinstance(data, dict) else None
 
 
-def read_raw(path: Path) -> dict | None:
-    """The manifest's yaml mapping as written (no env expansion), or None."""
+def read_raw(loader: refs.Loader, path: Path) -> dict | None:
+    """:func:`km.manifest.read_manifest`, or None when the file does not
+    load or is not a mapping. A ``$ref`` km cannot follow raises :class:`km.refs.RefError`."""
     try:
-        data = load_yaml(yaml.safe_load, path.read_text(encoding="utf-8"))
+        data = read_manifest(loader, path)
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return None
     return data if isinstance(data, dict) else None
@@ -85,34 +89,6 @@ def parse_secret_ref(raw: Any) -> tuple[str, str]:
     if not sep or not is_slug(slug) or not secret or ":" in secret:
         raise ValueError(f"expected `<manifest slug>:<secret>` (got {raw!r})")
     return slug, secret
-
-
-def read_secret_ref(manifests_dir: Path, ref: tuple[str, str], target: TargetValues | None) -> str:
-    """The value of the secret ``ref`` names: ``secrets.<secret>`` of
-    ``<manifests_dir>/<slug>.yaml`` as written (no env expansion, like
-    ``login.from``), with ``target``'s per-target values for that slug
-    laid over it. Raises :class:`ValueError` naming the reference, never
-    a value, when the manifest is absent, the manifest does not declare
-    the secret (a per-target value alone does not declare it), or the
-    value is empty or not a string or number."""
-    slug, secret = ref
-    label = f"`{slug}:{secret}`"
-    path = manifest_path(manifests_dir, slug)
-    data = None if path is None else read_raw(path)
-    if data is None:
-        raise ValueError(f"{label} names no manifest")
-    secrets = data.get("secrets")
-    secrets = dict(secrets) if isinstance(secrets, Mapping) else {}
-    if secret not in secrets:
-        raise ValueError(f"{label} names no secret of manifest `{slug}`")
-    if target is not None:
-        secrets, _ = target.overlay(slug, secrets)
-    value = secrets[secret]
-    if value is None or value == "":
-        raise ValueError(f"{label} is empty")
-    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-        raise ValueError(f"{label} is not a string or number")
-    return str(value)
 
 
 def _inline_login_errors(login: Mapping, secrets: Any) -> list[str]:
@@ -145,7 +121,7 @@ def _inline_login_errors(login: Mapping, secrets: Any) -> list[str]:
     return errors
 
 
-def login_errors(parsed: Mapping[str, Any], manifests_dir: Path) -> list[str]:
+def login_errors(parsed: Mapping[str, Any], manifests_dir: Path, loader: refs.Loader) -> list[str]:
     """Schema errors of the manifest's ``account:``, ``login:`` and
     ``notes:`` blocks (F-56 D2). An empty list means the shapes are good.
 
@@ -157,11 +133,11 @@ def login_errors(parsed: Mapping[str, Any], manifests_dir: Path) -> list[str]:
     ``notes:`` is a mapping km never reads.
     Messages name keys, never values.
     """
-    return _resolve_login(parsed, manifests_dir)[0]
+    return _resolve_login(parsed, manifests_dir, loader)[0]
 
 
 def _resolve_login(
-    parsed: Mapping[str, Any], manifests_dir: Path
+    parsed: Mapping[str, Any], manifests_dir: Path, loader: refs.Loader
 ) -> tuple[list[str], Mapping | None, Mapping]:
     """``(errors, login, source)``: the errors of :func:`login_errors`,
     the inline ``login:`` they checked (``None`` when there is none) and
@@ -187,7 +163,10 @@ def _resolve_login(
     ref_path = manifest_path(manifests_dir, ref)
     if ref_path is None:
         return [*errors, "`login.from` names no manifest"], None, parsed
-    referenced = read_raw(ref_path)
+    try:
+        referenced = read_raw(loader, ref_path)
+    except refs.RefError as err:
+        return [*errors, f"`login.from`: {describe_error(err)}"], None, parsed
     ref_login = None if referenced is None else referenced.get("login")
     if not isinstance(ref_login, Mapping):
         return (
@@ -210,7 +189,9 @@ def _resolve_login(
     return errors, ref_login, referenced
 
 
-def effective_login(parsed: Mapping[str, Any], manifests_dir: Path) -> dict | None:
+def effective_login(
+    parsed: Mapping[str, Any], manifests_dir: Path, loader: refs.Loader
+) -> dict | None:
     """The manifest's effective login: its inline ``login:`` (or, with
     ``from``, the named manifest's inline ``login:``) plus ``password``
     from that same manifest's ``secrets.password`` when it is a string.
@@ -224,7 +205,7 @@ def effective_login(parsed: Mapping[str, Any], manifests_dir: Path) -> dict | No
     referenced login. The referenced manifest is read as written, with
     no env expansion, like ``login:`` itself.
     """
-    errors, login, source = _resolve_login(parsed, manifests_dir)
+    errors, login, source = _resolve_login(parsed, manifests_dir, loader)
     if errors:
         raise ValueError("; ".join(errors))
     if login is None:
@@ -240,6 +221,7 @@ def effective_login(parsed: Mapping[str, Any], manifests_dir: Path) -> dict | No
 
 
 def write_secrets(
+    loader: refs.Loader,
     manifest_path: Path,
     group_name: str,
     name_to_value: dict[str, str],
@@ -248,7 +230,8 @@ def write_secrets(
     last_rotated: Any = _LAST_ROTATED_DEFAULT,
 ) -> None:
     """Update the manifest's ``secrets:`` block and ``last_rotated``, in
-    one :meth:`km.refs.File.write`.
+    one :meth:`km.refs.File.write` of ``loader``'s file object, so a later
+    read through ``loader`` sees the new values.
 
     - Each key in ``name_to_value`` lands at the top-level ``secrets:``
       mapping (creating the block if absent).
@@ -282,7 +265,7 @@ def write_secrets(
     def check(data: Any) -> None:
         _check_secrets_write(manifest_path, data, group_name, remove)
 
-    refs.Loader(manifest_path.parent).file(manifest_path.name).write(changes, check=check)
+    loader.file(manifest_path).write(changes, check=check)
 
 
 def _check_secrets_write(manifest_path: Path, data: Any, group_name: str, remove: set[str]) -> None:

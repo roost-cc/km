@@ -47,9 +47,10 @@ def test_integer_mode_survives_the_write(tmp_path: Path, writer: str, mode: int)
 
 def _write_manifest(path: Path) -> str:
     from km.manifest_io import write_secrets
+    from km.refs import Loader
 
     path.write_text('secrets:\n  key: ""\nrotation:\n  groups:\n    g: {}\n')
-    write_secrets(path, "g", {"key": "new"})
+    write_secrets(Loader(path.parent), path, "g", {"key": "new"})
     return 'key: "new"'
 
 

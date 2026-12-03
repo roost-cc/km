@@ -983,3 +983,21 @@ def test_collect_pairs_store_and_manifest_values_on_differs(files: Path) -> None
     row = next(e for e in result.entries if e.local_name == "as_token")
     assert (row.value, row.manifest_value) == ("old_as", "new_as")
     assert row.store_address == f"{files}/synapse/roost-bot.dev.yaml:$.as_token"
+
+
+def test_publish_reads_a_ref_in_secrets_and_publishers_as_plain_data(tmp_path: Path) -> None:
+    """F-177 D3: a `$ref` in a manifest's `secrets:` or `publishers:` block
+    reaches the publisher as the plain data it names."""
+    proj, out, _marker = _project(
+        tmp_path,
+        {"s": "a: old\nb: old\n"},
+        {
+            "a": "service: a\nsecrets:\n  a: {$ref: '../shared.yaml#/a'}\n  b: own\n"
+            "publishers: {$ref: '../shared.yaml#/publishers'}\n" + _GROUP + "        - name: b\n",
+        },
+    )
+    (proj / "shared.yaml").write_text(
+        "a: from-shared\npublishers:\n  yaml_file:\n    dev:\n      a: s:$.a\n      b: s:$.b\n"
+    )
+    assert _run_publish(proj) == 0
+    assert (out / "s.dev.yaml").read_text() == "a: from-shared\nb: own\n"

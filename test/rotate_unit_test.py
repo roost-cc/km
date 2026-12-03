@@ -768,3 +768,44 @@ def test_rotate_cannot_remove_named_login_secret(tmp_path: Path, capsys) -> None
     assert rc != 0
     assert manifest.read_text() == text
     assert "cannot remove the secret named by" in capsys.readouterr().err
+
+
+def test_rotate_reads_a_ref_in_secrets_and_publishers_as_plain_data(tmp_path: Path) -> None:
+    """F-177 D3: the producer gets a `$ref` in `secrets:` or `publishers:`
+    as the plain data it names; the rotated secret is written as a value."""
+    proj = _make_project(tmp_path)
+    (proj / "producers").mkdir()
+    (proj / "producers" / "copying.py").write_text(
+        "from km.producers.contract import Producer, Secret\n"
+        "class Copying(Producer):\n"
+        "    def produce(self, entries, ctx):\n"
+        "        path = ctx.manifest['publishers']['infisical']['dev']['copy']\n"
+        "        return [Secret('copy', ctx.current_secrets['shared'] + '|' + path)]\n"
+    )
+    (proj / "shared.yaml").write_text(
+        "s: FROM-SHARED\npublishers:\n  infisical:\n    dev:\n      copy: /keys/copy\n"
+    )
+    manifest = proj / "manifests" / "keys.yaml"
+    manifest.write_text(
+        "service: keys\n"
+        "secrets:\n"
+        "  shared: {$ref: '../shared.yaml#/s'}\n"
+        "  copy: OLD\n"
+        "publishers: {$ref: '../shared.yaml#/publishers'}\n"
+        "rotation:\n"
+        "  runbook: r.md\n"
+        "  groups:\n"
+        "    keys:\n"
+        "      max_age_days: 30\n"
+        "      producer: copying\n"
+        "      secrets:\n"
+        "        - name: copy\n"
+    )
+    rc = _rotate.run(_make_args(slug="keys", config=str(_config_path(proj)), force="keys"))
+    assert rc == 0
+    written = yaml.safe_load(manifest.read_text())
+    assert written["secrets"] == {
+        "shared": {"$ref": "../shared.yaml#/s"},
+        "copy": "FROM-SHARED|/keys/copy",
+    }
+    assert written["publishers"] == {"$ref": "../shared.yaml#/publishers"}

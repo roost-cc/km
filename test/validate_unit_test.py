@@ -702,3 +702,165 @@ def test_cloudflare_worker_section_checked_without_a_destination(tmp_path: Path)
     assert len(errs) == 1, errs
     assert "cloudflare_worker" in errs[0]
     assert "<worker>/<VARIABLE>" in errs[0]
+
+
+# ---------- $ref (F-177 D3, D10) ----------
+
+_SHARED = "secrets:\n  s: SHARED-SECRET\n"
+
+_REF_MANIFEST = (
+    "service: x\n"
+    "secrets:\n  k: {k}\n  shared: {{$ref: '../shared/values.yaml#/secrets/s'}}\n"
+    "publishers:\n  yaml_file:\n    dev:\n      k: s:$.k\n      shared: s:$.shared\n"
+    "rotation:\n  runbook: r.md\n  groups:\n    g:\n      max_age_days: 0\n"
+    "      producer: static\n      secrets:\n        - name: k\n"
+)
+
+
+def _validate_refs(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    manifest: str,
+    *,
+    extra_destination: str = "",
+    other_target: str = "",
+) -> tuple[int, str]:
+    """`km validate local` on a project whose `local` target lists
+    manifest ``x`` (text ``manifest``) and writes ``s`` through yaml_file;
+    ``shared/values.yaml`` holds `SHARED-SECRET`. Gives the rc and the
+    output."""
+    import argparse
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, x=manifest)
+    (proj.dir / "shared").mkdir()
+    (proj.dir / "shared" / "values.yaml").write_text(_SHARED)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "s.dev.yaml").write_text("k: v\nshared: SHARED-SECRET\n")
+    (proj.dir / "config.yaml").write_text(
+        "schema: 1\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
+        "    destinations:\n      - publisher: yaml_file\n        envs: [dev]\n"
+        f"        files:\n          s: {out_dir}/s.{{env}}.yaml\n{extra_destination}{other_target}"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=["dev"],
+            json=False,
+            verbose=False,
+            schema_only=False,
+        )
+    )
+    captured = capsys.readouterr()
+    return rc, captured.out + captured.err
+
+
+def test_validate_reads_a_ref_in_secrets_and_publishers_as_plain_data(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """The ref'd secret is compared with the store as plain data, and a
+    `publishers:` block that is a `$ref` is checked like a written one."""
+    manifest = _REF_MANIFEST.format(k="v").replace(
+        "publishers:\n  yaml_file:\n    dev:\n      k: s:$.k\n      shared: s:$.shared\n",
+        "publishers: {$ref: '#/notes/publishers'}\n"
+        "notes:\n  publishers:\n    yaml_file:\n      dev:\n"
+        "        k: s:$.k\n        shared: s:$.shared\n",
+    )
+    rc, out = _validate_refs(tmp_path, monkeypatch, capsys, manifest)
+    assert rc == 0, out
+    assert "SHARED-SECRET" not in out
+
+
+def test_validate_reports_every_ref_that_does_not_resolve(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    manifest = _REF_MANIFEST.format(k="v").replace(
+        "#/secrets/s'}", "#/secrets/nope'}\n  other: {$ref: 'absent.yaml#/x'}"
+    )
+    rc, out = _validate_refs(tmp_path, monkeypatch, capsys, manifest)
+    assert rc == 1, out
+    lines = [line.strip() for line in out.splitlines()]
+    assert (
+        "manifests/x.yaml: RefError: cannot read `manifests/x.yaml#/secrets/shared` through "
+        "`manifests/x.yaml#/secrets/shared` ($ref: ../shared/values.yaml#/secrets/nope): "
+        "`shared/values.yaml#/secrets` has no `nope`"
+    ) in lines
+    assert any(
+        line.startswith("manifests/x.yaml: RefError: cannot read `manifests/x.yaml#/secrets/other`")
+        and "cannot load `manifests/absent.yaml`" in line
+        for line in lines
+    ), out
+    assert "SHARED-SECRET" not in out
+
+
+def test_validate_reports_a_ref_as_a_mapping_key(tmp_path: Path, monkeypatch, capsys) -> None:
+    manifest = _REF_MANIFEST.format(k="v") + "notes:\n  ? {$ref: '#/secrets/k'}\n  : v\n"
+    rc, out = _validate_refs(tmp_path, monkeypatch, capsys, manifest)
+    assert rc == 1, out
+    assert (
+        "manifests/x.yaml: `manifests/x.yaml#/notes` has a `$ref` as a key; a `$ref` is a value"
+    ) in [line.strip() for line in out.splitlines()]
+
+
+def test_validate_reports_a_ref_at_a_secret_of_a_rotation_group(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    manifest = _REF_MANIFEST.format(k="{$ref: '#/secrets/shared'}")
+    rc, out = _validate_refs(tmp_path, monkeypatch, capsys, manifest)
+    assert rc == 1, out
+    assert (
+        "manifests/x.yaml: group 'g' rotates 'k': RefError: cannot write "
+        "`manifests/x.yaml#/secrets/k`: `manifests/x.yaml#/secrets/k` is a reference "
+        "($ref: #/secrets/shared), and km never writes through one"
+    ) in [line.strip() for line in out.splitlines()]
+    assert "SHARED-SECRET" not in out
+
+
+def test_validate_refuses_a_ref_at_schema(tmp_path: Path, monkeypatch, capsys) -> None:
+    import argparse
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    (proj.dir / "config.yaml").write_text("schema: {$ref: 'shared.yaml#/schema'}\n")
+    with pytest.raises(SystemExit) as e:
+        _validate.run(argparse.Namespace(config=str(proj.dir / "config.yaml"), target="local"))
+    assert e.value.code == 2
+    assert "`config.yaml#/schema` is a `$ref`" in capsys.readouterr().err
+
+
+def test_validate_reports_every_ref_of_the_target_in_the_config(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """The target's own references that do not resolve are reported, each
+    naming the file and pointer; another target's are not checked."""
+    extra = (
+        "      - publisher: cloudflare_worker\n        envs: [dev]\n"
+        "        account_id: {$ref: 'shared/values.yaml#/nope'}\n"
+        "        api_token: {$ref: 'shared/values.yaml#/secrets/absent'}\n"
+    )
+    other = (
+        "  other:\n    manifests: [x]\n    destinations:\n"
+        "      - publisher: yaml_file\n        envs: [dev]\n"
+        "        files: {$ref: 'shared/missing.yaml#/files'}\n"
+    )
+    rc, out = _validate_refs(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        _REF_MANIFEST.format(k="v"),
+        extra_destination=extra,
+        other_target=other,
+    )
+    assert rc == 1, out
+    lines = [line.strip() for line in out.splitlines() if line.startswith("  config.yaml: ")]
+    assert len(lines) == 2, out
+    assert "cannot read `config.yaml#/targets/local/destinations/1/account_id`" in lines[0]
+    assert "cannot read `config.yaml#/targets/local/destinations/1/api_token`" in lines[1]
+    assert "missing.yaml" not in out and "SHARED-SECRET" not in out

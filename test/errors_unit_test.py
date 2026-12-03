@@ -104,12 +104,17 @@ def test_load_yaml_passes_a_yaml_error_unchanged(lib):
 # Every function in km that loads a YAML file, called on the file `path`.
 _LOAD_SITES = {
     "config.load": config.load,
-    "manifest._read_manifest_file": manifest._read_manifest_file,
-    "manifest_io.load_manifest": manifest_io.load_manifest,
-    "manifest_io.read_raw": manifest_io.read_raw,
-    "manifest_io.write_secrets": lambda path: manifest_io.write_secrets(path, "g", {"k": "v"}),
+    "manifest.read_manifest": lambda path: manifest.read_manifest(refs.Loader(path.parent), path),
+    "manifest_io.load_manifest": lambda path: manifest_io.load_manifest(
+        refs.Loader(path.parent), path
+    ),
+    "manifest_io.read_raw": lambda path: manifest_io.read_raw(refs.Loader(path.parent), path),
+    "manifest_io.write_secrets": lambda path: manifest_io.write_secrets(
+        refs.Loader(path.parent), path, "g", {"k": "v"}
+    ),
     "postgresql._read_login_file": lambda path: postgresql._read_login_file("dev", str(path)),
     "refs.File.read": lambda path: refs.Loader(path.parent).file(path.name).read("/k"),
+    "refs.File.problems": lambda path: refs.Loader(path.parent).file(path.name).problems(),
     "refs.File.write": lambda path: refs.Loader(path.parent).file(path.name).write({"/k": "v"}),
     "targets.load": lambda path: targets.load(path.parent, ".", path.stem),
     "yaml_file._load": yaml_file._load,
@@ -138,7 +143,15 @@ def test_a_yaml_load_failure_that_is_not_a_yaml_error_prints_no_value(
         assert "YAMLLoadError" in out
 
 
-_YAML_LOAD_FUNCS = {"load", "load_all", "safe_load", "safe_load_all", "full_load", "unsafe_load"}
+_YAML_LOAD_FUNCS = {
+    "load",
+    "load_all",
+    "safe_load",
+    "safe_load_all",
+    "full_load",
+    "unsafe_load",
+    "compose",
+}
 
 
 def _direct_yaml_loads(source: str) -> list[int]:
@@ -173,6 +186,7 @@ def test_no_km_module_loads_yaml_except_through_load_yaml():
     [
         ("yaml.safe_load(text)", [1]),
         ("yaml.load(f)", [1]),
+        ("yaml.compose(text)", [1]),
         ('YAML(typ="safe").load(text)', [1]),
         ("load_yaml(yaml.safe_load, text)", []),
         ("load_yaml(yaml.load, text)", []),

@@ -32,6 +32,7 @@ from typing import Any
 
 import yaml
 
+from km import refs
 from km.commands._manifests import project_manifests, resolve_slug
 from km.config import load as load_config
 from km.config import resolve_config_path
@@ -171,12 +172,14 @@ def _rotate_one_manifest(
     skip_producers: frozenset[str] = frozenset(),
 ) -> tuple[int, int]:
     """Run every due group in one manifest. Returns (rotated, failed) counts."""
-    parsed = load_manifest(manifest_path)
+    parsed = load_manifest(cfg.loader, manifest_path)
     if parsed is None:
         sys.stderr.write(f"error: {manifest_path}: top-level must be a mapping\n")
         return (0, 1)
     try:
-        login = effective_login(parsed, (project.dir / cfg.directories.manifests).resolve())
+        login = effective_login(
+            parsed, (project.dir / cfg.directories.manifests).resolve(), cfg.loader
+        )
     except ValueError as err:
         sys.stderr.write(f"error: {manifest_path}: {describe_error(err)}\n")
         return (0, 1)
@@ -287,6 +290,7 @@ def _rotate_one_manifest(
 
         try:
             write_secrets(
+                cfg.loader,
                 manifest_path,
                 gname,
                 name_to_value,
@@ -322,11 +326,11 @@ def _normalize_produce_result(raw: Any) -> ProduceResult | None:
     return None
 
 
-def _load_or_report(path: Path) -> tuple[bool, dict | None]:
-    """``(True, load_manifest(path))``; on a read or parse error, print the
-    error and give ``(False, None)``."""
+def _load_or_report(loader: refs.Loader, path: Path) -> tuple[bool, dict | None]:
+    """``(True, load_manifest(loader, path))``; on a read or parse error,
+    print the error and give ``(False, None)``."""
     try:
-        return True, load_manifest(path)
+        return True, load_manifest(loader, path)
     except yaml.YAMLError as e:
         sys.stderr.write(f"error: {path}: yaml parse error: {describe_error(e)}\n")
     except (FileNotFoundError, ValueError) as e:
@@ -339,7 +343,7 @@ def _run_single(args: argparse.Namespace) -> int:
     project = load_project(cfg.project_dir)
     manifest_path = resolve_slug(project, cfg, args.slug)
 
-    loaded, parsed = _load_or_report(manifest_path)
+    loaded, parsed = _load_or_report(cfg.loader, manifest_path)
     if not loaded:
         return 2
     if parsed is None:
@@ -389,7 +393,7 @@ def _run_batch(args: argparse.Namespace) -> int:
     total_rotated = 0
     total_failed = 0
     for f in files:
-        loaded, parsed = _load_or_report(f)
+        loaded, parsed = _load_or_report(cfg.loader, f)
         if not loaded:
             total_failed += 1
             continue

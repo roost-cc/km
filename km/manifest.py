@@ -45,7 +45,8 @@ from typing import Any
 
 import yaml
 
-from km.errors import describe_error, load_yaml
+from km import refs
+from km.errors import describe_error
 
 TEMPLATE_FILENAMES = frozenset({"_template.yaml"})
 
@@ -187,12 +188,13 @@ def enumerate_secret_addresses(
     return out
 
 
-def _read_manifest_file(file_path: Path) -> dict | None:
-    raw = file_path.read_text(encoding="utf-8")
-    parsed = load_yaml(yaml.safe_load, raw)
-    if parsed is None or not isinstance(parsed, dict):
-        return None
-    return parsed
+def read_manifest(loader: refs.Loader, path: Path) -> Any:
+    """The manifest's data through ``loader``, with no env expansion and
+    every ``$ref`` followed. The file's own load errors propagate as
+    :meth:`km.refs.File.written` gives them, and a ``$ref`` km cannot
+    follow as :class:`km.refs.RefError`."""
+    file = loader.file(path)
+    return file.resolve(file.written())
 
 
 def _iter_yaml_files(project_dir: Path) -> Iterable[Path]:
@@ -208,12 +210,13 @@ def _load_project(project_dir: Path, project_name: str) -> list[ManifestEntry]:
         raise NotADirectoryError(f"project path is not a directory: {project_dir}")
 
     out: list[ManifestEntry] = []
+    loader = refs.Loader(project_dir)
     for file_path in _iter_yaml_files(project_dir):
         try:
-            parsed = _read_manifest_file(file_path)
+            parsed = read_manifest(loader, file_path)
         except yaml.YAMLError as e:
             raise ValueError(f"failed to parse {file_path}: {describe_error(e)}") from e
-        if parsed is None:
+        if not isinstance(parsed, dict):
             continue
 
         upstream = file_path.stem

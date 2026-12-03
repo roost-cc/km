@@ -5,16 +5,15 @@ Destination configuration (a ``targets.<target>`` entry)::
     - publisher: cloudflare_worker
       envs: [prod]
       account_id: c10318540b7aba8e13f5836e5390862c
-      api_token: cloudflare-workers:api_token
+      api_token: { $ref: "manifests/cloudflare-workers.yaml#/secrets/api_token" }
 
 ``account_id`` is the Cloudflare account that owns the Workers.
-``api_token`` is a ``<manifest slug>:<secret>`` reference to the API
-token km calls Cloudflare with (an account-owned token with
-``Workers Scripts:Edit``). km reads it from that manifest, which must
-declare it, with the target's per-target values laid over it. The
-manifest need not be in the target's ``manifests:``, unless the target
-gives the token a per-target value: ``km publish`` rejects a per-target
-value for a manifest the target does not list.
+``api_token`` is the API token km calls Cloudflare with (an account-owned
+token with ``Workers Scripts:Edit``), a string. A ``$ref`` gives it the
+value of a manifest's secret (F-177 D1); km follows it when it loads the
+config, and the manifest need not be in the target's ``manifests:``.
+:func:`check_config` refuses the retired ``<manifest slug>:<secret>``
+string at load.
 
 Manifest section shape (env-parent): each env maps a local secret name
 to the address ``<worker>/<VARIABLE>``::
@@ -53,7 +52,6 @@ import httpx
 
 from km.errors import describe_error
 from km.http_auth import header_token
-from km.manifest_io import parse_secret_ref, read_secret_ref
 from km.publishers import (
     CollectedEntry,
     CollectResult,
@@ -65,6 +63,7 @@ from km.publishers import (
 
 API_BASE = "https://api.cloudflare.com/client/v4"
 _KNOWN_KEYS = frozenset({"account_id", "api_token"})
+_TOKEN_REF = '`api_token: { $ref: "manifests/<slug>.yaml#/secrets/<secret>" }`'
 
 
 def _is_segment(value: Any) -> bool:
@@ -87,6 +86,36 @@ def _split_address(addr: Any) -> tuple[str, str] | None:
         return None
     worker, _, var = addr.partition("/")
     return (worker, var) if _is_segment(worker) and var else None
+
+
+def check_config(config: Mapping[str, Any]) -> None:
+    """Raise :class:`ValueError` when ``config`` is not a valid destination
+    configuration. ``km.config`` runs it at load, so a bad destination
+    fails the load rather than the run. No message holds the token."""
+    unknown = sorted(str(k) for k in set(config) - _KNOWN_KEYS)
+    if unknown:
+        raise ValueError(
+            f"cloudflare_worker publisher: config.{', config.'.join(unknown)}: unknown key "
+            f"(known: {', '.join(sorted(_KNOWN_KEYS))})"
+        )
+    if not _is_segment(config.get("account_id")):
+        raise ValueError(
+            "cloudflare_worker publisher: config.account_id is required "
+            "(non-empty string, not `.` or `..`)"
+        )
+    token = config.get("api_token")
+    if not isinstance(token, str) or not token:
+        raise ValueError(
+            "cloudflare_worker publisher: config.api_token is required (a non-empty string, "
+            f"usually {_TOKEN_REF})"
+        )
+    # A Cloudflare API token holds no `:`, and the retired reference
+    # `<manifest slug>:<secret>` always holds one.
+    if ":" in token:
+        raise ValueError(
+            "cloudflare_worker publisher: config.api_token holds a `:`; the "
+            f"`<manifest slug>:<secret>` form is retired: write {_TOKEN_REF}"
+        )
 
 
 def _secret_names(worker: str, result: Any) -> set[str]:
@@ -142,64 +171,34 @@ class CloudflareWorkerPublisher(Publisher):
 
     def __init__(self, config: Mapping[str, Any]) -> None:
         super().__init__(config)
-        unknown = sorted(str(k) for k in set(config) - _KNOWN_KEYS)
-        if unknown:
-            raise ValueError(
-                f"cloudflare_worker publisher: config.{', config.'.join(unknown)}: unknown key "
-                f"(known: {', '.join(sorted(_KNOWN_KEYS))})"
-            )
-        account_id = config.get("account_id")
-        if not _is_segment(account_id):
-            raise ValueError(
-                "cloudflare_worker publisher: config.account_id is required "
-                "(non-empty string, not `.` or `..`)"
-            )
-        try:
-            token_ref = parse_secret_ref(config.get("api_token"))
-        except ValueError as err:
-            raise ValueError(
-                f"cloudflare_worker publisher: config.api_token {describe_error(err)}"
-            ) from err
-        self._account_id: str | None = account_id
-        self._token_ref: tuple[str, str] | None = token_ref
+        check_config(config)
+        self._account_id: str | None = config["account_id"]
+        self._api_token: str | None = config["api_token"]
         self._client: httpx.Client | None = None
-        self._sent_token: str | None = None
-        self._manifests_dir: Path | None = None
         self._collisions: dict[str, dict[str, str]] = {}
 
     @classmethod
     def schema_instance(cls) -> CloudflareWorkerPublisher:
         """An instance with no destination, good for :meth:`validate` only."""
         inst = cls.__new__(cls)
-        inst._account_id = inst._token_ref = None
-        inst._client = inst._sent_token = inst._manifests_dir = None
+        inst._account_id = inst._api_token = None
+        inst._client = None
         inst._collisions = {}
         return inst
-
-    def bind_config(self, cfg: Any) -> None:
-        self._manifests_dir = cfg.project_dir / cfg.directories.manifests
 
     # --- HTTP ---
 
     def _token(self) -> str:
-        """The API token; RuntimeError naming the reference, never the
-        token, unless it resolves to visible ASCII (the only text an HTTP
-        header carries unchanged)."""
-        try:
-            token = read_secret_ref(self._manifests_dir, self._token_ref, self.target_values)
-        except ValueError as err:
-            raise RuntimeError(
-                f"cloudflare_worker publisher: api_token {describe_error(err)}"
-            ) from err
-        slug, secret = self._token_ref
-        return header_token(token, f"cloudflare_worker publisher: api_token `{slug}:{secret}`")
+        """The API token; RuntimeError naming the key, never the token,
+        unless it is visible ASCII (the only text an HTTP header carries
+        unchanged)."""
+        return header_token(self._api_token, "cloudflare_worker publisher: config.api_token")
 
     def _http(self) -> httpx.Client:
         if self._client is None:
-            self._sent_token = self._token()
             self._client = httpx.Client(
                 base_url=API_BASE,
-                headers={"Authorization": f"Bearer {self._sent_token}"},
+                headers={"Authorization": f"Bearer {self._token()}"},
                 timeout=30.0,
             )
         return self._client
@@ -243,11 +242,11 @@ class CloudflareWorkerPublisher(Publisher):
         )
 
     def _redact(self, text: str, json: Mapping[str, Any] | None) -> str:
-        """``text`` with the token sent and the value in ``json`` replaced,
+        """``text`` with the token and the value in ``json`` replaced,
         each as written and JSON-escaped, longest form first."""
         forms = {
             form
-            for secret in (self._sent_token, (json or {}).get("text"))
+            for secret in (self._api_token, (json or {}).get("text"))
             if isinstance(secret, str) and secret
             for form in (
                 secret,
@@ -333,7 +332,7 @@ class CloudflareWorkerPublisher(Publisher):
         pairs = _env_pairs(section, env)
         if not pairs:
             return PublishResult(written=0, skipped=0, failed=0)
-        self._token()  # an unresolvable reference fails the dry run too
+        self._token()  # a token km cannot send fails the dry run too
         ok = skipped = failed = 0
         label = manifest_path.name
         for local_name, worker, var in pairs:

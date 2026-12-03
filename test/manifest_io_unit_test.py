@@ -14,10 +14,9 @@ from km.manifest_io import (
     load_manifest,
     login_errors,
     parse_secret_ref,
-    read_secret_ref,
     write_secrets,
 )
-from km.targets import TargetValues
+from km.refs import Loader
 
 SAMPLE_MANIFEST = """# top-level comment
 service: acme
@@ -46,6 +45,7 @@ def test_write_secrets_updates_values_and_last_rotated(tmp_path: Path) -> None:
     manifest.write_text(SAMPLE_MANIFEST)
 
     write_secrets(
+        Loader(manifest.parent),
         manifest,
         "acme-creds",
         {"api_key": "NEW_KEY", "api_secret": "NEW_SECRET"},
@@ -60,7 +60,7 @@ def test_write_secrets_updates_values_and_last_rotated(tmp_path: Path) -> None:
 def test_write_secrets_preserves_top_level_comment(tmp_path: Path) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text(SAMPLE_MANIFEST)
-    write_secrets(manifest, "acme-creds", {"api_key": "NEW"})
+    write_secrets(Loader(manifest.parent), manifest, "acme-creds", {"api_key": "NEW"})
     text = manifest.read_text()
     assert "# top-level comment" in text
 
@@ -68,7 +68,7 @@ def test_write_secrets_preserves_top_level_comment(tmp_path: Path) -> None:
 def test_write_secrets_preserves_inline_comment(tmp_path: Path) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text(SAMPLE_MANIFEST)
-    write_secrets(manifest, "acme-creds", {"api_key": "NEW"})
+    write_secrets(Loader(manifest.parent), manifest, "acme-creds", {"api_key": "NEW"})
     text = manifest.read_text()
     assert "# inline comment" in text
 
@@ -87,7 +87,7 @@ def test_write_secrets_creates_secrets_block_if_absent(tmp_path: Path) -> None:
         "      secrets:\n"
         "        - name: api_key\n"
     )
-    write_secrets(manifest, "g", {"api_key": "VALUE"})
+    write_secrets(Loader(manifest.parent), manifest, "g", {"api_key": "VALUE"})
     data = yaml.safe_load(manifest.read_text())
     assert data["secrets"] == {"api_key": "VALUE"}
 
@@ -95,7 +95,7 @@ def test_write_secrets_creates_secrets_block_if_absent(tmp_path: Path) -> None:
 def test_write_secrets_atomic_no_tmp_left_behind(tmp_path: Path) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text(SAMPLE_MANIFEST)
-    write_secrets(manifest, "acme-creds", {"api_key": "NEW"})
+    write_secrets(Loader(manifest.parent), manifest, "acme-creds", {"api_key": "NEW"})
     assert sorted(p.name for p in tmp_path.iterdir()) == ["acme.yaml"]
 
 
@@ -121,7 +121,7 @@ def test_write_secrets_cleans_up_tmp_on_dump_failure(
     monkeypatch.setattr(mio, "_round_trip_yaml", boom_yaml)
 
     with pytest.raises(RuntimeError, match="disk full"):
-        write_secrets(manifest, "acme-creds", {"api_key": "NEW"})
+        write_secrets(Loader(manifest.parent), manifest, "acme-creds", {"api_key": "NEW"})
     assert sorted(p.name for p in tmp_path.iterdir()) == ["acme.yaml"]
     # Original manifest is untouched.
     assert "OLD_KEY" in manifest.read_text()
@@ -131,14 +131,14 @@ def test_write_secrets_rejects_missing_rotation_block(tmp_path: Path) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text("service: acme\nsecrets:\n  api_key: OLD\n")
     with pytest.raises(ValueError, match="missing `rotation:` block"):
-        write_secrets(manifest, "g", {"api_key": "NEW"})
+        write_secrets(Loader(manifest.parent), manifest, "g", {"api_key": "NEW"})
 
 
 def test_write_secrets_rejects_unknown_group(tmp_path: Path) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text(SAMPLE_MANIFEST)
     with pytest.raises(ValueError, match="rotation.groups\\['nope'\\] is missing"):
-        write_secrets(manifest, "nope", {"api_key": "NEW"})
+        write_secrets(Loader(manifest.parent), manifest, "nope", {"api_key": "NEW"})
 
 
 # ---------- login: and notes: (F-56 D2) ----------
@@ -160,7 +160,7 @@ def _parsed(body: str) -> dict:
 def test_load_manifest_takes_no_accounts_dir(tmp_path: Path) -> None:
     d = _manifests(tmp_path, x="service: x\n")
     with pytest.raises(TypeError):
-        load_manifest(d / "x.yaml", accounts_dir=tmp_path)  # type: ignore[call-arg]
+        load_manifest(Loader(tmp_path), d / "x.yaml", accounts_dir=tmp_path)  # type: ignore[call-arg]
 
 
 def test_load_manifest_leaves_login_and_notes_unexpanded(
@@ -172,17 +172,40 @@ def test_load_manifest_leaves_login_and_notes_unexpanded(
         tmp_path,
         x="service: x\nlogin:\n  id: 'has $FOO inside'\nnotes:\n  hint: '${FOO}'\n",
     )
-    data = load_manifest(d / "x.yaml")
+    data = load_manifest(Loader(tmp_path), d / "x.yaml")
     assert data is not None
     assert data["login"] == {"id": "has $FOO inside"}
     assert data["notes"] == {"hint": "${FOO}"}
 
 
+def test_load_manifest_expands_its_own_values_and_not_those_read_through_a_ref(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F-177 D8: the manifest's own values outside `secrets:`, `login:` and
+    `notes:` are expanded as before; a value read through a `$ref` is
+    as written, wherever the `$ref` is."""
+    monkeypatch.setenv("FOO", "expanded")
+    (tmp_path / "shared.yaml").write_text("host: 'raw $FOO'\nsecret: 'raw $FOO'\n")
+    d = _manifests(
+        tmp_path,
+        x="service: $FOO\n"
+        "publishers:\n  p:\n    dev:\n      own: $FOO\n"
+        "      shared: {$ref: '../shared.yaml#/host'}\n"
+        "secrets:\n  own: $FOO\n  shared: {$ref: '../shared.yaml#/secret'}\n",
+    )
+    data = load_manifest(Loader(tmp_path), d / "x.yaml")
+    assert data == {
+        "service": "expanded",
+        "publishers": {"p": {"dev": {"own": "expanded", "shared": "raw $FOO"}}},
+        "secrets": {"own": "$FOO", "shared": "raw $FOO"},
+    }
+
+
 def test_no_login_is_none_and_valid(tmp_path: Path) -> None:
     d = _manifests(tmp_path)
     parsed = _parsed("service: x\nsecrets:\n  password: pw\n")
-    assert login_errors(parsed, d) == []
-    assert effective_login(parsed, d) is None
+    assert login_errors(parsed, d, Loader(tmp_path)) == []
+    assert effective_login(parsed, d, Loader(tmp_path)) is None
 
 
 def test_inline_login_plus_own_password(tmp_path: Path) -> None:
@@ -190,7 +213,7 @@ def test_inline_login_plus_own_password(tmp_path: Path) -> None:
     parsed = _parsed(
         "login:\n  url: https://x/\n  id: me\n  mfa: ABC\nsecrets:\n  password: pw\n  other: o\n"
     )
-    assert effective_login(parsed, d) == {
+    assert effective_login(parsed, d, Loader(tmp_path)) == {
         "url": "https://x/",
         "id": "me",
         "mfa": "ABC",
@@ -202,15 +225,15 @@ def test_inline_login_plus_own_password(tmp_path: Path) -> None:
 def test_inline_login_any_subset(tmp_path: Path, login: str) -> None:
     d = _manifests(tmp_path)
     parsed = _parsed(f"login: {login}\n")
-    assert login_errors(parsed, d) == []
-    assert effective_login(parsed, d) == parsed["login"]
+    assert login_errors(parsed, d, Loader(tmp_path)) == []
+    assert effective_login(parsed, d, Loader(tmp_path)) == parsed["login"]
 
 
 @pytest.mark.parametrize("password", ["123", "~", "[a]", "{a: b}"])
 def test_non_string_password_is_left_out(tmp_path: Path, password: str) -> None:
     d = _manifests(tmp_path)
     parsed = _parsed(f"login: {{id: me}}\nsecrets:\n  password: {password}\n")
-    assert effective_login(parsed, d) == {"id": "me"}
+    assert effective_login(parsed, d, Loader(tmp_path)) == {"id": "me"}
 
 
 def test_from_reads_the_referenced_login_and_its_password(tmp_path: Path) -> None:
@@ -219,8 +242,8 @@ def test_from_reads_the_referenced_login_and_its_password(tmp_path: Path) -> Non
         apple_user="login:\n  url: https://appleid/\n  id: me\nsecrets:\n  password: theirs\n",
     )
     parsed = _parsed("login:\n  from: apple-user\nsecrets:\n  password: mine\n")
-    assert login_errors(parsed, d) == []
-    assert effective_login(parsed, d) == {
+    assert login_errors(parsed, d, Loader(tmp_path)) == []
+    assert effective_login(parsed, d, Loader(tmp_path)) == {
         "url": "https://appleid/",
         "id": "me",
         "password": "theirs",
@@ -230,7 +253,7 @@ def test_from_reads_the_referenced_login_and_its_password(tmp_path: Path) -> Non
 def test_from_referenced_without_password_has_none(tmp_path: Path) -> None:
     d = _manifests(tmp_path, apple_user="login: {id: me}\n")
     parsed = _parsed("login: {from: apple-user}\nsecrets:\n  password: mine\n")
-    assert effective_login(parsed, d) == {"id": "me"}
+    assert effective_login(parsed, d, Loader(tmp_path)) == {"id": "me"}
 
 
 def test_from_reads_the_referenced_manifest_unexpanded(
@@ -241,7 +264,7 @@ def test_from_reads_the_referenced_manifest_unexpanded(
         tmp_path,
         apple_user="service: $BAR\nlogin: {id: '$BAR'}\nsecrets:\n  password: 'x$BAR'\n",
     )
-    assert effective_login(_parsed("login: {from: apple-user}\n"), d) == {
+    assert effective_login(_parsed("login: {from: apple-user}\n"), d, Loader(tmp_path)) == {
         "id": "$BAR",
         "password": "x$BAR",
     }
@@ -249,11 +272,11 @@ def test_from_reads_the_referenced_manifest_unexpanded(
 
 def test_notes_may_be_empty_and_hold_anything(tmp_path: Path) -> None:
     d = _manifests(tmp_path)
-    assert login_errors(_parsed("notes: {}\n"), d) == []
+    assert login_errors(_parsed("notes: {}\n"), d, Loader(tmp_path)) == []
     parsed = _parsed("login: {id: me}\nnotes:\n  backup_codes: [1, 2]\n  sso: {a: b}\n")
-    assert login_errors(parsed, d) == []
+    assert login_errors(parsed, d, Loader(tmp_path)) == []
     # km reads nothing from notes:
-    assert effective_login(parsed, d) == {"id": "me"}
+    assert effective_login(parsed, d, Loader(tmp_path)) == {"id": "me"}
 
 
 @pytest.mark.parametrize(
@@ -310,10 +333,10 @@ def test_login_rejections(tmp_path: Path, body: str, message: str) -> None:
         dangling="login: {id_secret: k}\nsecrets: {other: v}\n",
     )
     parsed = _parsed(body)
-    errors = login_errors(parsed, d)
+    errors = login_errors(parsed, d, Loader(tmp_path))
     assert any(message in e for e in errors), errors
     with pytest.raises(ValueError, match=re.escape(message)):
-        effective_login(parsed, d)
+        effective_login(parsed, d, Loader(tmp_path))
 
 
 def test_from_never_names_the_manifest_template(tmp_path: Path) -> None:
@@ -322,13 +345,13 @@ def test_from_never_names_the_manifest_template(tmp_path: Path) -> None:
     d = _manifests(tmp_path)
     (d / "_template.yaml").write_text("login: {id: me}\n")
     parsed = _parsed("login: {from: _template}\n")
-    assert login_errors(parsed, d) == ["`login.from` names no manifest"]
+    assert login_errors(parsed, d, Loader(tmp_path)) == ["`login.from` names no manifest"]
 
 
 def test_rejections_never_name_values(tmp_path: Path) -> None:
     d = _manifests(tmp_path)
     parsed = _parsed("login: {id: hunter2, password: hunter2, mfa: 42}\naccount: {x: hunter2}\n")
-    errors = login_errors(parsed, d)
+    errors = login_errors(parsed, d, Loader(tmp_path))
     assert errors
     assert not any("hunter2" in e for e in errors)
 
@@ -348,10 +371,10 @@ def test_from_rejections_never_name_values(tmp_path: Path, target: str, body: st
     if body is not None:
         (d / f"{slug}.yaml").write_text(body)
     parsed = _parsed(f"login: {{from: {slug}}}\n")
-    errors = login_errors(parsed, d)
+    errors = login_errors(parsed, d, Loader(tmp_path))
     assert len(errors) == 1 and "hunter2" not in errors[0], errors
     with pytest.raises(ValueError) as raised:
-        effective_login(parsed, d)
+        effective_login(parsed, d, Loader(tmp_path))
     assert "hunter2" not in str(raised.value)
 
 
@@ -365,8 +388,8 @@ def test_inline_login_reads_named_secrets(tmp_path: Path) -> None:
         "  password_secret: secret_access_key\n"
         "secrets:\n  access_key_id: AKID\n  secret_access_key: SK\n"
     )
-    assert login_errors(parsed, d) == []
-    assert effective_login(parsed, d) == {
+    assert login_errors(parsed, d, Loader(tmp_path)) == []
+    assert effective_login(parsed, d, Loader(tmp_path)) == {
         "url": "http://localhost:9001",
         "id": "AKID",
         "password": "SK",
@@ -379,7 +402,7 @@ def test_non_string_named_secret_is_left_out(tmp_path: Path, value: str) -> None
     parsed = _parsed(
         f"login: {{url: u, id_secret: k, password_secret: k}}\nsecrets:\n  k: {value}\n"
     )
-    assert effective_login(parsed, d) == {"url": "u"}
+    assert effective_login(parsed, d, Loader(tmp_path)) == {"url": "u"}
 
 
 def test_from_resolves_named_secrets_in_the_referenced_manifest(tmp_path: Path) -> None:
@@ -388,8 +411,11 @@ def test_from_resolves_named_secrets_in_the_referenced_manifest(tmp_path: Path) 
         s3="login: {id_secret: k, password_secret: s}\nsecrets: {k: theirs-k, s: theirs-s}\n",
     )
     parsed = _parsed("login: {from: s3}\nsecrets: {k: mine-k, s: mine-s, password: mine}\n")
-    assert login_errors(parsed, d) == []
-    assert effective_login(parsed, d) == {"id": "theirs-k", "password": "theirs-s"}
+    assert login_errors(parsed, d, Loader(tmp_path)) == []
+    assert effective_login(parsed, d, Loader(tmp_path)) == {
+        "id": "theirs-k",
+        "password": "theirs-s",
+    }
 
 
 def test_named_secret_rejections_never_name_values(tmp_path: Path) -> None:
@@ -398,7 +424,7 @@ def test_named_secret_rejections_never_name_values(tmp_path: Path) -> None:
         "login: {id: hunter2, id_secret: k, password_secret: hunter2}\n"
         "secrets: {k: hunter2, password: hunter2}\n"
     )
-    errors = login_errors(parsed, d)
+    errors = login_errors(parsed, d, Loader(tmp_path))
     assert len(errors) == 3, errors
     assert not any("hunter2" in e for e in errors)
 
@@ -427,12 +453,12 @@ def test_from_target_changes_after_validation(
     original = mio.read_raw
     reads = []
 
-    def read_then_change(path: Path) -> dict | None:
+    def read_then_change(loader: Loader, path: Path) -> dict | None:
         reads.append(path)
-        return original(path) if len(reads) == 1 else changed
+        return original(loader, path) if len(reads) == 1 else changed
 
     monkeypatch.setattr(mio, "read_raw", read_then_change)
-    login = effective_login(_parsed("login: {from: s3}\n"), d)
+    login = effective_login(_parsed("login: {from: s3}\n"), d, Loader(tmp_path))
     assert login == {"id": "old-k", "password": "old-s"}
     assert len(reads) == 1
 
@@ -467,11 +493,11 @@ def test_write_secrets_keeps_named_login_secrets(
     text = _NAMED_LOGIN_MANIFEST.format(login=login)
     manifest.write_text(text)
     if refused is None:
-        write_secrets(manifest, "g", {}, remove=remove)
+        write_secrets(Loader(manifest.parent), manifest, "g", {}, remove=remove)
         assert set(yaml.safe_load(manifest.read_text())["secrets"]).isdisjoint(remove)
         return
     with pytest.raises(ValueError, match=f"cannot remove the secret named by {re.escape(refused)}"):
-        write_secrets(manifest, "g", {}, remove=remove)
+        write_secrets(Loader(manifest.parent), manifest, "g", {}, remove=remove)
     assert manifest.read_text() == text
 
 
@@ -502,7 +528,7 @@ def _write_after_both_read(manifest: Path, name: str, barrier) -> None:
         return rt
 
     km.refs._round_trip_yaml = waiting_yaml
-    mio.write_secrets(manifest, "acme-creds", {name: f"NEW_{name}"})
+    mio.write_secrets(Loader(manifest.parent), manifest, "acme-creds", {name: f"NEW_{name}"})
 
 
 def test_concurrent_write_secrets_preserves_both_updates(tmp_path: Path) -> None:
@@ -543,13 +569,13 @@ def test_write_secrets_keeps_replace_error_when_cleanup_fails(
     monkeypatch.setattr(os, "replace", replace)
     monkeypatch.setattr(Path, "unlink", unlink)
     with pytest.raises(OSError, match="replace failed") as ei:
-        write_secrets(manifest, "acme-creds", {"api_key": "NEW"})
+        write_secrets(Loader(manifest.parent), manifest, "acme-creds", {"api_key": "NEW"})
     monkeypatch.undo()
     assert any("cleanup failed" in note for note in getattr(ei.value, "__notes__", []))
     assert "OLD_KEY" in manifest.read_text()
 
 
-# --- parse_secret_ref / read_secret_ref (S-1752) ---
+# --- parse_secret_ref (S-1752) ---
 
 
 def test_parse_secret_ref_good() -> None:
@@ -581,74 +607,3 @@ def test_parse_secret_ref_rejects_invalid_slug(raw: str) -> None:
     time, so a publisher constructor raises before any write."""
     with pytest.raises(ValueError, match="<manifest slug>:<secret>"):
         parse_secret_ref(raw)
-
-
-def _token_manifest(tmp_path: Path, value: str = "TOKEN-IN-MANIFEST") -> Path:
-    d = tmp_path / "manifests"
-    d.mkdir(exist_ok=True)
-    (d / "cf.yaml").write_text(f"secrets:\n  api_token: {value}\n  empty: ''\n")
-    return d
-
-
-def _target(tmp_path: Path, values: dict[str, dict[str, str]]) -> TargetValues:
-    return TargetValues(name="t", path=tmp_path / "targets" / "t.yaml", manifests=values)
-
-
-def test_read_secret_ref_from_manifest(tmp_path: Path) -> None:
-    d = _token_manifest(tmp_path)
-    assert read_secret_ref(d, ("cf", "api_token"), None) == "TOKEN-IN-MANIFEST"
-    assert read_secret_ref(d, ("cf", "api_token"), _target(tmp_path, {})) == "TOKEN-IN-MANIFEST"
-
-
-def test_read_secret_ref_target_value_wins(tmp_path: Path) -> None:
-    d = _token_manifest(tmp_path)
-    target = _target(tmp_path, {"cf": {"api_token": "TOKEN-IN-TARGET"}})
-    assert read_secret_ref(d, ("cf", "api_token"), target) == "TOKEN-IN-TARGET"
-
-
-@pytest.mark.parametrize(
-    ("body", "overlay", "message"),
-    [
-        # A per-target value alone does not declare the secret.
-        ("secrets:\n  other: present\n", {"api_token": "OVERLAY-TOKEN"}, "names no secret"),
-        ("secrets:\n  api_token: [one, two]\n", None, "is not a string"),
-        ("secrets:\n  api_token: {a: b}\n", None, "is not a string"),
-        ("secrets:\n  api_token: true\n", None, "is not a string"),
-        ("secrets:\n  api_token: declared\n", {"api_token": ["one", "two"]}, "is not a string"),
-        ("secrets:\n  api_token: declared\n", {"api_token": ""}, "is empty"),
-    ],
-)
-def test_token_reference_requires_declared_scalar(
-    tmp_path: Path, body: str, overlay: dict | None, message: str
-) -> None:
-    d = tmp_path / "manifests"
-    d.mkdir()
-    (d / "cf.yaml").write_text(body)
-    target = None if overlay is None else _target(tmp_path, {"cf": overlay})
-    with pytest.raises(ValueError, match=message) as ei:
-        read_secret_ref(d, ("cf", "api_token"), target)
-    assert "OVERLAY-TOKEN" not in str(ei.value) and "one" not in str(ei.value)
-
-
-@pytest.mark.parametrize(("body", "want"), [("12345", "12345"), ("'abc'", "abc")])
-def test_read_secret_ref_scalar_values(tmp_path: Path, body: str, want: str) -> None:
-    d = tmp_path / "manifests"
-    d.mkdir()
-    (d / "cf.yaml").write_text(f"secrets:\n  api_token: {body}\n")
-    assert read_secret_ref(d, ("cf", "api_token"), None) == want
-
-
-@pytest.mark.parametrize(
-    ("ref", "message"),
-    [
-        (("absent", "api_token"), "`absent:api_token` names no manifest"),
-        (("cf", "nope"), "`cf:nope` names no secret of manifest `cf`"),
-        (("cf", "empty"), "`cf:empty` is empty"),
-        (("../cf", "api_token"), "names no manifest"),
-    ],
-)
-def test_read_secret_ref_errors(tmp_path: Path, ref: tuple[str, str], message: str) -> None:
-    d = _token_manifest(tmp_path)
-    with pytest.raises(ValueError, match=re.escape(message)) as ei:
-        read_secret_ref(d, ref, None)
-    assert "TOKEN-IN-MANIFEST" not in str(ei.value)

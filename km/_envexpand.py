@@ -7,6 +7,10 @@ undefined variable is a hard error (not a silent empty string).
 Callers can pass ``skip_keys`` to leave certain top-level keys
 untouched — useful when reading manifests, where the ``secrets:``
 block holds operator-chosen values that must not be reinterpreted.
+
+A ``$ref`` (:func:`km.refs.is_ref`) is left as written: km follows it
+after the expansion, and a value read through it is never expanded
+(F-177 D8).
 """
 
 from __future__ import annotations
@@ -15,6 +19,8 @@ import os
 import re
 import sys
 from typing import Any
+
+from km.refs import is_ref
 
 _ENV_VAR_PATTERN = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 
@@ -27,7 +33,7 @@ def expand(value: Any, location: str = "", *, skip_keys: frozenset[str] = frozen
     Keys in ``skip_keys`` are honored only at the *top level*: their
     sub-trees are returned as-is.
     """
-    if isinstance(value, dict):
+    if isinstance(value, dict) and not is_ref(value):
         out: dict[Any, Any] = {}
         for k, v in value.items():
             if isinstance(k, str) and k in skip_keys:
@@ -43,6 +49,8 @@ def undefined(value: Any) -> list[str]:
     if isinstance(value, str):
         names = (m.group(1) or m.group(2) for m in _ENV_VAR_PATTERN.finditer(value))
         return [n for n in dict.fromkeys(names) if n not in os.environ]
+    if is_ref(value):
+        return []
     if isinstance(value, dict):
         children = list(value.values())
     elif isinstance(value, list):
@@ -69,6 +77,8 @@ def _expand(value: Any, location: str) -> Any:
             sys.stderr.write(f"{location}: undefined env var(s): {names}\n")
             raise SystemExit(2)
         return expanded
+    if is_ref(value):
+        return value
     if isinstance(value, dict):
         return {k: _expand(v, f"{location}.{k}") for k, v in value.items()}
     if isinstance(value, list):

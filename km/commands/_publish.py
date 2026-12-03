@@ -129,7 +129,7 @@ def _load_manifests(
             continue
         rel = path.relative_to(project.dir).as_posix()
         try:
-            parsed = load_manifest(path)
+            parsed = load_manifest(cfg.loader, path)
         except yaml.YAMLError as e:
             errors.append(f"{rel}: YAML parse error: {describe_error(e)}")
             continue
@@ -246,6 +246,7 @@ def _mint(mint: _Mint, project: Project, cfg: LoadedConfig, *, dry_run: bool) ->
         last = mint.gdata.get("last_rotated")
         try:
             write_secrets(
+                cfg.loader,
                 m.path,
                 mint.group,
                 values,

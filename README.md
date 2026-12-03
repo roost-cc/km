@@ -154,9 +154,12 @@ shape; its `producer:` entries move into `destinations` unchanged). See
 `config.example.yaml` for the full
 annotated shape. String values support `$VAR` / `${VAR}` env-var
 expansion (an undefined variable is an error, not a silent empty
-string). Each target expands on its own: a target that references an
-unset variable fails, naming it, only when a command names that target,
-so `km publish local` needs none of the variables another target uses.
+string). Any value except `schema:` may be a `$ref` (see
+[References](#references)); km follows it after the expansion. Each
+target expands and follows its references on its own: a target that
+references an unset variable, or a `$ref` km cannot read, fails, naming
+it, only when a command names that target, so `km publish local` needs
+none of the variables and files another target uses.
 
 ### Per-target values
 
@@ -372,10 +375,18 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
   fragment names the whole file.
 - The pointer names any node. In a key, `~1` stands for `/` and `~0`
   for `~`; other characters are percent-encoded as in any URI.
+- Any value of `config.yaml` or of a manifest may be a `$ref`, and
+  every reader of those files gets plain data: publishers and producers
+  never see a `$ref`. These places are refused: a mapping key (a `$ref`
+  is a value), `schema:` in `config.yaml` (km reads it before it follows
+  anything; the load fails), and a secret of a rotation group
+  (`km rotate` writes it).
 - km follows a `$ref` wherever it meets one: at the node a pointer
   names, inside that node, and at any step of the path. Each hop
-  resolves against its own file, and km reads the values as written
-  (no `$VAR` expansion).
+  resolves against its own file, and km reads the values as written:
+  km expands `$VAR` in a file's own values first (in `config.yaml`, and
+  in a manifest outside `secrets:`, `login:` and `notes:`), and never in
+  a value read through a `$ref`.
 - A reference names a file in the project directory: no scheme other
   than `file:`, no host, and no path outside the project.
 - km writes a file as written and never through a reference. When a
@@ -386,7 +397,11 @@ km stops with an error that names the reference, and never prints a
 value read through one, for: a cycle (the message lists the chain of
 references), a file it cannot read, a path that names no node, a `$ref`
 beside another key, a `$ref` whose value is not a string, and a
-reference outside the project. The loader is `km/refs.py`.
+reference outside the project. `km validate <target>` reports, as
+errors naming the file and pointer, every `$ref` of the target's
+manifests that does not resolve and each refused place; when the
+target's own `$ref`s in `config.yaml` do not resolve, it reports each of
+them. The loader is `km/refs.py`.
 
 ## Producers
 
@@ -430,7 +445,7 @@ back for validate. km ships:
 | `template_file`     | the output directories under `root`                                   | Renders `${var}` templates to `<root>/<output>` (`root` is required: absolute after `$VAR` expansion, or `./`-relative to the config dir; km supplies no default). Section is a list of `{template, output, envs}` specs. Drift is whole-file; deletions are no-ops (rendering replaces). `transport` + `remote_dir` instead of `root` make it remote, and `apply` runs a command once per env after its files are written (below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `yaml_file`         | nothing                                                               | Sets secrets in place in existing yaml files the destination names (`files: {<key>: <path>}`, `{env}` substituted; absolute or `./`-relative). The env-keyed section maps `<local_name>: <key>:<query>`, split at the first `:`, where `<query>` is an RFC 9535 JSONPath query that must select exactly one existing scalar (a filter picks a list entry by content: `homeserver:$.listeners[?@.type=='http'].port`). Comments, quoting and indentation are kept. An env's update is all or nothing: every manifest's addresses are checked first (in a dry run too, and two addresses may not select one node), then every file is written under a lock on its directory, the originals put back if one write fails. If putting one back fails too, those files keep the new values and the others the old, and the error names them. Optional `apply` runs once per env after the writes. Validate reads each node back; a file or node that is absent is `missing`. A destination writes only the addresses whose key its `files` name: a key another target's `yaml_file` destination names is left to it, and a key no destination names is an error. |
 | `postgresql`        | missing roles (`CREATE ROLE … LOGIN`)                                 | Sets role passwords with `ALTER USER`; validate test-authenticates as the role. An env connects with `user`/`password`, or with `login_file`: a yaml file of `user:` and `password:` read at connect time, so the admin login stays outside the project.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `cloudflare_worker` | nothing                                                               | Sets Worker secrets through Cloudflare's API. The destination gives `account_id` and `api_token`, a `<manifest>:<secret>` reference to the token (that manifest must declare it; the target's per-target values are laid over it, and a per-target value needs that manifest in the target's `manifests:`). The env-keyed section maps `<local_name>: <worker>/<VARIABLE>`. Validate checks that each mapped variable is on the Worker, not its value (Cloudflare never returns values); a Worker secret no manifest maps for the env is `store_only`. Publish never deletes a secret.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `cloudflare_worker` | nothing                                                               | Sets Worker secrets through Cloudflare's API. The destination gives `account_id` and `api_token`, the token as a string, usually a `$ref` to a manifest's secret: `api_token: { $ref: "manifests/cloudflare-workers.yaml#/secrets/api_token" }` (the manifest need not be in the target's `manifests:`). The retired `<manifest>:<secret>` string fails the config load and names the `$ref` form. The env-keyed section maps `<local_name>: <worker>/<VARIABLE>`. Validate checks that each mapped variable is on the Worker, not its value (Cloudflare never returns values); a Worker secret no manifest maps for the env is `store_only`. Publish never deletes a secret.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 A remote `template_file` destination (`transport:`, `remote_dir:`)
 writes each file straight to `<remote_dir>/<output>` by running a shell
