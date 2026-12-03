@@ -156,6 +156,33 @@ def _schema_publisher(
     return schema_publisher(name, project, cfg)
 
 
+def _rotated_ref_errors(file: refs.File, loc: str) -> list[str]:
+    """F-177 D3: one error for each secret of a rotation group that has a
+    ``$ref`` at it or on its path, because `km rotate` writes the secret
+    and a write never follows a ``$ref``. It reads only
+    ``rotation.groups``, so a broken ``$ref`` elsewhere in the file does
+    not hide it."""
+    try:
+        groups = file.read("/rotation/groups")
+    except refs.RefError:
+        return []  # no groups, or File.problems reports the reference
+    written = file.written()
+    if not isinstance(groups, dict) or not isinstance(written.get("secrets"), Mapping):
+        return []
+    out: list[str] = []
+    for gname, g in groups.items():
+        gsecrets = g.get("secrets") if isinstance(g, dict) else None
+        for s in gsecrets if isinstance(gsecrets, list) else []:
+            sname = s.get("name") if isinstance(s, dict) else s
+            if not isinstance(sname, str) or not sname:
+                continue
+            try:
+                file.check_write(refs.join_pointer(("secrets", sname)))
+            except refs.RefError as err:
+                out.append(f"{loc}: group {gname!r} rotates {sname!r}: {describe_error(err)}")
+    return out
+
+
 def _validate_file(
     path: Path,
     project: Project,
@@ -175,8 +202,9 @@ def _validate_file(
     file = cfg.loader.file(path)
     try:
         ref_problems = file.problems()
+        rotated = _rotated_ref_errors(file, loc)
         if ref_problems:
-            return [f"{loc}: {e}" for e in ref_problems], None
+            return [*(f"{loc}: {e}" for e in ref_problems), *rotated], None
         data = load_manifest(cfg.loader, path)
     except yaml.YAMLError as e:
         return [f"{path.name}: YAML parse error: {describe_error(e)}"], None
@@ -186,6 +214,7 @@ def _validate_file(
         return [f"{path.name}: top-level must be a mapping"], None
 
     errors.extend(f"{loc}: {e}" for e in login_errors(file))
+    errors.extend(rotated)
 
     secrets = data.get("secrets") or {}
     if not isinstance(secrets, dict):
@@ -343,14 +372,6 @@ def _validate_file(
             if sname in grouped_names:
                 errors.append(f"{loc}: secret '{sname}' appears in multiple groups")
             grouped_names.add(sname)
-            if isinstance(data.get("secrets"), dict):
-                # `km rotate` writes the secret, and a write never follows a $ref.
-                try:
-                    file.check_write(refs.join_pointer(("secrets", sname)))
-                except refs.RefError as err:
-                    errors.append(
-                        f"{loc}: group {gname!r} rotates {sname!r}: {describe_error(err)}"
-                    )
             if secrets and sname not in secrets and sname not in declared_in_publisher:
                 errors.append(
                     f"{loc}: group '{gname}' references '{sname}' which is in neither "

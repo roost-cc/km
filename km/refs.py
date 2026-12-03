@@ -85,26 +85,32 @@ def _ref_label(value: Mapping) -> str:
     return f"$ref: {text}" if isinstance(text, str) else "a `$ref` that is not a string"
 
 
-def _ref_keys(node: yaml.Node, parts: tuple[str, ...], seen: set[int] | None = None) -> list:
+def _drop_ref_keys(node: yaml.Node, parts: tuple[str, ...], seen: set[int] | None = None) -> list:
     """The parts of each mapping under the composed YAML ``node`` that has
-    a ``$ref`` mapping as a key. It works on the composed node tree
-    because PyYAML refuses to load a mapping key at all."""
+    a ``$ref`` mapping as a key. Each such key and its value leave the
+    node tree, so the rest of it can be constructed. It works on the
+    composed node tree because PyYAML refuses to load a mapping key at
+    all."""
     seen = set() if seen is None else seen
     if id(node) in seen:
         return []
     seen.add(id(node))
     out: list = []
     if isinstance(node, yaml.MappingNode):
+        kept = []
         for key, value in node.value:
             if isinstance(key, yaml.MappingNode) and any(
                 isinstance(k, yaml.ScalarNode) and k.value == REF for k, _ in key.value
             ):
                 out.append(parts)
+            else:
+                kept.append((key, value))
             label = key.value if isinstance(key, yaml.ScalarNode) else "?"
-            out.extend(_ref_keys(value, (*parts, label), seen))
+            out.extend(_drop_ref_keys(value, (*parts, label), seen))
+        node.value = kept
     elif isinstance(node, yaml.SequenceNode):
         for i, item in enumerate(node.value):
-            out.extend(_ref_keys(item, (*parts, str(i)), seen))
+            out.extend(_drop_ref_keys(item, (*parts, str(i)), seen))
     return list(dict.fromkeys(out))
 
 
@@ -164,7 +170,12 @@ class File:
         Each hop resolves against its own file. Raises :class:`RefError`
         for a cycle, a file km cannot read, a path that names no node, or
         a malformed ``$ref``."""
-        reader = _Reader(f"{self.label}#{pointer}")
+        return self._read(pointer)
+
+    def _read(self, pointer: str, data: Mapping[File, Any] | None = None) -> Any:
+        """:meth:`read`, with the data of each file in ``data`` used in place
+        of what is on disk."""
+        reader = _Reader(f"{self.label}#{pointer}", data=data)
         try:
             parts = tuple(JsonPointer(pointer).parts)
         except JsonPointerException as err:
@@ -221,24 +232,29 @@ class File:
         ``km validate`` check of F-177 D3 and D10. A ``$ref`` used as a
         mapping key is refused: a ``$ref`` is a value. Nodes at or under a
         pointer in ``skip`` are not checked. The file's own load errors
-        propagate as in :meth:`written`."""
-        keys = _ref_keys(load_yaml(yaml.compose, self.path.read_text(encoding="utf-8")), ())
+        propagate as in :meth:`written`.
+
+        PyYAML cannot load a mapping used as a key. So when the file has
+        one, the other references are checked on the file without those
+        keys and their values."""
+        root = load_yaml(yaml.compose, self.path.read_text(encoding="utf-8"))
+        keys = _drop_ref_keys(root, ())
+        out = [
+            f"`{self.label}#{join_pointer(parts)}` has a `$ref` as a key; a `$ref` is a value"
+            for parts in keys
+        ]
         if keys:
-            # PyYAML cannot load a mapping used as a key, so nothing more
-            # of the file can be checked.
-            return [
-                f"`{self.label}#{join_pointer(parts)}` has a `$ref` as a key; a `$ref` is a value"
-                for parts in keys
-            ]
+            data = load_yaml(yaml.SafeLoader("").construct_document, root)
+        else:
+            data = self._parsed()
         skipped = {tuple(JsonPointer(p).parts) for p in skip}
-        out: list[str] = []
 
         def walk(node: Any, parts: tuple[str, ...]) -> None:
             if parts in skipped:
                 return
             if is_ref(node):
                 try:
-                    self.read(join_pointer(parts))
+                    self._read(join_pointer(parts), {self: data})
                 except RefError as err:
                     out.append(describe_error(err))
             elif isinstance(node, Mapping):
@@ -248,7 +264,7 @@ class File:
                 for i, v in enumerate(node):
                     walk(v, (*parts, str(i)))
 
-        walk(self._parsed(), ())
+        walk(data, ())
         return out
 
     @contextlib.contextmanager
@@ -381,11 +397,19 @@ class _Reader:
     followed, outermost first; a reference met again is a cycle.
     ``reached`` gets, for each reference followed, its label and the file
     and parts it names. A ``tolerant`` reader goes on past a child it
-    cannot read (:meth:`File.reached`)."""
+    cannot read (:meth:`File.reached`). ``data`` holds the data to use
+    for a file in place of what is on disk."""
 
-    def __init__(self, address: str, *, tolerant: bool = False) -> None:
+    def __init__(
+        self,
+        address: str,
+        *,
+        tolerant: bool = False,
+        data: Mapping[File, Any] | None = None,
+    ) -> None:
         self.address = address
         self.tolerant = tolerant
+        self.data = data or {}
         self.chain: list[tuple[_Node, str]] = []
         self.reached: list[tuple[str, Path, tuple[str, ...]]] = []
 
@@ -399,7 +423,7 @@ class _Reader:
         """The node at ``parts`` of ``file``, with every ``$ref`` on the
         way and at the node followed; the node itself is not a ``$ref``."""
         try:
-            data = file._parsed()
+            data = self.data[file] if file in self.data else file._parsed()
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
             self.fail(f"cannot load `{file.label}`: {describe_error(err)}")
         node = self.follow(_Node(file, (), data))

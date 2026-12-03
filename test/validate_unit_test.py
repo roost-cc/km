@@ -807,25 +807,37 @@ def test_validate_reports_every_ref_that_does_not_resolve(
 
 
 def test_validate_reports_a_ref_as_a_mapping_key(tmp_path: Path, monkeypatch, capsys) -> None:
-    manifest = _REF_MANIFEST.format(k="v") + "notes:\n  ? {$ref: '#/secrets/k'}\n  : v\n"
+    """The key and every other reference that does not resolve."""
+    manifest = (
+        _REF_MANIFEST.format(k="v")
+        + "notes:\n  ? {$ref: '#/secrets/k'}\n  : v\n  bad: {$ref: '#/nope'}\n"
+    )
     rc, out = _validate_refs(tmp_path, monkeypatch, capsys, manifest)
     assert rc == 1, out
+    lines = [line.strip() for line in out.splitlines()]
     assert (
         "manifests/x.yaml: `manifests/x.yaml#/notes` has a `$ref` as a key; a `$ref` is a value"
-    ) in [line.strip() for line in out.splitlines()]
+    ) in lines
+    assert any(
+        "`manifests/x.yaml#/notes/bad`" in line and "has no `nope`" in line for line in lines
+    )
 
 
+@pytest.mark.parametrize("broken", ["", "notes: {bad: {$ref: '#/nope'}}\n"])
 def test_validate_reports_a_ref_at_a_secret_of_a_rotation_group(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch, capsys, broken: str
 ) -> None:
-    manifest = _REF_MANIFEST.format(k="{$ref: '#/secrets/shared'}")
+    """Also next to another reference that does not resolve."""
+    manifest = _REF_MANIFEST.format(k="{$ref: '#/secrets/shared'}") + broken
     rc, out = _validate_refs(tmp_path, monkeypatch, capsys, manifest)
     assert rc == 1, out
+    lines = [line.strip() for line in out.splitlines()]
     assert (
         "manifests/x.yaml: group 'g' rotates 'k': RefError: cannot write "
         "`manifests/x.yaml#/secrets/k`: `manifests/x.yaml#/secrets/k` is a reference "
         "($ref: #/secrets/shared), and km never writes through one"
-    ) in [line.strip() for line in out.splitlines()]
+    ) in lines
+    assert bool(broken) == any("`manifests/x.yaml#/notes/bad`" in line for line in lines)
     assert "SHARED-SECRET" not in out
 
 

@@ -425,6 +425,42 @@ def test_resolve_keeps_the_callers_change_and_follows_each_ref(tmp_path: Path) -
     assert f.written()["x"] == "own"
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A key at the top, next to two references that name nothing.
+        (
+            "? {$ref: '#/x'}\n: key\na: {$ref: '#/missing'}\nb: {$ref: '#/also-missing'}\n",
+            ["`m.yaml#` has a `$ref` as a key", "`m.yaml#/a`", "`m.yaml#/b`"],
+        ),
+        # A key nested in a mapping and one in a list; a reference into the
+        # mapping that holds the key, and one through another file and back.
+        (
+            "n:\n  ? {$ref: '#/x'}\n  : key\n  ok: v\n"
+            "l:\n  - ? {$ref: '#/x'}\n    : key\n"
+            "good: {$ref: '#/n/ok'}\n"
+            "far: {$ref: 'o.yaml#/back'}\n",
+            ["`m.yaml#/n` has a `$ref` as a key", "`m.yaml#/l/0` has a `$ref` as a key"],
+        ),
+        # The value under a key is checked too.
+        (
+            "? {$ref: '#/x'}\n: {? {$ref: '#/y'} : v}\nc: {$ref: '#/n/missing'}\n",
+            ["`m.yaml#` has a `$ref` as a key", "`m.yaml#/?` has a `$ref` as a key", "`m.yaml#/c`"],
+        ),
+    ],
+)
+def test_problems_reports_bad_key_and_other_bad_refs(
+    tmp_path: Path, text: str, expected: list[str]
+) -> None:
+    """Each bad reference of a file is reported, even when a mapping key is
+    a `$ref`; a reference that resolves is not."""
+    loader = _files(tmp_path, {"m.yaml": text, "o.yaml": "back: {$ref: 'm.yaml#/n/ok'}\n"})
+    problems = loader.file("m.yaml").problems()
+    assert len(problems) == len(expected), problems
+    for problem, start in zip(problems, expected, strict=True):
+        assert start in problem, problems
+
+
 def test_check_write_refuses_a_ref_at_the_node_or_on_its_path(tmp_path: Path) -> None:
     loader = _files(tmp_path, {"a.yaml": "s: {a: {$ref: '#/x'}, b: 1}\nr: {$ref: '#/s'}\nx: 2\n"})
     f = loader.file("a.yaml")
