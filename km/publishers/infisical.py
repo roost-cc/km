@@ -292,6 +292,15 @@ class InfisicalPublisher(Publisher):
                 return [f"cannot load `{self._file.label}`: {describe_error(err)}"]
         return out
 
+    def check_writable(self) -> None:
+        """Raise :class:`RuntimeError` with :meth:`destination_problems`,
+        if any. :meth:`ensure` and the rotate commands call it before the
+        instance changes: a write refused after the instance issued a
+        credential would lose that credential."""
+        problems = self.destination_problems()
+        if problems:
+            raise RuntimeError(f"infisical publisher: {'; '.join(problems)}")
+
     def _credentials(self) -> tuple[str, str]:
         project_id, token = self._get("project_id"), self._get("token")
         missing = [k for k, v in (("project_id", project_id), ("token", token)) if not v]
@@ -350,10 +359,12 @@ class InfisicalPublisher(Publisher):
         Raises :class:`RuntimeError` when the instance already has an
         admin but km holds no credential for it (F-54 D3), and when the
         instance has no admin but the node holds credentials (they belong
-        to an earlier instance).
+        to an earlier instance), and, a dry run too, for a ``$ref`` where
+        the publisher writes (:meth:`check_writable`).
         """
         created: list[str] = []
         with contextlib.nullcontext() if dry_run else self._file.locked():
+            self.check_writable()
             if not self._instance_ensured:
                 created.extend(self._ensure_instance(dry_run))
                 self._instance_ensured = True

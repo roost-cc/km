@@ -96,6 +96,7 @@ def run(args: argparse.Namespace) -> int:
             else _rotate_auth_secret
         )
         try:
+            found[0].publisher.check_writable()
             return rotate(_Run(args=args, pub=found[0].publisher, project=project, cfg=cfg))
         except (RuntimeError, OSError, httpx.HTTPError, refs.RefError) as err:
             # OSError: the manifest could not be written; RefError: a write

@@ -398,6 +398,14 @@ def _no_admin_email(proj: Path) -> None:
     (proj / "config.yaml").write_text(_config(admin_email=""))
 
 
+def _ref_under_credentials(proj: Path) -> None:
+    """A `$ref` where the command writes; it resolves, so only the write
+    check finds it."""
+    refs.Loader(proj).file(_manifest(proj)).write(
+        {"/secrets/auth_secret": {"$ref": "#/secrets/org_id"}}
+    )
+
+
 def _credentials_not_secrets(proj: Path) -> None:
     """The node is no manifest's `secrets:`: `km publish` cannot render it."""
     (proj / "config.yaml").write_text(_config(credentials="manifests/infisical/t.yaml#/state"))
@@ -408,6 +416,10 @@ def _credentials_not_secrets(proj: Path) -> None:
     ("break_it", "named"),
     [
         (_credentials_not_secrets, "`manifests/infisical/t.yaml#/state/"),
+        (
+            _ref_under_credentials,
+            "`manifests/infisical/t.yaml#/secrets/auth_secret` is a reference",
+        ),
         (
             lambda proj: _drop_state(proj, "admin_password"),
             "`manifests/infisical/t.yaml#/secrets/admin_password`",

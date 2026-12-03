@@ -816,6 +816,25 @@ def test_provides_names_what_ensure_records_and_leaves_out_the_master_keys(
     } | {(manifest, "/secrets/services_token")}
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_ensure_refuses_a_ref_under_credentials_before_the_instance_changes(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    # Bootstrap would succeed and the write of admin_token be refused:
+    # the instance would then hold a credential km never recorded.
+    manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
+    manifest.parent.mkdir(parents=True)
+    text = "secrets:\n  admin_token: {$ref: 'other.yaml#/token'}\n"
+    manifest.write_text(text)
+    admin = FakeAdmin()
+    pub = _ensure_pub(tmp_path, admin)
+    with pytest.raises(RuntimeError) as err:
+        pub.ensure(env="dev", manifests=_REFS, dry_run=dry_run)
+    assert "`manifests/infisical/t.yaml#/secrets/admin_token` is a reference" in str(err.value)
+    assert admin.calls == []
+    assert manifest.read_text() == text
+
+
 @pytest.mark.parametrize(
     ("written", "problems"),
     [
