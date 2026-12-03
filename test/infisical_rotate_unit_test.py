@@ -25,7 +25,8 @@ KEY_SLOT = "infisical-server:encryption_key"
 SECRET_SLOT = "infisical-server:auth_secret"
 SERVICES_SLOT = "infisical:secret_manager_token"
 
-CONFIG = f"""project: demo
+CONFIG = f"""schema: 1
+project: demo
 environments: [dev, test]
 targets:
   t:

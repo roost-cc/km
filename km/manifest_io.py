@@ -31,7 +31,7 @@ from ruamel.yaml import YAML
 from km import fileio
 from km._envexpand import expand as _expand_env_vars
 from km.errors import load_yaml
-from km.manifest import TEMPLATE_FILENAMES
+from km.manifest import is_slug, manifest_path
 
 if TYPE_CHECKING:
     from km.targets import TargetValues
@@ -76,37 +76,14 @@ def read_raw(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _is_slug(ref: Any) -> bool:
-    """True when ``ref`` can name a manifest: a non-empty string with no
-    ``/``, ``\\`` or leading ``.``, so it cannot reach outside the
-    manifests directory, and not the manifest template's name."""
-    return (
-        isinstance(ref, str)
-        and bool(ref)
-        and not any(c in ref for c in "/\\")
-        and ref[0] != "."
-        and f"{ref}.yaml" not in TEMPLATE_FILENAMES
-    )
-
-
-def slug_path(manifests_dir: Path, ref: Any) -> Path | None:
-    """``<manifests_dir>/<ref>.yaml`` when ``ref`` is a slug naming a
-    manifest; None otherwise. A name that is not a slug (:func:`_is_slug`),
-    such as the manifest template's, never resolves."""
-    if not _is_slug(ref):
-        return None
-    path = manifests_dir / f"{ref}.yaml"
-    return path if path.is_file() else None
-
-
 def parse_secret_ref(raw: Any) -> tuple[str, str]:
     """``(slug, secret)`` from a ``<manifest slug>:<secret>`` reference.
 
     Raises :class:`ValueError` unless ``raw`` is a string with a slug
-    that can name a manifest (:func:`_is_slug`), one ``:`` and a
-    non-empty secret name."""
+    that can name a manifest (:func:`km.manifest.is_slug`), one ``:`` and
+    a non-empty secret name."""
     slug, sep, secret = raw.partition(":") if isinstance(raw, str) else ("", "", "")
-    if not sep or not _is_slug(slug) or not secret or ":" in secret:
+    if not sep or not is_slug(slug) or not secret or ":" in secret:
         raise ValueError(f"expected `<manifest slug>:<secret>` (got {raw!r})")
     return slug, secret
 
@@ -121,7 +98,7 @@ def read_secret_ref(manifests_dir: Path, ref: tuple[str, str], target: TargetVal
     value is empty or not a string or number."""
     slug, secret = ref
     label = f"`{slug}:{secret}`"
-    path = slug_path(manifests_dir, slug)
+    path = manifest_path(manifests_dir, slug)
     data = None if path is None else read_raw(path)
     if data is None:
         raise ValueError(f"{label} names no manifest")
@@ -208,7 +185,7 @@ def _resolve_login(
         others = ", ".join(sorted(str(k) for k in login if k != "from"))
         return [*errors, f"`login.from` stands alone (also has: {others})"], None, parsed
     ref = login["from"]
-    ref_path = slug_path(manifests_dir, ref)
+    ref_path = manifest_path(manifests_dir, ref)
     if ref_path is None:
         return [*errors, "`login.from` names no manifest"], None, parsed
     referenced = read_raw(ref_path)

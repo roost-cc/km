@@ -11,19 +11,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from km.manifest import TEMPLATE_FILENAMES
-from km.manifest_io import effective_login, read_raw, slug_path
+from km.manifest import manifest_files, manifest_path
+from km.manifest_io import effective_login, read_raw
 
 
 def manifests_dir(cfg, project) -> Path:
     """The project's resolved manifests directory (it may not exist)."""
     return (project.dir / cfg.directories.manifests).resolve()
-
-
-def manifest_path(manifests_dir: Path, slug: str) -> Path | None:
-    """The manifest for ``slug``, or None if the name is unsafe or unknown
-    (:func:`km.manifest_io.slug_path`)."""
-    return slug_path(manifests_dir, slug)
 
 
 def load(manifests_dir: Path, slug: str) -> dict | None:
@@ -57,17 +51,13 @@ def login_slugs(manifests_dir: Path, predicate: Callable[[dict], bool] | None = 
     login satisfies ``predicate`` (any, when None). Manifests that do
     not parse or whose login blocks are malformed are skipped."""
     slugs = []
-    if not manifests_dir.is_dir():
-        return slugs
-    for p in manifests_dir.glob("*.yaml"):
-        if p.name in TEMPLATE_FILENAMES:
-            continue
+    for slug in manifest_files(manifests_dir):
         try:
-            login = load(manifests_dir, p.stem)
+            login = load(manifests_dir, slug)
         except ValueError:
             continue
         if login is not None and (predicate is None or predicate(login)):
-            slugs.append(p.stem)
+            slugs.append(slug)
     return sorted(slugs)
 
 

@@ -1,4 +1,4 @@
-"""Unit tests for `config.yaml` parsing: environments, targets, retired keys."""
+"""Unit tests for `config.yaml` parsing: schema, environments, targets, retired keys."""
 
 from __future__ import annotations
 
@@ -8,14 +8,44 @@ import pytest
 
 from km.config import Destination, load
 
+SCHEMA = "schema: 1\n"
 
-def _load(tmp_path: Path, body: str, manifests: tuple[str, ...] = ("app", "svc")):
-    (tmp_path / "manifests").mkdir(exist_ok=True)
+
+def _load(
+    tmp_path: Path,
+    body: str,
+    manifests: tuple[str, ...] = ("app", "svc"),
+    *,
+    schema: str = SCHEMA,
+):
     for slug in manifests:
-        (tmp_path / "manifests" / f"{slug}.yaml").write_text("service: x\n")
+        path = tmp_path / "manifests" / f"{slug}.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("service: x\n")
     p = tmp_path / "config.yaml"
-    p.write_text(body)
+    p.write_text(schema + body)
     return load(p)
+
+
+@pytest.mark.parametrize(
+    ("schema", "message"),
+    [
+        ("", "schema: is required; km supports: 1"),
+        ("schema:\n", "schema: None is not supported; km supports: 1"),
+        ("schema: 2\n", "schema: 2 is not supported; km supports: 1"),
+        ("schema: '1'\n", "schema: '1' is not supported; km supports: 1"),
+        ("schema: 1.0\n", "schema: 1.0 is not supported; km supports: 1"),
+        ("schema: true\n", "schema: True is not supported; km supports: 1"),
+        ("schema: [1]\n", "schema: [1] is not supported; km supports: 1"),
+    ],
+)
+def test_a_missing_or_unsupported_schema_exits_2(tmp_path, capsys, schema, message) -> None:
+    """The schema is read first: the message is the only one, even for a
+    file whose other keys are also wrong."""
+    with pytest.raises(SystemExit) as e:
+        _load(tmp_path, "publishers: {}\n", schema=schema)
+    assert e.value.code == 2
+    assert capsys.readouterr().err == f"config {tmp_path / 'config.yaml'}: {message}\n"
 
 
 CONFIG = """environments: [dev, test]
@@ -264,12 +294,19 @@ def test_a_bare_list_target_names_the_new_shape(tmp_path, capsys) -> None:
     assert "`{manifests: [<slug>…], destinations: [...]}`" in err
 
 
-def test_a_slug_is_a_file_directly_under_manifests(tmp_path, capsys) -> None:
-    """A nested file has no slug, and the template is not a manifest."""
-    (tmp_path / "manifests" / "accounts").mkdir(parents=True)
-    (tmp_path / "manifests" / "accounts" / "apple.yaml").write_text("service: x\n")
+def test_a_slug_is_the_path_under_manifests(tmp_path, capsys) -> None:
+    """A nested manifest's slug is its path (F-177 D14); a template, a
+    file below a dot directory and a name that is not a path name none."""
+    (tmp_path / "manifests" / ".hidden").mkdir(parents=True)
+    (tmp_path / "manifests" / ".hidden" / "x.yaml").write_text("service: x\n")
     (tmp_path / "manifests" / "_template.yaml").write_text("service: x\n")
-    for slug in ("accounts/apple", "apple", "_template"):
+    cfg = _load(
+        tmp_path,
+        _target("      - publisher: x\n        envs: [dev]\n", "manifests: [infisical/local]\n"),
+        manifests=("app", "infisical/local", "infisical/_template"),
+    )
+    assert cfg.targets["t"].manifests == ("infisical/local",)
+    for slug in ("local", "apple", "_template", "infisical/_template", ".hidden/x"):
         with pytest.raises(SystemExit) as e:
             _load(
                 tmp_path,
@@ -319,6 +356,6 @@ def test_select_envs(tmp_path, monkeypatch, capsys) -> None:
     )
 
 
-def test_empty_config_has_no_targets(tmp_path) -> None:
-    cfg = _load(tmp_path, "{}\n")
+def test_a_config_of_only_its_schema_has_no_targets(tmp_path) -> None:
+    cfg = _load(tmp_path, "")
     assert cfg.environments == [] and cfg.targets == {} and cfg.producers == {}

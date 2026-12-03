@@ -1,65 +1,39 @@
 """Manifest discovery and per-target secrets, shared by the commands.
 
-A manifest is ``<directories.manifests>/<slug>.yaml``; its slug is the
-file stem, and every command names a manifest by it (F-56 D1).
+A manifest is ``<directories.manifests>/<slug>.yaml``; its slug is its
+path under the manifests directory without ``.yaml``, and every command
+names a manifest by it (F-177 D14, :func:`km.manifest.manifest_files`).
 """
 
 from __future__ import annotations
 
 import sys
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
 from km.config import LoadedConfig
-from km.manifest import TEMPLATE_FILENAMES
+from km.manifest import manifest_files
 from km.project import Project
 from km.publishers import ManifestRef
-from km.targets import TargetValues, manifest_slug
+from km.targets import TargetValues
 
 
-def manifest_yaml_files(
-    project: Project, cfg: LoadedConfig, slugs: Iterable[str] | None = None
-) -> list[Path]:
-    """The manifests directly under the manifests directory, sorted; with
-    ``slugs``, only those (a target's list)."""
-    manifests_dir = project.dir / cfg.directories.manifests
-    if not manifests_dir.is_dir():
-        return []
-    wanted = None if slugs is None else set(slugs)
-    return sorted(
-        f
-        for f in manifests_dir.glob("*.yaml")
-        if f.is_file() and f.name not in TEMPLATE_FILENAMES and (wanted is None or f.stem in wanted)
-    )
-
-
-def nested_manifest_files(project: Project, cfg: LoadedConfig) -> list[Path]:
-    """``*.yaml`` files below a subdirectory of the manifests directory:
-    not manifests, since a manifest's slug is its stem (F-56 D1)."""
-    manifests_dir = project.dir / cfg.directories.manifests
-    if not manifests_dir.is_dir():
-        return []
-    return sorted(
-        f
-        for f in manifests_dir.rglob("*.yaml")
-        if f.is_file() and f.parent != manifests_dir and f.name not in TEMPLATE_FILENAMES
-    )
+def project_manifests(project: Project, cfg: LoadedConfig) -> dict[str, Path]:
+    """The project's manifests by slug, in path order
+    (:func:`km.manifest.manifest_files` of ``directories.manifests``)."""
+    return manifest_files(project.dir / cfg.directories.manifests)
 
 
 def resolve_slug(project: Project, cfg: LoadedConfig, slug: str) -> Path:
     """The manifest file for ``slug``; a usage error (exit 2) listing the
     slugs when none matches."""
-    by_slug = {f.stem: f for f in manifest_yaml_files(project, cfg)}
+    by_slug = project_manifests(project, cfg)
     if slug not in by_slug:
         have = ", ".join(sorted(by_slug)) or "(none)"
         sys.stderr.write(f"error: no manifest {slug!r} (have: {have})\n")
         raise SystemExit(2)
     return by_slug[slug]
-
-
-def slug_for(path: Path, project: Project, cfg: LoadedConfig) -> str:
-    return manifest_slug(path, project.dir / cfg.directories.manifests)
 
 
 def target_secrets(
@@ -137,10 +111,8 @@ def manifest_refs(
 __all__ = [
     "declared_secrets",
     "manifest_refs",
-    "manifest_yaml_files",
-    "nested_manifest_files",
+    "project_manifests",
     "resolve_slug",
-    "slug_for",
     "target_secrets",
     "undeclared_target_values",
 ]

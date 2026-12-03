@@ -934,7 +934,7 @@ def test_duplicate_stateful_destinations_have_independent_target_values_or_are_r
     from km.project import load_project
     from km.publishers._discovery import build_destinations
 
-    lines = ["project: demo", "environments: [dev]", "targets:", "  t:"]
+    lines = ["schema: 1", "project: demo", "environments: [dev]", "targets:", "  t:"]
     lines += ["    manifests: [m]", "    destinations:"]
     for i, name in enumerate(publishers):
         host = f", host: 'http://host-{i}'" if name == "infisical" else ", root: ./out"

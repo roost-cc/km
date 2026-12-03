@@ -375,7 +375,8 @@ rotation:
 def project(repo: Path, tmp_path: Path, log: Path) -> Path:
     remote = tmp_path / "remote"
     (repo / "config.yaml").write_text(
-        f"""environments: [dev]
+        f"""schema: 1
+environments: [dev]
 targets:
   guest:
     manifests: [a, b]

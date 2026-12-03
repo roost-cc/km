@@ -35,7 +35,8 @@ pytestmark = pytest.mark.integration
 
 EMAIL = "admin@example.com"
 
-CONFIG = """environments: [dev, test]
+CONFIG = """schema: 1
+environments: [dev, test]
 targets:
   t:
     manifests: [server, client, db]

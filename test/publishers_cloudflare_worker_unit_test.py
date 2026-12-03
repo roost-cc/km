@@ -554,7 +554,7 @@ def _km(tmp_path: Path, manifests: dict[str, str], *argv: str) -> int:
     text) and one cloudflare_worker destination for prod and dev."""
     (tmp_path / "manifests").mkdir(exist_ok=True)
     (tmp_path / "config.yaml").write_text(
-        f"environments: [prod, dev]\ntargets:\n  t:\n    manifests: [{', '.join(manifests)}]\n"
+        f"schema: 1\nenvironments: [prod, dev]\ntargets:\n  t:\n    manifests: [{', '.join(manifests)}]\n"
         "    destinations:\n      - publisher: cloudflare_worker\n        envs: [prod, dev]\n"
         "        account_id: acc\n        api_token: cloudflare-workers:api_token\n"
     )

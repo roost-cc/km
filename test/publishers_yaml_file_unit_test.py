@@ -31,7 +31,8 @@ hs_token: "old_hs"
 sender_localpart: roost-bot
 """
 
-CONFIG_YAML = """environments: [dev]
+CONFIG_YAML = """schema: 1
+environments: [dev]
 targets:
   local:
     destinations:
@@ -379,7 +380,8 @@ def test_publish_applies_once_per_env_after_the_writes(tmp_path: Path) -> None:
         (out / f"s.{env}.yaml").write_text("a: old\nb: old\n")
     log = tmp_path / "apply.log"
     (proj / "config.yaml").write_text(
-        f"""environments: [dev, test]
+        f"""schema: 1
+environments: [dev, test]
 targets:
   local:
     manifests: [a, b]
@@ -802,7 +804,8 @@ def _project(
     marker = tmp_path / "applied"
     keys = "".join(f"          {key}: {out}/{key}.{{env}}.yaml\n" for key in files)
     (proj / "config.yaml").write_text(
-        f"""environments: [dev]
+        f"""schema: 1
+environments: [dev]
 targets:
   local:
     manifests: [{", ".join(manifests)}]

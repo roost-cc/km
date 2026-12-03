@@ -55,7 +55,8 @@ if not INFISICAL_HOST:
     pytest.skip("INFISICAL_HOST not set", allow_module_level=True)
 
 
-CONFIG_TEMPLATE = """environments: [dev]
+CONFIG_TEMPLATE = """schema: 1
+environments: [dev]
 targets:
   t:
     manifests: [uuid, base64, passphrase, ed25519]

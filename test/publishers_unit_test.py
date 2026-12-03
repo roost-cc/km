@@ -190,11 +190,13 @@ targets:
 
 
 def _make_project(tmp_path: Path, config: str = CONFIG, slugs: tuple[str, ...] = ("g",)) -> Path:
-    """Create a project directory with config.yaml and an empty manifests/ dir;
-    target ``t`` lists ``slugs``."""
+    """Create a project directory with config.yaml (``schema: 1`` and
+    ``config``) and an empty manifests/ dir; target ``t`` lists ``slugs``."""
     proj = tmp_path / "proj"
     proj.mkdir()
-    (proj / "config.yaml").write_text(config.replace("SLUGS", f"[{', '.join(slugs)}]"))
+    (proj / "config.yaml").write_text(
+        "schema: 1\n" + config.replace("SLUGS", f"[{', '.join(slugs)}]")
+    )
     (proj / "manifests").mkdir()
     (proj / "runbooks").mkdir()
     (proj / "runbooks" / "r.md").write_text("# stub\n")
@@ -1196,31 +1198,31 @@ def test_validate_checks_only_the_listed_manifests(tmp_path, monkeypatch, capsys
     assert payload["valid"] is True and payload["files_checked"] == 1
 
 
-def test_validate_names_every_nested_manifest_file(tmp_path, monkeypatch, capsys):
-    """F-56 D1: a manifest is manifests/<slug>.yaml; a file below a
-    subdirectory has no slug. The template file is ignored as before."""
-    _patch_destinations(monkeypatch, _validate, _FakePublisher())
-    proj = _make_project(tmp_path)
+def test_a_nested_manifest_is_named_by_its_path(tmp_path, monkeypatch, capsys):
+    """F-177 D14: manifests/infisical/local.yaml has the slug
+    infisical/local in a target's `manifests:` and in `--only`, and
+    validate reports no manifest for sitting in a subdirectory. A nested
+    template and a file that is not yaml are not manifests."""
+    fake = _FakePublisher()
+    _patch_destinations(monkeypatch, _publish, fake)
+    _patch_destinations(monkeypatch, _validate, fake)
+    proj = _make_project(tmp_path, slugs=("g", "infisical/local"))
     _write_manifest(proj, "g.yaml", G_MANIFEST)
+    (proj / "manifests" / "infisical").mkdir()
     (proj / "manifests" / "accounts" / "deep").mkdir(parents=True)
-    _write_manifest(proj, "accounts/apple.yaml", "service: apple\n")
-    _write_manifest(proj, "accounts/deep/aws.yaml", "service: aws\n")
+    _write_manifest(proj, "infisical/local.yaml", G_MANIFEST.replace("/oauth/g/", "/local/"))
+    _write_manifest(proj, "accounts/deep/aws.yaml", "service: aws\nlogin: {id: me}\n")
     _write_manifest(proj, "accounts/_template.yaml", "service: example\n")
     _write_manifest(proj, "accounts/notes.md", "not yaml\n")
 
-    assert _validate.run(_validate_args(proj, schema_only=True)) == 1
-    errors = json.loads(capsys.readouterr().out)["schema"]["errors"]
-    assert errors == [
-        {
-            "manifest": "manifests/",
-            "errors": [
-                "manifests/accounts/apple.yaml: manifests sit directly under manifests/ "
-                "(the slug is the file stem); move it to manifests/<slug>.yaml",
-                "manifests/accounts/deep/aws.yaml: manifests sit directly under manifests/ "
-                "(the slug is the file stem); move it to manifests/<slug>.yaml",
-            ],
-        }
-    ]
+    assert _validate.run(_validate_args(proj, schema_only=True)) == 0
+    result = json.loads(capsys.readouterr().out)["schema"]
+    assert result["errors"] == []
+
+    assert _publish.run(_publish_args(proj, "dev", only=["infisical/local"])) == 0
+    assert fake.store == {("dev", "/local/client_id"): "CID"}
+    assert _publish.run(_publish_args(proj, "dev", only=["accounts/deep/aws"])) == 2
+    assert "does not publish manifest 'accounts/deep/aws'" in capsys.readouterr().err
 
 
 def test_validate_fails_while_accounts_dir_exists(tmp_path, monkeypatch, capsys):

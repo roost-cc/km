@@ -54,8 +54,7 @@ from km import targets as targets_mod
 from km.commands._manifests import (
     declared_secrets,
     manifest_refs,
-    manifest_yaml_files,
-    slug_for,
+    project_manifests,
     target_secrets,
     undeclared_target_values,
 )
@@ -125,7 +124,9 @@ def _load_manifests(
     """Load the manifests ``slugs`` names (the target's list)."""
     out: list[_Manifest] = []
     errors: list[str] = []
-    for path in manifest_yaml_files(project, cfg, slugs):
+    for slug, path in project_manifests(project, cfg).items():
+        if slug not in slugs:
+            continue
         rel = path.relative_to(project.dir).as_posix()
         try:
             parsed = load_manifest(path)
@@ -140,7 +141,6 @@ def _load_manifests(
         if parsed.get("secrets") is not None and not isinstance(parsed.get("secrets"), dict):
             errors.append(f"{rel}: `secrets:` must be a mapping")
             continue
-        slug = slug_for(path, project, cfg)
         secrets, overlaid = target_secrets(parsed, slug, target)
         out.append(
             _Manifest(
@@ -287,7 +287,7 @@ def run(args: argparse.Namespace) -> int:
     dry_run = not args.execute
 
     manifests, errors = _load_manifests(project, cfg, target, target_cfg.manifests)
-    unlisted = {f.stem for f in manifest_yaml_files(project, cfg)} - set(target_cfg.manifests)
+    unlisted = set(project_manifests(project, cfg)) - set(target_cfg.manifests)
     if not errors:
         errors = undeclared_target_values(
             target, {m.slug: declared_secrets(m.parsed) for m in manifests}, unlisted

@@ -22,7 +22,7 @@ def _reset(monkeypatch):
 def _project(root: Path, name: str) -> Path:
     d = root / name
     (d / "manifests").mkdir(parents=True)
-    (d / "config.yaml").write_text("{}\n")
+    (d / "config.yaml").write_text("schema: 1\n")
     return d
 
 

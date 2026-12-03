@@ -41,7 +41,7 @@ def _make_project(tmp_path: Path) -> Path:
     """Create a project directory containing a minimal `config.yaml`."""
     proj = tmp_path / "proj"
     proj.mkdir()
-    (proj / "config.yaml").write_text("{}\n")
+    (proj / "config.yaml").write_text("schema: 1\n")
     (proj / "manifests").mkdir()
     return proj
 
@@ -235,14 +235,36 @@ def test_an_unknown_slug_is_a_usage_error_listing_the_slugs(
         assert f"no manifest {slug!r} (have: google, jwt)" in capsys.readouterr().err
 
 
-def test_a_nested_file_is_not_a_slug(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_nested_manifest_rotates_by_its_path_slug(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F-177 D14: `km rotate infisical/local` rotates
+    manifests/infisical/local.yaml, and the batch walk reaches it; the
+    file stem alone names no manifest."""
     proj = _make_project(tmp_path)
-    (proj / "manifests" / "accounts").mkdir()
-    (proj / "manifests" / "accounts" / "apple.yaml").write_text("service: apple\n")
-    for slug in ("apple", "accounts/apple"):
-        with pytest.raises(SystemExit) as e:
-            _rotate.run(_make_args(slug=slug, config=str(_config_path(proj))))
-        assert e.value.code == 2
+    (proj / "manifests" / "infisical").mkdir()
+    manifest = proj / "manifests" / "infisical" / "local.yaml"
+    manifest.write_text(
+        "service: infisical\nsecrets:\n  auth_secret: OLD\nrotation:\n  runbook: r.md\n"
+        "  groups:\n    g:\n      max_age_days: 90\n      last_rotated: null\n"
+        "      producer: uuid\n      secrets:\n        - name: auth_secret\n"
+    )
+
+    def secret() -> str:
+        return yaml.safe_load(manifest.read_text())["secrets"]["auth_secret"]
+
+    with pytest.raises(SystemExit) as e:
+        _rotate.run(_make_args(slug="local", config=str(_config_path(proj))))
+    assert e.value.code == 2
+    assert "no manifest 'local' (have: infisical/local)" in capsys.readouterr().err
+
+    assert _rotate.run(_make_args(config=str(_config_path(proj)))) == 0
+    batch = secret()
+    assert batch not in ("OLD", "")
+
+    rc = _rotate.run(_make_args(slug="infisical/local", config=str(_config_path(proj)), force="g"))
+    assert rc == 0
+    assert secret() not in ("OLD", "", batch)
 
 
 def test_the_slug_resolves_from_anywhere_through_the_config(
@@ -613,8 +635,9 @@ def test_run_batch_skips_interactive_groups(
 
     monkeypatch.setattr("builtins.input", _no_input)
     monkeypatch.chdir(proj)
-    # Batch rotation reads only manifests/*.yaml: a due group anywhere else
-    # in the project (a nested file, a stray yaml at the root) is left alone.
+    # Batch rotation reads every manifest under manifests/, nested ones
+    # too (F-177 D14): a due group anywhere else in the project (a stray
+    # yaml at the root) is left alone.
     stray = (
         "service: stray\nsecrets:\n  k: null\nrotation:\n  runbook: r.md\n  groups:\n"
         "    g:\n      max_age_days: 30\n      producer: uuid\n      secrets:\n"
@@ -630,7 +653,8 @@ def test_run_batch_skips_interactive_groups(
     assert auto["secrets"]["k"]  # minted
     interactive = yaml.safe_load((proj / "manifests" / "interactive.yaml").read_text())
     assert interactive["secrets"]["api_key"] == "OLD"  # untouched
-    assert (proj / "manifests" / "accounts" / "nested.yaml").read_text() == stray
+    nested = yaml.safe_load((proj / "manifests" / "accounts" / "nested.yaml").read_text())
+    assert nested["secrets"]["k"]  # minted
     assert (proj / "stray.yaml").read_text() == stray
 
 

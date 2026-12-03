@@ -563,11 +563,21 @@ def test_parse_secret_ref_rejects(raw: object) -> None:
 
 @pytest.mark.parametrize(
     "raw",
-    ["../outside:token", "a/b:token", "a\\b:token", ".hidden:token", ".:token", "_template:token"],
+    [
+        "../outside:token",
+        "a/../b:token",
+        "a//b:token",
+        "a\\b:token",
+        ".hidden:token",
+        "a/.hidden:token",
+        ".:token",
+        "_template:token",
+        "a/_template:token",
+    ],
 )
 def test_parse_secret_ref_rejects_invalid_slug(raw: str) -> None:
-    """A slug that slug_path never resolves fails at parse time, so a
-    publisher constructor raises before any write."""
+    """A slug that names no manifest (km.manifest.is_slug) fails at parse
+    time, so a publisher constructor raises before any write."""
     with pytest.raises(ValueError, match="<manifest slug>:<secret>"):
         parse_secret_ref(raw)
 

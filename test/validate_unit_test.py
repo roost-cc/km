@@ -30,7 +30,7 @@ _TARGET_PUBLISHERS = {"infisical": InfisicalPublisher({"host": "http://x"})}
 def _project(tmp_path: Path) -> tuple[Project, LoadedConfig]:
     proj_dir = tmp_path / "proj"
     proj_dir.mkdir()
-    (proj_dir / "config.yaml").write_text("{}\n")
+    (proj_dir / "config.yaml").write_text("schema: 1\n")
     runbooks = proj_dir / "runbooks"
     runbooks.mkdir()
     (runbooks / "r.md").write_text("# stub\n")
@@ -179,7 +179,7 @@ def test_validate_checks_login_schema_for_every_manifest(
         unlisted=block if block.startswith("-") else "service: unlisted\n" + block,
     )
     (proj.dir / "config.yaml").write_text(
-        "environments: [dev]\ntargets:\n  local:\n    manifests: [published]\n"
+        "schema: 1\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [published]\n"
         "    destinations:\n      - publisher: template_file\n        envs: [dev]\n"
         f"        root: {tmp_path / 'out'}\n"
     )
@@ -233,7 +233,7 @@ def _validate_yaml_file_target(
     out_dir.mkdir()
     (out_dir / "s.dev.yaml").write_text(target_file)
     (proj.dir / "config.yaml").write_text(
-        "environments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
+        "schema: 1\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
         "    destinations:\n      - publisher: yaml_file\n        envs: [dev]\n"
         f"        files:\n          s: {out_dir}/s.{{env}}.yaml\n"
     )

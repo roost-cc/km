@@ -6,7 +6,7 @@ Every rotation-bearing manifest has the same shape: a top-level
 rotate command dispatches by the group's ``producer:``.
 
 - ``km rotate`` (no slug): walks every manifest
-  (``<directories.manifests>/*.yaml``), invokes each due group's
+  (``<directories.manifests>/**/*.yaml``), invokes each due group's
   producer, writes minted values back into
   the manifest's ``secrets:`` block. ``interactive`` and ``static``
   groups are silently skipped in batch mode (the former is
@@ -32,7 +32,7 @@ from typing import Any
 
 import yaml
 
-from km.commands._manifests import manifest_yaml_files, resolve_slug
+from km.commands._manifests import project_manifests, resolve_slug
 from km.config import load as load_config
 from km.config import resolve_config_path
 from km.errors import describe_error
@@ -384,7 +384,7 @@ def _run_single(args: argparse.Namespace) -> int:
 def _run_batch(args: argparse.Namespace) -> int:
     cfg = load_config(resolve_config_path(args.config))
     project = load_project(cfg.project_dir)
-    files = manifest_yaml_files(project, cfg)
+    files = project_manifests(project, cfg).values()
 
     total_rotated = 0
     total_failed = 0

@@ -20,7 +20,9 @@ File shape (F-54 Decision Q1)::
   overlaid onto that manifest's ``secrets:`` before publish and
   validate. The secret is still declared in its manifest (name, empty
   value, ``static`` producer); minting skips overlaid names. The slug is
-  the manifest's file stem (``manifests/infisical.yaml`` → ``infisical``).
+  the manifest's path under the manifests directory without ``.yaml``
+  (``manifests/infisical.yaml`` → ``infisical``,
+  :func:`km.manifest.manifest_files`).
 - ``_publishers.<publisher>`` holds what a publisher needs to reach the
   target's instance (km's own credentials). Manifest slugs never start
   with ``_``, so the key cannot collide with one.
@@ -77,17 +79,6 @@ class TargetValues:
 
 def target_path(project_dir: Path, targets_dir: str, name: str) -> Path:
     return (project_dir / targets_dir / f"{name}.yaml").resolve()
-
-
-def manifest_slug(manifest_path: Path, manifests_dir: Path) -> str:
-    """``manifests/apple-user.yaml`` → ``apple-user`` (F-56 D1).
-
-    Raises :class:`ValueError` for a path not directly under
-    ``manifests_dir``: a nested file is not a manifest and has no slug.
-    """
-    if manifest_path.resolve().parent != manifests_dir.resolve():
-        raise ValueError(f"{manifest_path}: not a manifest directly under {manifests_dir}")
-    return manifest_path.stem
 
 
 def load(project_dir: Path, targets_dir: str, name: str) -> TargetValues:
@@ -214,7 +205,6 @@ __all__ = [
     "TargetValues",
     "ensuring",
     "load",
-    "manifest_slug",
     "target_path",
     "update",
 ]

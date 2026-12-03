@@ -3,6 +3,10 @@
 Each project carries its own ``config.yaml`` at the project root. The
 file holds:
 
+- ``schema:`` — required: the integer number of the layout of
+  ``config.yaml`` and every manifest (F-177 D11). km exits on a missing
+  or unsupported number; :data:`SUPPORTED_SCHEMAS` lists the numbers it
+  reads.
 - ``directories:`` — project-relative paths to ``manifests``,
   ``producers``, ``publishers``, ``runbooks``, ``templates``, ``targets``
   (any omitted key inherits the conventional name). ``accounts`` and
@@ -11,8 +15,8 @@ file holds:
   (``dev``, ``test``, …), declared once.
 - ``targets:`` — named targets, each a mapping
   ``{manifests: [<slug>…], destinations: [...]}`` (F-56 D3). ``manifests``
-  lists the slugs (file stems directly under ``directories.manifests``)
-  the target publishes and validates; each must name a manifest.
+  lists the slugs (paths under ``directories.manifests`` without
+  ``.yaml``, F-177 D14) the target publishes and validates; each must name a manifest.
   ``destinations`` run in the order listed. Each names a ``publisher:``,
   the ``envs:`` it accepts (a subset of ``environments:``) and carries the
   publisher's whole configuration as its remaining keys; nothing is
@@ -45,9 +49,13 @@ import yaml
 from km._envexpand import expand as _expand_env_vars
 from km._envexpand import undefined as _undefined_env_vars
 from km.errors import describe_error, load_yaml
-from km.manifest import TEMPLATE_FILENAMES
+from km.manifest import manifest_files
 
 CONFIG_FILENAME = "config.yaml"
+
+# The layouts of ``config.yaml`` and the manifests that this km reads
+# (F-177 D11). The schema belongs to km; ``schema:`` names one of these.
+SUPPORTED_SCHEMAS = frozenset({1})
 
 DEFAULT_DIRECTORIES: dict[str, str] = {
     "manifests": "manifests",
@@ -235,6 +243,7 @@ def load(config_path: str | Path) -> LoadedConfig:
         raw = {}
     if not isinstance(raw, dict):
         _fail(path, "top-level must be a mapping")
+    _check_schema(raw, path)
 
     retired = [k for k in ("publishers", "producers") if k in raw]
     if retired:
@@ -258,7 +267,7 @@ def load(config_path: str | Path) -> LoadedConfig:
         environments,
         path,
         project_dir,
-        _manifest_slugs(project_dir / directories.manifests),
+        set(manifest_files(project_dir / directories.manifests)),
     )
 
     return LoadedConfig(
@@ -270,6 +279,17 @@ def load(config_path: str | Path) -> LoadedConfig:
         producers=producers,
         unresolved=unresolved,
     )
+
+
+def _check_schema(raw: dict, path: Path) -> None:
+    """Exit 2 unless ``schema:`` is one of :data:`SUPPORTED_SCHEMAS`, as an
+    integer; it is read before anything else of the file."""
+    supported = ", ".join(str(n) for n in sorted(SUPPORTED_SCHEMAS))
+    if "schema" not in raw:
+        _fail(path, f"schema: is required; km supports: {supported}")
+    got = raw["schema"]
+    if not isinstance(got, int) or isinstance(got, bool) or got not in SUPPORTED_SCHEMAS:
+        _fail(path, f"schema: {got!r} is not supported; km supports: {supported}")
 
 
 def _expand_targets(raw: Any) -> tuple[Any, dict[str, list[str]]]:
@@ -320,17 +340,6 @@ def _parse_environments(raw: Any, path: Path) -> list[str]:
     if len(set(raw)) != len(raw):
         _fail(path, "`environments:` lists an environment twice")
     return list(raw)
-
-
-def _manifest_slugs(manifests_dir: Path) -> set[str]:
-    """The slugs of the manifests directly under ``manifests_dir``."""
-    if not manifests_dir.is_dir():
-        return set()
-    return {
-        f.stem
-        for f in manifests_dir.glob("*.yaml")
-        if f.is_file() and f.name not in TEMPLATE_FILENAMES
-    }
 
 
 def _parse_targets(

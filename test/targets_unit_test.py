@@ -51,18 +51,6 @@ def test_overlay_lays_target_values_over_the_manifest_secrets(tmp_path: Path) ->
     assert values.publisher_state("postgresql") == {}
 
 
-def test_manifest_slug(tmp_path: Path) -> None:
-    manifests = tmp_path / "manifests"
-    assert targets.manifest_slug(manifests / "infisical.yaml", manifests) == "infisical"
-    assert targets.manifest_slug(manifests / "apple-user.yaml", manifests) == "apple-user"
-
-
-@pytest.mark.parametrize("rel", ["manifests/accounts/apple.yaml", "elsewhere/apple.yaml"])
-def test_a_file_not_directly_under_manifests_has_no_slug(tmp_path: Path, rel: str) -> None:
-    with pytest.raises(ValueError, match="not a manifest directly under"):
-        targets.manifest_slug(tmp_path / rel, tmp_path / "manifests")
-
-
 @pytest.mark.parametrize(
     "body, message",
     [

@@ -50,21 +50,32 @@ Clearing does not stop a clipboard-history manager from keeping the value.
 A "project" is any directory containing a `config.yaml`. The directory
 and everything under it belong to that project.
 
-A manifest is `manifests/<slug>.yaml` (default subdir: `manifests/`),
-directly in that directory. Its **slug** is the file stem, and every
-command names a manifest by it: `km rotate <slug>`, `km publish --only
-<slug>`, the keys of `targets/<target>.yaml` and a target's
-`manifests:` list. `km validate` fails on any `*.yaml` below a
-subdirectory of `manifests/`, naming each file (`_template.yaml` is
-ignored everywhere).
+A manifest is `manifests/<slug>.yaml` (default subdir: `manifests/`), at
+any depth. Its **slug** is its path under `manifests/` without `.yaml`:
+`manifests/apple-user.yaml` is `apple-user`, and
+`manifests/infisical/local.yaml` is `infisical/local`. Every command
+names a manifest by its slug: `km rotate <slug>`, `km publish --only
+<slug>`, `km login <slug>`, `km mfa <slug>`, the keys of
+`targets/<target>.yaml` and a target's `manifests:` list. A slug's
+segments are separated by `/`; a slug with an empty segment, a segment
+that starts with `.` (so also `..`), or a `\` names no manifest, so a
+file below a dot directory is not a manifest. `_template.yaml` is
+ignored at every depth.
 
-`config.yaml` is per-project. It carries two axes: **environments**
+`config.yaml` is per-project. Its first key is the required `schema:`,
+the number of the layout of `config.yaml` and every manifest of the
+project. The schema belongs to km; this km supports `schema: 1`. Every
+command exits 2 on a missing or unsupported number and names the
+numbers km supports. It carries two axes: **environments**
 (the application's deployment environments, declared once) and
 **targets** (named mappings of the manifests the target publishes, by
 slug, and an ordered list of destinations, each naming a publisher, its
 configuration and the environments it accepts):
 
 ```yaml
+# Required: the layout of this file and of every manifest (km supports 1).
+schema: 1
+
 # Project-relative directories — defaults applied when omitted.
 directories:
   manifests: manifests
@@ -435,7 +446,7 @@ the target does not publish it. In order:
 
 `km rotate <slug>` rotates the due (or `--force`d) groups of
 `manifests/<slug>.yaml`; an unknown slug is a usage error listing the
-slugs. With no slug it sweeps every `manifests/*.yaml`, skipping
+slugs. With no slug it sweeps every manifest under `manifests/`, skipping
 `interactive` and `static` groups unless `--force` names one. It
 changes the manifest only and calls no publisher; publish the rotated
 group afterwards to each target that should get the new values:
@@ -531,9 +542,8 @@ Two rotations of one target at once are not handled.
 `km validate <target> [<env>…]` answers a single question: is the
 target in a valid state? Three gates run in order:
 
-1. **Schema** — no `*.yaml` sits below a subdirectory of
-   `<project>/<directories.manifests>/` (each is named), and every
-   manifest the target lists parses, has the required keys, references resolve (every `producer:`
+1. **Schema** — every manifest the target lists parses, has the
+   required keys, references resolve (every `producer:`
    and `publishers.<name>:` resolves via the loader), and each
    publisher's own `validate()` accepts its section.
 2. **Freshness** — every rotation group's `last_rotated` is non-null

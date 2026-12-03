@@ -140,15 +140,38 @@ def test_missing_manifests_dir_lists_none(project: Path, capsys) -> None:
     assert capsys.readouterr().err == "error: no login 'aws-sso'; logins with mfa: none\n"
 
 
-@pytest.mark.parametrize("name", ["../aws-sso", ".hidden", "sub/aws-sso", "_template"])
+def _populate_escapes(project: Path) -> None:
+    for rel in ("aws-sso", ".hidden", "_template", "sub/aws-sso", "sub/.hidden", "sub/_template"):
+        path = project / f"{rel}.yaml"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(_login(f"{{mfa: {SECRET}}}"))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../aws-sso",
+        ".hidden",
+        "_template",
+        "sub/../aws-sso",
+        "sub/.hidden",
+        "sub/_template",
+        "sub//aws-sso",
+        "/sub/aws-sso",
+        "sub/aws-sso/",
+        "sub\\aws-sso",
+    ],
+)
 def test_slug_cannot_escape(project: Path, capsys, name: str) -> None:
-    (project / "aws-sso.yaml").write_text(_login(f"{{mfa: {SECRET}}}"))
-    (project / ".hidden.yaml").write_text(_login(f"{{mfa: {SECRET}}}"))
-    (project / "_template.yaml").write_text(_login(f"{{mfa: {SECRET}}}"))
-    (project / "sub").mkdir()
-    (project / "sub" / "aws-sso.yaml").write_text(_login(f"{{mfa: {SECRET}}}"))
+    _populate_escapes(project)
     assert _run(_args(name)) == 1
     assert "no login" in capsys.readouterr().err
+
+
+def test_a_nested_manifest_is_a_login_by_its_path(project: Path, capsys) -> None:
+    _populate_escapes(project)
+    assert _run(_args("sub/aws-sso"), times=(10.0,)) == 0
+    assert capsys.readouterr().err == "sub/aws-sso: 20s left, copied to clipboard\n"
 
 
 @pytest.mark.parametrize(

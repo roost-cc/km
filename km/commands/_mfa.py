@@ -20,6 +20,7 @@ from km import clipboard, logins, otp
 from km.config import load as load_config
 from km.config import resolve_config_path
 from km.errors import describe_error, load_yaml
+from km.manifest import manifest_path
 from km.manifest_io import effective_login
 from km.project import resolve_project
 
@@ -44,7 +45,7 @@ def run(
     manifests_dir = logins.manifests_dir(cfg, project)
 
     slug = args.slug
-    path = logins.manifest_path(manifests_dir, slug)
+    path = manifest_path(manifests_dir, slug)
     if path is None:
         return _error(logins.unknown_message(slug, manifests_dir, _HAS_MFA, _KIND))
 

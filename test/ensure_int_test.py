@@ -43,7 +43,8 @@ def infisical_host(infisical_instance):
     return infisical_instance.host
 
 
-CONFIG = """environments: [dev, test]
+CONFIG = """schema: 1
+environments: [dev, test]
 targets:
   t:
     manifests: [jwt, db, client]

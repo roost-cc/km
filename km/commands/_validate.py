@@ -4,9 +4,7 @@ Only the manifests the target lists are checked, except that every
 manifest's ``login:`` and ``notes:`` are (a login-only manifest belongs
 to no target). Three gates, run in order:
 
-1. **Schema**: no ``*.yaml`` sits below a subdirectory of the manifests
-   directory (a manifest is ``<slug>.yaml`` directly in it, F-56 D1);
-   every listed manifest parses; required keys present;
+1. **Schema**: every listed manifest parses; required keys present;
    producer/publisher names resolve via the loader; per-publisher
    ``validate()`` checks pass; every per-target value overlays a secret
    its manifest declares.
@@ -47,9 +45,7 @@ from km import targets as targets_mod
 from km.commands._manifests import (
     declared_secrets,
     manifest_refs,
-    manifest_yaml_files,
-    nested_manifest_files,
-    slug_for,
+    project_manifests,
     target_secrets,
     undeclared_target_values,
 )
@@ -411,9 +407,8 @@ def _check_freshness(parsed: dict, manifest_path: Path, project_dir: Path) -> li
 
 
 def _check_publication(
-    parsed_per_file: dict[Path, dict],
+    parsed_per_file: dict[str, tuple[Path, dict]],
     project: Project,
-    cfg: LoadedConfig,
     loaded: list[LoadedDestination],
     target: targets_mod.TargetValues,
     envs: list[str],
@@ -433,8 +428,8 @@ def _check_publication(
     reach_errors: list[str] = []
 
     triples = []
-    for fp, parsed in parsed_per_file.items():
-        secrets, _overlaid = target_secrets(parsed, slug_for(fp, project, cfg), target)
+    for slug, (fp, parsed) in parsed_per_file.items():
+        secrets, _overlaid = target_secrets(parsed, slug, target)
         triples.append((fp, parsed, secrets))
 
     for ld in loaded:
@@ -674,8 +669,9 @@ def run(args: argparse.Namespace) -> int:
     envs = cfg.select_envs(target_name, list(getattr(args, "envs", None) or []))
     target = targets_mod.load(project.dir, cfg.directories.targets, target_name)
 
-    files = manifest_yaml_files(project, cfg, target_cfg.manifests)
-    unlisted = {f.stem for f in manifest_yaml_files(project, cfg)} - set(target_cfg.manifests)
+    all_files = project_manifests(project, cfg)
+    files = {s: fp for s, fp in all_files.items() if s in target_cfg.manifests}
+    unlisted = set(all_files) - set(target_cfg.manifests)
 
     result = ValidateResult(
         project_name=project.name,
@@ -705,35 +701,22 @@ def run(args: argparse.Namespace) -> int:
                 "and delete accounts/"
             ]
 
-        # A file below a subdirectory has no slug, so no target can list
-        # it: name each one before the per-manifest checks.
-        nested = nested_manifest_files(project, cfg)
-        if nested:
-            result.schema_errors[f"{cfg.directories.manifests}/"] = [
-                f"{fp.relative_to(project.dir).as_posix()}: manifests sit directly under "
-                f"{cfg.directories.manifests}/ (the slug is the file stem); move it to "
-                f"{cfg.directories.manifests}/<slug>.yaml"
-                for fp in nested
-            ]
-
-        parsed_per_file: dict[Path, dict] = {}
+        parsed_per_file: dict[str, tuple[Path, dict]] = {}
         declared: dict[str, set[str] | None] = {}
-        for fp in files:
+        for slug, fp in files.items():
             rel = fp.relative_to(project.dir).as_posix()
             errors, parsed = _validate_file(fp, project, cfg=cfg, publishers=by_name)
             if errors:
                 result.schema_errors[rel] = errors
-            declared[slug_for(fp, project, cfg)] = (
-                None if parsed is None else declared_secrets(parsed)
-            )
+            declared[slug] = None if parsed is None else declared_secrets(parsed)
             if parsed is not None and not errors:
-                parsed_per_file[fp] = parsed
+                parsed_per_file[slug] = (fp, parsed)
         # A manifest no target lists (a login-only one) is still read by
         # `km login`, `km mfa` and `login.from`: its `login:` and `notes:`
         # are checked whichever target is validated.
         manifests_dir = (project.dir / cfg.directories.manifests).resolve()
-        for fp in manifest_yaml_files(project, cfg):
-            if fp.stem not in unlisted:
+        for slug, fp in all_files.items():
+            if slug not in unlisted:
                 continue
             rel = fp.relative_to(project.dir).as_posix()
             try:
@@ -756,11 +739,11 @@ def run(args: argparse.Namespace) -> int:
 
         schema_only = bool(getattr(args, "schema_only", False))
         if not schema_only:
-            for fp, parsed in parsed_per_file.items():
+            for fp, parsed in parsed_per_file.values():
                 result.stale.extend(_check_freshness(parsed, fp, project.dir))
 
             missing, differs, store_only, reach = _check_publication(
-                parsed_per_file, project, cfg, loaded, target, envs
+                parsed_per_file, project, loaded, target, envs
             )
             result.missing.extend(missing)
             result.differs.extend(differs)
