@@ -281,6 +281,16 @@ def test_write_deletes_and_creates(tmp_path: Path) -> None:
     assert yaml.safe_load((tmp_path / "m.yaml").read_text())["list"] == [2]
 
 
+@pytest.mark.parametrize("text", ["", "# only a comment\n", "~\n"])
+def test_a_write_to_an_empty_file_creates_the_mapping(tmp_path: Path, text: str) -> None:
+    # An operator may create the instance's manifest empty; what ensure
+    # records there must not be lost.
+    loader = _files(tmp_path, {"m.yaml": text})
+    loader.file("m.yaml").write({"/secrets/project_id": "P1"})
+    assert yaml.safe_load((tmp_path / "m.yaml").read_text()) == {"secrets": {"project_id": "P1"}}
+    assert loader.file("m.yaml").read("/secrets/project_id") == "P1"
+
+
 def test_a_read_after_a_write_sees_the_new_value(tmp_path: Path) -> None:
     loader = _files(tmp_path, {"m.yaml": _MANIFEST})
     f = loader.file("m.yaml")

@@ -264,6 +264,9 @@ class File:
         with fileio.locked([self.path.parent]):
             rt = _round_trip_yaml()
             data = load_yaml(rt.load, self.path.read_text(encoding="utf-8"))
+            if data is None:
+                # An empty file is an empty mapping, as on the path of a set.
+                data = CommentedMap()
             planned = [(p, tuple(JsonPointer(p).parts), v) for p, v in changes.items()]
             for pointer, parts, _ in planned:
                 self._refuse_refs(data, parts, pointer)

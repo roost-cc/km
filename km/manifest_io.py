@@ -230,9 +230,8 @@ def _login_secret_refs(file: refs.File, login: Any, remove: set[str]) -> list[st
 def _check_secrets_write(
     manifest_path: Path, file: refs.File, data: Any, group_name: str, remove: set[str]
 ) -> None:
-    """:func:`write_secrets`' refusals, on the manifest as written."""
-    if data is None:
-        raise ValueError(f"manifest {manifest_path} is empty")
+    """:func:`write_secrets`' refusals, on the manifest as written (an
+    empty file is an empty mapping, so it has no `rotation:`)."""
     named = _login_secret_refs(file, data.get("login"), remove)
     if named:
         raise ValueError(
