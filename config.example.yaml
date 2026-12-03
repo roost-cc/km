@@ -1,4 +1,5 @@
-# Required: the number of the layout of this file and of every manifest.
+# Required: the number of the layout of this file, of every manifest and of
+# every mapping file.
 # The schema belongs to km; this km supports 2.
 schema: 2
 
@@ -72,7 +73,7 @@ targets:
           user: postgres
           password: postgres
       # Synapse's yaml files: rendered by template_file above, their secret
-      # nodes set in place (addressed `<key>:<JSONPath>` in the manifest),
+      # nodes set in place (addressed `<key>:<JSONPath>` in the mapping file),
       # then the reload command runs as `apply` (optional).
       - publisher: yaml_file
         mapping: mappings/yaml_file.yaml

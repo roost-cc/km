@@ -9,7 +9,8 @@
 #
 # Two manifest shapes:
 #
-#   1. Rotation-bearing (this template) — `secrets:` + `rotation:`, with each group declaring a `producer:` (typically
+#   1. Rotation-bearing (this template) — `secrets:` + `rotation:`, with
+#      each group declaring a `producer:` (typically
 #      `interactive` for vendor dashboards, or a registered minting
 #      producer like `ed25519`/`uuid`/`passphrase`/`base64-32`).
 #   2. Login-only — one console or vendor login: `login:` (url, id,

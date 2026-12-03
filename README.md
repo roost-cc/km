@@ -63,8 +63,8 @@ file below a dot directory is not a manifest. `_template.yaml` is
 ignored at every depth.
 
 `config.yaml` is per-project. Its first key is the required `schema:`,
-the number of the layout of `config.yaml` and every manifest of the
-project. The schema belongs to km; this km supports `schema: 2`. Every
+the number of the layout of `config.yaml`, every manifest and every
+mapping file of the project. The schema belongs to km; this km supports `schema: 2`. Every
 command exits 2 on a missing or unsupported number and names the
 numbers km supports. It carries two axes: **environments**
 (the application's deployment environments, declared once) and
@@ -73,7 +73,8 @@ slug, and an ordered list of destinations, each naming a publisher, its
 configuration and the environments it accepts):
 
 ```yaml
-# Required: the layout of this file and of every manifest (km supports 2).
+# Required: the layout of this file, every manifest and every mapping file
+# (km supports 2).
 schema: 2
 
 # Project-relative directories — defaults applied when omitted.
