@@ -27,7 +27,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from km import refs
+from km import fileio, refs
 from km._envexpand import expand as _expand_env_vars
 from km.errors import describe_error
 
@@ -191,6 +191,9 @@ def write_secrets(
       is atomic (:func:`km.fileio.write_replacing`). The lock does not
       cover what a caller decided before the call: two runs that both
       set one name each write their value, and the later write stays.
+      With ``remove``, the lock of each directory that the login reads a
+      file in is held too, so a write to such a file waits until the
+      guard and the write are done.
     - A ``$ref`` at or above a node it changes refuses the write
       (:class:`km.refs.RefError`, a :class:`ValueError`).
     """
@@ -208,7 +211,29 @@ def write_secrets(
     def check(data: Any) -> None:
         _check_secrets_write(manifest_path, file, data, group_name, remove)
 
-    file.write(changes, check=check)
+    # A removal also holds the lock of each directory the login reads a
+    # file in, so the guard and the write see one state of those files.
+    # A new directory found under the locks means: retake them all, in
+    # order, with it.
+    dirs = {file.path.parent}
+    while True:
+        with fileio.locked(dirs):
+            found = _login_dirs(file) - dirs if remove else set()
+            if not found:
+                file.write(changes, check=check)
+                return
+        dirs |= found
+
+
+def _login_dirs(file: refs.File) -> set[Path]:
+    """The directory of each project file that a read of ``file``'s
+    ``login:`` reads, at any hop. A directory that does not exist, or
+    is outside the project, holds nothing the read can use."""
+    return {
+        path.parent
+        for _label, path, _parts in file.reached("/login")
+        if path.parent.is_dir() and path.parent.resolve().is_relative_to(file.loader.root)
+    }
 
 
 def _login_secret_refs(file: refs.File, remove: set[str]) -> list[str]:

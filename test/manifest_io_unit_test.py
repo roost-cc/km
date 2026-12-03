@@ -451,6 +451,75 @@ def test_write_secrets_keeps_secrets_named_through_a_login_ref(
     assert manifest.read_text() == text
 
 
+@pytest.mark.parametrize(
+    ("login", "helpers"),
+    [
+        # The login is a helper's login, in another directory.
+        ("{$ref: '../helpers/login.yaml#/login'}", {"helpers/login.yaml": "login: {id: STATIC}\n"}),
+        # A field of the login reads a helper.
+        (
+            "{id: {$ref: '../helpers/login.yaml#/login/id'}}",
+            {"helpers/login.yaml": "login: {id: S}\n"},
+        ),
+        # Two hops, through two other directories.
+        (
+            "{$ref: '../helpers/login.yaml#/login'}",
+            {
+                "helpers/login.yaml": "login: {$ref: '../more/login.yaml#/login'}\n",
+                "more/login.yaml": "login: {id: STATIC}\n",
+            },
+        ),
+    ],
+    ids=["login-ref", "field-ref", "two-hops"],
+)
+def test_remove_and_helper_login_write_share_a_consistent_state(
+    tmp_path: Path, monkeypatch, login: str, helpers: dict[str, str]
+) -> None:
+    """While the removal guard and the write run, a write to a file the
+    login reads (here from another thread, as from another km run) waits.
+    So the guard's state of that file is the one the removal is written on."""
+    import threading
+
+    import km.manifest_io as mio
+
+    (tmp_path / "manifests").mkdir()
+    manifest = tmp_path / "manifests" / "x.yaml"
+    manifest.write_text(
+        f"login: {login}\nsecrets: {{old: O}}\nrotation: {{groups: {{g: {{last_rotated: null}}}}}}\n"
+    )
+    for name, text in helpers.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text)
+    # A helper that holds the login starts to read the secret being
+    # removed; one whose login is a `$ref` gets another change.
+    old = {"$ref": "../manifests/x.yaml#/secrets/old"}
+    changes = {
+        name: {"/touched": True} if "$ref" in text else {"/login/id": old}
+        for name, text in helpers.items()
+    }
+    real_check = mio._check_secrets_write
+    writers: list[threading.Thread] = []
+
+    def change_helpers_during_guard(*args, **kwargs):
+        for name, change in changes.items():
+            writer = threading.Thread(target=Loader(tmp_path).file(name).write, args=(change,))
+            writer.start()
+            writers.append(writer)
+        for writer in writers:
+            writer.join(timeout=0.3)
+            assert writer.is_alive(), "a helper write did not wait for the removal"
+        real_check(*args, **kwargs)
+
+    monkeypatch.setattr(mio, "_check_secrets_write", change_helpers_during_guard)
+    write_secrets(Loader(tmp_path), manifest, "g", {}, remove=["old"])
+    for writer in writers:
+        writer.join()
+    assert "old" not in yaml.safe_load(manifest.read_text())["secrets"]
+    for name, change in changes.items():
+        written = Loader(tmp_path).file(name).written()
+        assert written.get("touched") if "/touched" in change else written["login"]["id"] == old
+
+
 def _write_after_both_read(manifest: Path, name: str, barrier) -> None:
     """Child process: write ``name`` with ``write_secrets``, waiting after
     the read until the other child has read too (or the barrier times
