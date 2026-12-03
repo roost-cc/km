@@ -18,7 +18,7 @@ from _malformed_yaml import SECRET, YAML_FILE_FAILURES, break_yaml_file
 from km import refs
 from km.errors import describe_error
 from km.infisical import Identity, SecretInfo, SecretMetadata
-from km.publishers import ManifestRef
+from km.publishers import ManifestRef, infisical
 from km.publishers.infisical import InfisicalPublisher, check_config
 
 
@@ -867,6 +867,37 @@ def test_destination_problems_name_a_ref_at_or_above_a_key_under_credentials(
     assert len(found) == len(problems)
     for message, problem in zip(found, problems, strict=True):
         assert problem in message
+
+
+_OPERATIONS = {"ensure": infisical._ENSURED, "rotate": infisical._ROTATED}
+
+
+@pytest.mark.parametrize(
+    ("operation", "key"),
+    [(op, key) for op in sorted(_OPERATIONS) for key in (*infisical._RECORDED, "new_key")],
+)
+def test_a_write_under_credentials_records_only_its_operations_keys(
+    tmp_path: Path, operation: str, key: str
+) -> None:
+    """Each key an operation records is one that `provides` (ensure's keys)
+    or `destination_problems` (every key) covers; any other key is refused
+    and nothing is written."""
+    manifest = credentials_manifest(tmp_path)
+    before = manifest.read_text()
+    pub = InfisicalPublisher(_ENSURE_CONFIG)
+    bind(pub, tmp_path)
+    owned = _OPERATIONS[operation]
+    covered = {p for _f, p in pub.provides()} if operation == "ensure" else set()
+    if key not in owned:
+        with pytest.raises(RuntimeError, match=f"{key} is not a key that this operation"):
+            pub._set(owned, {key: "v"})
+        assert manifest.read_text() == before
+        return
+    pub._set(owned, {key: "v"})
+    assert recorded(manifest)[key] == "v"
+    assert operation == "rotate" or f"/secrets/{key}" in covered
+    manifest.write_text(f"secrets:\n  {key}: {{$ref: 'other.yaml#/x'}}\n")
+    assert len(pub.destination_problems()) == 1
 
 
 @pytest.mark.parametrize(

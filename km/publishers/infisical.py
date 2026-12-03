@@ -103,7 +103,11 @@ _ADMIN_IDENTITY = "Instance Admin Identity"
 # (key, identity name) for each token km records: what a new AUTH_SECRET
 # makes km mint again.
 _TOKENS = (("admin_token", _ADMIN_IDENTITY), *((k, n) for k, n, _r in _IDENTITIES))
-# The keys ensure records under the credentials node.
+# The keys under the credentials node, by the operation that records them.
+# Each write (`_set`) names its operation's keys and refuses any other key,
+# so `provides` (ensure's keys) and `destination_problems` (every key) miss
+# no key that a write records.
+# The keys ensure records; a reissued token goes to its ensured key too.
 _ENSURED = (
     "admin_password",
     "admin_token",
@@ -111,9 +115,10 @@ _ENSURED = (
     "project_id",
     *(k for k, _n, _r in _IDENTITIES),
 )
-# Every key the publisher writes there: the ensured ones, the instance's two
-# master keys and the root key's labels, which `km infisical rotate-*` records.
-_RECORDED = (*_ENSURED, "encryption_key", "auth_secret", "root_key_label", "root_key_active")
+# The instance's two master keys and the root key's labels, which
+# `km infisical rotate-*` records.
+_ROTATED = ("encryption_key", "auth_secret", "root_key_label", "root_key_active")
+_RECORDED = (*_ENSURED, *_ROTATED)
 _READY_TIMEOUT_S = 300
 # What Infisical creates with every new project.
 _DEFAULT_ENVS = frozenset({"dev", "staging", "prod"})
@@ -265,13 +270,21 @@ class InfisicalPublisher(Publisher):
         value = self._state().get(key)
         return value if isinstance(value, str) else ""
 
-    def _set(self, updates: Mapping[str, str]) -> None:
+    def _set(self, owned: tuple[str, ...], updates: Mapping[str, str]) -> None:
         """Record ``updates`` (key → value) under the credentials node, in
-        one write of its file.
+        one write of its file. ``owned`` holds the keys of the operation
+        that writes (:data:`_ENSURED` or :data:`_ROTATED`); a key outside
+        it raises :class:`RuntimeError` and writes nothing.
 
         Written after every step, so a later failure never loses a
         credential the instance has already issued.
         """
+        stray = sorted(set(updates) - set(owned))
+        if stray:
+            raise RuntimeError(
+                f"infisical publisher: {', '.join(stray)} is not a key that this "
+                "operation records under the credentials node"
+            )
         self._file.write({self._pointer(k): v for k, v in updates.items()})
 
     def provides(self) -> set[tuple[Path, str]]:
@@ -422,14 +435,14 @@ class InfisicalPublisher(Publisher):
             # The password is recorded before the instance takes it, so a
             # failure to record the token afterwards still leaves km a way in.
             password = _mint_admin_password()
-            self._set({"admin_password": password})
+            self._set(_ENSURED, {"admin_password": password})
             with self._admin(None) as anon:
                 boot = anon.bootstrap(
                     email=self._admin_email,  # type: ignore[arg-type]
                     password=password,
                     organization=self._org_name,  # type: ignore[arg-type]
                 )
-            self._set({"admin_token": boot.token, "org_id": boot.org_id})
+            self._set(_ENSURED, {"admin_token": boot.token, "org_id": boot.org_id})
             sys.stderr.write(f"  bootstrapped {label}\n")
             created.append(f"bootstrap {label}")
             admin_token = boot.token
@@ -446,7 +459,7 @@ class InfisicalPublisher(Publisher):
                     return created + self._plan_rest(True, need_tokens)
                 project_id = admin.create_project(self._project_name)
                 try:
-                    self._set({"project_id": project_id})
+                    self._set(_ENSURED, {"project_id": project_id})
                 except Exception as err:
                     raise RuntimeError(
                         f"target {self.target_name!r}: created project {self._project_name!r} "
@@ -493,7 +506,7 @@ class InfisicalPublisher(Publisher):
                     admin.add_identity_to_project(project_id, ident.id, role)
                     created.append(f"identity {ident_name} project role {role}")
                 token = admin.create_token(ident.id, self.token_name())
-                self._set({key: token.access_token})
+                self._set(_ENSURED, {key: token.access_token})
                 sys.stderr.write(f"  created identity {ident_name!r} ({role}) and its token\n")
                 created.append(f"identity {ident_name} token")
         return created
@@ -601,7 +614,7 @@ class InfisicalPublisher(Publisher):
         """Create a new ``ENCRYPTION_KEY`` on the instance and record it at once."""
         rotation = admin.rotate_root_key()
         try:
-            self._set({"encryption_key": rotation.key, "root_key_label": rotation.label})
+            self._set(_ROTATED, {"encryption_key": rotation.key, "root_key_label": rotation.label})
         except Exception as err:
             raise RuntimeError(
                 f"target {self.target_name!r}: Infisical staged root key {rotation.label}, but "
@@ -618,10 +631,10 @@ class InfisicalPublisher(Publisher):
 
     def confirm_root_key(self, label: str) -> None:
         """Record that a run saw root key ``label`` active."""
-        self._set({"root_key_active": label})
+        self._set(_ROTATED, {"root_key_active": label})
 
     def record_auth_secret(self, value: str) -> None:
-        self._set({"auth_secret": value})
+        self._set(_ROTATED, {"auth_secret": value})
 
     def runs_recorded_auth_secret(self, admin: InfisicalAdmin) -> bool:
         """Whether Infisical signed ``admin``'s login token with the
@@ -654,7 +667,7 @@ class InfisicalPublisher(Publisher):
         moment Infisical issues it."""
         for entry in plan:
             token = admin.create_token(entry.identity.id, self.token_name())
-            self._set({entry.key: token.access_token})
+            self._set(_ENSURED, {entry.key: token.access_token})
             sys.stderr.write(
                 f"  minted and recorded {entry.key} (identity {entry.identity.name!r})\n"
             )
