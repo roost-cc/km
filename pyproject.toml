@@ -14,6 +14,7 @@ dependencies = [
     "cryptography>=43",
     "ruamel.yaml>=0.18",
     "jsonpath-rfc9535>=2.0.2,<3",
+    "jsonpointer>=3",
     "pyjwt>=2.8",
 ]
 

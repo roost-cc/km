@@ -105,7 +105,7 @@ def test_write_secrets_cleans_up_tmp_on_dump_failure(
     manifest = tmp_path / "acme.yaml"
     manifest.write_text(SAMPLE_MANIFEST)
 
-    import km.manifest_io as mio
+    import km.refs as mio
 
     real_round_trip = mio._round_trip_yaml
 
@@ -482,8 +482,9 @@ def _write_after_both_read(manifest: Path, name: str, barrier) -> None:
     import threading
 
     import km.manifest_io as mio
+    import km.refs
 
-    real_round_trip = mio._round_trip_yaml
+    real_round_trip = km.refs._round_trip_yaml
 
     def waiting_yaml():
         rt = real_round_trip()
@@ -500,7 +501,7 @@ def _write_after_both_read(manifest: Path, name: str, barrier) -> None:
         rt.load = load
         return rt
 
-    mio._round_trip_yaml = waiting_yaml
+    km.refs._round_trip_yaml = waiting_yaml
     mio.write_secrets(manifest, "acme-creds", {name: f"NEW_{name}"})
 
 

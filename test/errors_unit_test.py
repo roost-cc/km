@@ -17,7 +17,7 @@ from _malformed_yaml import SECRET as _YAML_SECRET
 from _malformed_yaml import SHAPES as _SHAPES
 
 import km
-from km import config, manifest, manifest_io, targets
+from km import config, manifest, manifest_io, refs, targets
 from km.errors import YAMLLoadError, describe_error, load_yaml
 from km.publishers import postgresql, yaml_file
 
@@ -109,6 +109,8 @@ _LOAD_SITES = {
     "manifest_io.read_raw": manifest_io.read_raw,
     "manifest_io.write_secrets": lambda path: manifest_io.write_secrets(path, "g", {"k": "v"}),
     "postgresql._read_login_file": lambda path: postgresql._read_login_file("dev", str(path)),
+    "refs.File.read": lambda path: refs.Loader(path.parent).file(path.name).read("/k"),
+    "refs.File.write": lambda path: refs.Loader(path.parent).file(path.name).write({"/k": "v"}),
     "targets.load": lambda path: targets.load(path.parent, ".", path.stem),
     "yaml_file._load": yaml_file._load,
 }

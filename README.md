@@ -351,6 +351,43 @@ non-mapping `notes:`; and the old `account:` block ("renamed to
 `directories.accounts` in `config.yaml` fails the load: both are
 retired.
 
+### References
+
+A value can name another value with a reference (F-177): a mapping with
+the one key `$ref`. Its value is an RFC 3986 URI reference with an RFC
+6901 JSON Pointer as its fragment.
+
+```yaml
+# manifests/s3.yaml
+login:
+  url: https://console.aws.amazon.com
+  id: { $ref: '#/secrets/access_key_id' }
+  password: { $ref: '#/secrets/secret_access_key' }
+console: { $ref: 'aws-root.yaml#/login' }
+backup: { $ref: '../shared/codes.yaml#/aws/0' }
+```
+
+- A relative reference resolves against the file it is written in.
+  `#/secrets/x` names a node of the same file; a reference without a
+  fragment names the whole file.
+- The pointer names any node. In a key, `~1` stands for `/` and `~0`
+  for `~`; other characters are percent-encoded as in any URI.
+- km follows a `$ref` wherever it meets one: at the node a pointer
+  names, inside that node, and at any step of the path. Each hop
+  resolves against its own file, and km reads the values as written
+  (no `$VAR` expansion).
+- A reference names a file in the project directory: no scheme other
+  than `file:`, no host, and no path outside the project.
+- km writes a file as written and never through a reference. When a
+  `$ref` is at or above a node that km would change, km writes nothing
+  and the error names the reference.
+
+km stops with an error that names the reference, and never prints a
+value read through one, for: a cycle (the message lists the chain of
+references), a file it cannot read, a path that names no node, a `$ref`
+beside another key, a `$ref` whose value is not a string, and a
+reference outside the project. The loader is `km/refs.py`.
+
 ## Producers
 
 A producer mints fresh values for one rotation group. The km package

@@ -11,24 +11,23 @@ dict.
 ``km mfa`` and the interactive producer read (F-56 D2);
 :func:`login_errors` is its schema check.
 
-The write side (:func:`write_secrets`) round-trips through ruamel so
-comments and formatting survive, and only mutates the ``secrets:``
-block plus ``rotation.groups[…].last_rotated`` — the rest of the file
-(including any unexpanded ``$VAR`` references) is preserved as-is.
+The write side (:func:`write_secrets`) writes through
+:meth:`km.refs.File.write`, so comments and formatting survive, and only
+mutates the ``secrets:`` block plus ``rotation.groups[…].last_rotated`` —
+the rest of the file (including any unexpanded ``$VAR`` references) is
+preserved as-is.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-import io
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
-from ruamel.yaml import YAML
 
-from km import fileio
+from km import refs
 from km._envexpand import expand as _expand_env_vars
 from km.errors import load_yaml
 from km.manifest import is_slug, manifest_path
@@ -240,16 +239,6 @@ def effective_login(parsed: Mapping[str, Any], manifests_dir: Path) -> dict | No
     return out
 
 
-def _round_trip_yaml() -> YAML:
-    rt = YAML()
-    rt.preserve_quotes = True
-    rt.indent(mapping=2, sequence=4, offset=2)
-    # Avoid the default 80-char wrap — long secrets on a single line are
-    # easier to diff than wrapped ones.
-    rt.width = 4096
-    return rt
-
-
 def write_secrets(
     manifest_path: Path,
     group_name: str,
@@ -258,7 +247,8 @@ def write_secrets(
     remove: Iterable[str] = (),
     last_rotated: Any = _LAST_ROTATED_DEFAULT,
 ) -> None:
-    """Update the manifest's ``secrets:`` block and ``last_rotated``.
+    """Update the manifest's ``secrets:`` block and ``last_rotated``, in
+    one :meth:`km.refs.File.write`.
 
     - Each key in ``name_to_value`` lands at the top-level ``secrets:``
       mapping (creating the block if absent).
@@ -277,24 +267,28 @@ def write_secrets(
       is atomic (:func:`km.fileio.write_replacing`). The lock does not
       cover what a caller decided before the call: two runs that both
       set one name each write their value, and the later write stays.
+    - A ``$ref`` at or above a node it changes refuses the write
+      (:class:`km.refs.RefError`, a :class:`ValueError`).
     """
-    with fileio.locked([manifest_path.parent]):
-        _update_secrets(manifest_path, group_name, name_to_value, remove, last_rotated)
+    remove = set(remove)
+    if last_rotated is _LAST_ROTATED_DEFAULT:
+        last_rotated = dt.date.today().isoformat()
+    changes: dict[str, Any] = {
+        refs.join_pointer(("secrets", n)): v for n, v in name_to_value.items()
+    }
+    changes |= {refs.join_pointer(("secrets", n)): refs.DELETE for n in remove}
+    changes[refs.join_pointer(("rotation", "groups", group_name, "last_rotated"))] = last_rotated
+
+    def check(data: Any) -> None:
+        _check_secrets_write(manifest_path, data, group_name, remove)
+
+    refs.Loader(manifest_path.parent).file(manifest_path.name).write(changes, check=check)
 
 
-def _update_secrets(
-    manifest_path: Path,
-    group_name: str,
-    name_to_value: dict[str, str],
-    remove: Iterable[str],
-    last_rotated: Any,
-) -> None:
-    """:func:`write_secrets`' read, change and write; the caller holds the lock."""
-    yaml = _round_trip_yaml()
-    data = load_yaml(yaml.load, manifest_path.read_text(encoding="utf-8"))
+def _check_secrets_write(manifest_path: Path, data: Any, group_name: str, remove: set[str]) -> None:
+    """:func:`write_secrets`' refusals, on the manifest as written."""
     if data is None:
         raise ValueError(f"manifest {manifest_path} is empty")
-    remove = set(remove)
     login = data.get("login")
     if isinstance(login, Mapping) and "from" not in login:
         named = [
@@ -303,19 +297,6 @@ def _update_secrets(
         if named:
             keys = " and ".join(f"`login.{k}`" for k in named)
             raise ValueError(f"manifest {manifest_path}: cannot remove the secret named by {keys}")
-
-    secrets = data.get("secrets")
-    if secrets is None:
-        from ruamel.yaml.comments import CommentedMap
-
-        secrets = CommentedMap()
-        data["secrets"] = secrets
-    for name, value in name_to_value.items():
-        secrets[name] = value
-    for name in remove:
-        if name in secrets:
-            del secrets[name]
-
     rotation = data.get("rotation")
     if rotation is None:
         raise ValueError(
@@ -327,11 +308,3 @@ def _update_secrets(
             f"manifest {manifest_path}: rotation.groups[{group_name!r}] "
             "is missing; cannot record last_rotated"
         )
-    if last_rotated is _LAST_ROTATED_DEFAULT:
-        groups[group_name]["last_rotated"] = dt.date.today().isoformat()
-    else:
-        groups[group_name]["last_rotated"] = last_rotated
-
-    out = io.StringIO()
-    yaml.dump(data, out)
-    fileio.write_replacing(manifest_path, out.getvalue(), mode=None)
