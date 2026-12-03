@@ -170,17 +170,30 @@ class File:
         Each hop resolves against its own file. Raises :class:`RefError`
         for a cycle, a file km cannot read, a path that names no node, or
         a malformed ``$ref``."""
-        return self._read(pointer)
+        return self._read(pointer)[0]
 
-    def _read(self, pointer: str, data: Mapping[File, Any] | None = None) -> Any:
-        """:meth:`read`, with the data of each file in ``data`` used in place
+    def read_each(self, pointer: str, written: Any = _UNREAD) -> tuple[Any, list[RefError]]:
+        """``(data, errors)``: :meth:`read`, except that a ``$ref`` inside
+        the node that km cannot follow gives None in its place and its
+        error in ``errors``. So one broken reference does not hide another
+        or the values next to it. A ``$ref`` at ``pointer`` or on its path
+        that km cannot follow still raises :class:`RefError`. ``written``,
+        when given, is this file's data to use in place of what is on disk
+        (for example :meth:`unkeyed`)."""
+        return self._read(pointer, None if written is _UNREAD else {self: written}, tolerant=True)
+
+    def _read(
+        self, pointer: str, data: Mapping[File, Any] | None = None, *, tolerant: bool = False
+    ) -> tuple[Any, list[RefError]]:
+        """:meth:`read` (or :meth:`read_each` when ``tolerant``) and the
+        errors kept, with the data of each file in ``data`` used in place
         of what is on disk."""
-        reader = _Reader(f"{self.label}#{pointer}", data=data)
+        reader = _Reader(f"{self.label}#{pointer}", tolerant=tolerant, data=data)
         try:
             parts = tuple(JsonPointer(pointer).parts)
         except JsonPointerException as err:
             reader.fail(describe_error(err))
-        return reader.plain(reader.locate(self, parts))
+        return reader.plain(reader.locate(self, parts)), reader.errors
 
     def written(self) -> Any:
         """A copy of the file's data as written: no ``$ref`` followed. The
@@ -221,32 +234,47 @@ class File:
             reader.plain(reader.locate(self, tuple(JsonPointer(pointer).parts)))
         return reader.reached
 
-    def check_write(self, pointer: str) -> None:
+    def check_write(self, pointer: str, written: Any = _UNREAD) -> None:
         """Raise :class:`RefError` when :meth:`write` would refuse to set
-        ``pointer`` now: a ``$ref`` is at the node or on its path."""
-        self._refuse_refs(self._parsed(), tuple(JsonPointer(pointer).parts), pointer)
+        ``pointer`` now: a ``$ref`` is at the node or on its path.
+        ``written`` is as in :meth:`read_each`."""
+        data = self._parsed() if written is _UNREAD else written
+        self._refuse_refs(data, tuple(JsonPointer(pointer).parts), pointer)
+
+    def unkeyed(self) -> Any:
+        """A copy of the file's data as written, without each mapping key
+        that is a ``$ref`` and its value. PyYAML cannot load a mapping
+        used as a key, so this is the data that the file's other checks
+        use; :meth:`problems` reports each such key. Load errors
+        propagate as in :meth:`written`."""
+        return self._unkeyed()[1]
+
+    def _unkeyed(self) -> tuple[list[tuple[str, ...]], Any]:
+        """The parts of each mapping that has a ``$ref`` as a key, and
+        :meth:`unkeyed`."""
+        root = load_yaml(yaml.compose, self.path.read_text(encoding="utf-8"))
+        keys = _drop_ref_keys(root, ())
+        if not keys:
+            return keys, self.written()
+        return keys, load_yaml(yaml.SafeLoader("").construct_document, root)
 
     def problems(self, skip: Iterable[str] = ()) -> list[str]:
         """One message for each ``$ref`` of the file that km refuses or
         cannot read, each naming the file and the pointer; the
-        ``km validate`` check of F-177 D3 and D10. A ``$ref`` used as a
+        ``km validate`` check of F-177 D3 and D10. Each ``$ref`` that a
+        reference reads through, also in another file, is checked on its
+        own (:meth:`read_each`). A ``$ref`` used as a
         mapping key is refused: a ``$ref`` is a value. Nodes at or under a
         pointer in ``skip`` are not checked. The file's own load errors
         propagate as in :meth:`written`.
 
-        PyYAML cannot load a mapping used as a key. So when the file has
-        one, the other references are checked on the file without those
-        keys and their values."""
-        root = load_yaml(yaml.compose, self.path.read_text(encoding="utf-8"))
-        keys = _drop_ref_keys(root, ())
+        PyYAML cannot load a mapping used as a key. So the other references
+        are checked on :meth:`unkeyed`."""
+        keys, data = self._unkeyed()
         out = [
             f"`{self.label}#{join_pointer(parts)}` has a `$ref` as a key; a `$ref` is a value"
             for parts in keys
         ]
-        if keys:
-            data = load_yaml(yaml.SafeLoader("").construct_document, root)
-        else:
-            data = self._parsed()
         skipped = {tuple(JsonPointer(p).parts) for p in skip}
 
         def walk(node: Any, parts: tuple[str, ...]) -> None:
@@ -254,9 +282,10 @@ class File:
                 return
             if is_ref(node):
                 try:
-                    self._read(join_pointer(parts), {self: data})
+                    _, errors = self._read(join_pointer(parts), {self: data}, tolerant=True)
                 except RefError as err:
-                    out.append(describe_error(err))
+                    errors = [err]
+                out.extend(describe_error(err) for err in errors)
             elif isinstance(node, Mapping):
                 for k, v in node.items():
                     walk(v, (*parts, str(k)))
@@ -397,8 +426,9 @@ class _Reader:
     followed, outermost first; a reference met again is a cycle.
     ``reached`` gets, for each reference followed, its label and the file
     and parts it names. A ``tolerant`` reader goes on past a child it
-    cannot read (:meth:`File.reached`). ``data`` holds the data to use
-    for a file in place of what is on disk."""
+    cannot read and keeps its error in ``errors`` (:meth:`File.reached`,
+    :meth:`File.read_each`). ``data`` holds the data to use for a file in
+    place of what is on disk."""
 
     def __init__(
         self,
@@ -412,6 +442,7 @@ class _Reader:
         self.data = data or {}
         self.chain: list[tuple[_Node, str]] = []
         self.reached: list[tuple[str, Path, tuple[str, ...]]] = []
+        self.errors: list[RefError] = []
 
     def fail(self, problem: str) -> NoReturn:
         via = " → ".join(f"`{node}` ($ref: {text})" for node, text in self.chain)
@@ -482,13 +513,14 @@ class _Reader:
         """The child ``part`` of ``node`` as plain data. The references
         followed for it leave the chain afterwards: they are not on the
         path of its siblings. A tolerant reader gives None for a child it
-        cannot read."""
+        cannot read, and keeps the error."""
         depth = len(self.chain)
         try:
             return self.plain(self.follow(_Node(node.file, (*node.parts, part), value)))
-        except RefError:
+        except RefError as err:
             if not self.tolerant:
                 raise
+            self.errors.append(err)
             return None
         finally:
             del self.chain[depth:]

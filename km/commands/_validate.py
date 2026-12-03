@@ -160,13 +160,15 @@ def _rotated_ref_errors(file: refs.File, loc: str) -> list[str]:
     """F-177 D3: one error for each secret of a rotation group that has a
     ``$ref`` at it or on its path, because `km rotate` writes the secret
     and a write never follows a ``$ref``. It reads only
-    ``rotation.groups``, so a broken ``$ref`` elsewhere in the file does
-    not hide it."""
+    ``rotation.groups``, each reference in it on its own
+    (:meth:`km.refs.File.read_each`), of the file without its ``$ref``
+    keys (:meth:`km.refs.File.unkeyed`). So a broken ``$ref`` elsewhere
+    in the file or in another group does not hide it."""
+    written = file.unkeyed()
     try:
-        groups = file.read("/rotation/groups")
+        groups, _ = file.read_each("/rotation/groups", written)  # File.problems reports the errors
     except refs.RefError:
         return []  # no groups, or File.problems reports the reference
-    written = file.written()
     if not isinstance(groups, dict) or not isinstance(written.get("secrets"), Mapping):
         return []
     out: list[str] = []
@@ -177,7 +179,7 @@ def _rotated_ref_errors(file: refs.File, loc: str) -> list[str]:
             if not isinstance(sname, str) or not sname:
                 continue
             try:
-                file.check_write(refs.join_pointer(("secrets", sname)))
+                file.check_write(refs.join_pointer(("secrets", sname)), written)
             except refs.RefError as err:
                 out.append(f"{loc}: group {gname!r} rotates {sname!r}: {describe_error(err)}")
     return out

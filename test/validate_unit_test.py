@@ -848,6 +848,104 @@ def test_validate_reports_a_ref_at_a_secret_of_a_rotation_group(
     assert "SHARED-SECRET" not in out
 
 
+_ROTATED_REF = _REF_MANIFEST.format(k="{$ref: '#/secrets/shared'}")
+
+
+@pytest.mark.parametrize(
+    ("manifest", "sibling"),
+    [
+        # Another group is a `$ref` that does not resolve.
+        (_ROTATED_REF + "    other: {$ref: '#/nope'}\n", "has no `nope`"),
+        # Another group's secrets list is one.
+        (
+            _ROTATED_REF
+            + "    other: {max_age_days: 0, producer: static, secrets: {$ref: '#/nope'}}\n",
+            "has no `nope`",
+        ),
+        # The same group's producer is one.
+        (_ROTATED_REF.replace("producer: static", "producer: {$ref: '#/nope'}"), "has no `nope`"),
+        # Another item of the same group's secrets list is one.
+        (_ROTATED_REF + "        - {$ref: '#/nope'}\n", "has no `nope`"),
+        # A `$ref` used as a key elsewhere in the file.
+        (
+            _ROTATED_REF + "notes:\n  ? {$ref: '#/nope'}\n  : v\n",
+            "`manifests/x.yaml#/notes` has a `$ref` as a key",
+        ),
+    ],
+    ids=["other-group", "other-group-secrets", "same-group-producer", "same-group-item", "key"],
+)
+def test_validate_reports_rotated_refs_with_broken_group_siblings(
+    tmp_path: Path, monkeypatch, capsys, manifest: str, sibling: str
+) -> None:
+    """A `$ref` that does not resolve in `rotation.groups`, or a bad one
+    elsewhere, is reported, and so is the `$ref` at the rotated secret
+    next to it."""
+    rc, out = _validate_refs(tmp_path, monkeypatch, capsys, manifest)
+    assert rc == 1, out
+    lines = [line.strip() for line in out.splitlines()]
+    assert (
+        "manifests/x.yaml: group 'g' rotates 'k': RefError: cannot write "
+        "`manifests/x.yaml#/secrets/k`: `manifests/x.yaml#/secrets/k` is a reference "
+        "($ref: #/secrets/shared), and km never writes through one"
+    ) in lines
+    assert any(sibling in line for line in lines), out
+    assert "SHARED-SECRET" not in out
+
+
+@pytest.mark.parametrize(
+    "login",
+    [
+        "login: {id: {$ref: '#/missing_id'}, password: {$ref: '#/missing_password'}}\n",
+        # Through a file that is not a manifest, so only the login read checks it.
+        "login: {$ref: '../shared/login.yaml#/login'}\n",
+        "login: {id: {$ref: '../shared/login.yaml#/login/id'}, "
+        "password: {$ref: '../shared/login.yaml#/login/password'}}\n",
+    ],
+    ids=["direct", "login-ref", "field-refs"],
+)
+@pytest.mark.parametrize("listed", [False, True], ids=["unlisted", "listed"])
+def test_validate_reports_each_broken_ref_in_unlisted_login(
+    tmp_path: Path, monkeypatch, capsys, login: str, listed: bool
+) -> None:
+    """Each `$ref` in a manifest's `login:` that does not resolve is
+    reported: one that fails does not hide the next one."""
+    import argparse
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, published=_LISTED, unlisted="service: unlisted\n" + login)
+    (proj.dir / "shared").mkdir()
+    (proj.dir / "shared" / "login.yaml").write_text(
+        "login: {id: {$ref: '#/missing_id'}, password: {$ref: '#/missing_password'}}\n"
+    )
+    manifests = "[published, unlisted]" if listed else "[published]"
+    (proj.dir / "config.yaml").write_text(
+        f"schema: 1\nenvironments: [dev]\ntargets:\n  local:\n    manifests: {manifests}\n"
+        "    destinations:\n      - publisher: template_file\n        envs: [dev]\n"
+        f"        root: {tmp_path / 'out'}\n"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            schema_only=True,
+            json=False,
+            verbose=False,
+        )
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    lines = [line.strip() for line in out.splitlines()]
+    for missing in ("missing_id", "missing_password"):
+        assert any(
+            line.startswith("manifests/unlisted.yaml: ") and f"has no `{missing}`" in line
+            for line in lines
+        ), out
+
+
 def test_validate_refuses_a_ref_at_schema(tmp_path: Path, monkeypatch, capsys) -> None:
     import argparse
 

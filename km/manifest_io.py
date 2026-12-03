@@ -113,9 +113,12 @@ def _resolve_login(file: refs.File) -> tuple[list[str], dict | None]:
         return errors, None
     written = parsed["login"]
     try:
-        login = file.read("/login")
+        login, ref_errors = file.read_each("/login")
     except refs.RefError as err:
         return [*errors, describe_error(err)], None
+    # Each `$ref` in `login:` that does not resolve, and the checks below
+    # on the rest (a value km cannot read is None there).
+    errors.extend(describe_error(err) for err in ref_errors)
     if not isinstance(login, dict):
         return [*errors, "`login:` must be a mapping" + _through(written)], None
     if not login:
