@@ -165,13 +165,20 @@ _LISTED = (
         ("login: {$ref: 'chained.yaml#/login'}\n", None),
         *_LOGIN_ERRORS,
         ("- a\n", "top-level must be a mapping"),
+        # A `$ref` outside `login:` and `notes:` is for another target.
+        ("secrets: {k: {$ref: 'missing.yaml#/k'}}\n", None),
+        ("publishers: {$ref: '#/nope'}\nother: {$ref: '#/nope'}\n", None),
+        ("rotation: {path: $UNDEFINED_KM_VAR}\n", None),
+        # One in `login:` or `notes:` is checked.
+        ("login: {id: {$ref: '#/secrets/nope'}}\nsecrets: {k: v}\n", "has no `nope`"),
+        ("notes: {a: {$ref: '#/nope'}, b: {$ref: '#/also'}}\n", "has no `also`"),
     ],
 )
 def test_validate_checks_login_schema_for_every_manifest(
     tmp_path: Path, monkeypatch, capsys, block: str, message: str | None
 ) -> None:
     """A manifest no target lists still has its `login:`/`notes:` checked
-    by `km validate <target>`, whichever target."""
+    by `km validate <target>`, whichever target, and nothing else of it."""
     import argparse
 
     from km.commands import _validate

@@ -764,23 +764,28 @@ def run(args: argparse.Namespace) -> int:
                 parsed_per_file[slug] = (fp, parsed)
         # A manifest no target lists (a login-only one) is still read by
         # `km login`, `km mfa` and a `$ref` to its `login:`: its `login:`
-        # and `notes:` are checked whichever target is validated.
+        # and `notes:` are checked whichever target is validated. Only
+        # they are read: a `$ref` elsewhere in it is for another target.
         for slug, fp in all_files.items():
             if slug not in unlisted:
                 continue
             rel = fp.relative_to(project.dir).as_posix()
+            file = cfg.loader.file(fp)
             try:
-                data = load_manifest(cfg.loader, fp)
+                data = file.written()
+                if isinstance(data, dict):
+                    skip = [refs.join_pointer((str(k),)) for k in data if k != "notes"]
+                    problems = file.problems(skip=skip)
             except yaml.YAMLError as e:
                 result.schema_errors[rel] = [f"{rel}: YAML parse error: {describe_error(e)}"]
                 continue
-            except (FileNotFoundError, ValueError) as e:
+            except (OSError, ValueError) as e:
                 result.schema_errors[rel] = [f"{rel}: {describe_error(e)}"]
                 continue
-            if data is None:
+            if not isinstance(data, dict):
                 result.schema_errors[rel] = [f"{rel}: top-level must be a mapping"]
                 continue
-            errors = [f"{rel}: {e}" for e in login_errors(cfg.loader.file(fp))]
+            errors = [f"{rel}: {e}" for e in [*problems, *login_errors(file)]]
             if errors:
                 result.schema_errors[rel] = errors
 
