@@ -139,19 +139,19 @@ def test_validate_accepts_well_formed_section() -> None:
         "dev": {"client_id": "/oauth/google/client_id"},
         "prod": {"client_id": "/oauth/google/client_id"},
     }
-    assert pub.validate(manifest_path=Path("x.yaml"), section=section) == []
+    assert pub.validate(slug="x", section=section) == []
 
 
 def test_validate_rejects_non_mapping_section() -> None:
     pub = InfisicalPublisher(_BASE_CONFIG)
-    errs = pub.validate(manifest_path=Path("x.yaml"), section=[])  # type: ignore[arg-type]
+    errs = pub.validate(slug="x", section=[])  # type: ignore[arg-type]
     assert any("must be a mapping" in e for e in errs)
 
 
 def test_validate_rejects_relative_path() -> None:
     pub = InfisicalPublisher(_BASE_CONFIG)
     errs = pub.validate(
-        manifest_path=Path("x.yaml"),
+        slug="x",
         section={"dev": {"k": "relative"}},
     )
     assert any("must be a string starting with '/'" in e for e in errs)
@@ -164,7 +164,7 @@ def test_validate_silently_ignores_underscore_meta_keys() -> None:
         "dev": {"k": "/jwt/account/private_key"},
         "_meta": "anything",
     }
-    assert pub.validate(manifest_path=Path("x.yaml"), section=section) == []
+    assert pub.validate(slug="x", section=section) == []
 
 
 # --- publish ---
@@ -173,7 +173,7 @@ def test_validate_silently_ignores_underscore_meta_keys() -> None:
 def test_publish_writes_each_declared_secret(pub_and_adapters) -> None:
     pub, adapters = pub_and_adapters
     result = pub.publish(
-        manifest_path=Path("g.yaml"),
+        slug="g",
         env="dev",
         secrets={"client_id": "CID", "client_secret": "SEC"},
         section={
@@ -196,7 +196,7 @@ def test_publish_writes_each_declared_secret(pub_and_adapters) -> None:
 def test_publish_writes_only_the_selected_names(pub_and_adapters) -> None:
     pub, adapters = pub_and_adapters
     result = pub.publish(
-        manifest_path=Path("g.yaml"),
+        slug="g",
         env="dev",
         secrets={"client_id": "CID", "client_secret": "SEC", "jwt_a": "A", "jwt_b": "B"},
         section={
@@ -219,7 +219,7 @@ def test_publish_writes_only_the_selected_names(pub_and_adapters) -> None:
 def test_publish_dry_run_does_not_write(pub_and_adapters) -> None:
     pub, adapters = pub_and_adapters
     result = pub.publish(
-        manifest_path=Path("g.yaml"),
+        slug="g",
         env="dev",
         secrets={"k": "v"},
         section={"dev": {"k": "/x/k"}},
@@ -232,7 +232,7 @@ def test_publish_dry_run_does_not_write(pub_and_adapters) -> None:
 def test_publish_skips_missing_or_empty_secrets(pub_and_adapters) -> None:
     pub, _ = pub_and_adapters
     result = pub.publish(
-        manifest_path=Path("g.yaml"),
+        slug="g",
         env="dev",
         secrets={"k": ""},  # empty
         section={"dev": {"k": "/x/k", "missing": "/x/missing"}},
@@ -246,7 +246,7 @@ def test_publish_no_section_for_env(pub_and_adapters) -> None:
     """If the section has no entry for the requested env, publish is a no-op."""
     pub, _ = pub_and_adapters
     result = pub.publish(
-        manifest_path=Path("g.yaml"),
+        slug="g",
         env="prod",
         secrets={"k": "v"},
         section={"dev": {"k": "/x/k"}},
@@ -259,8 +259,8 @@ def test_publish_no_section_for_env(pub_and_adapters) -> None:
 # --- collect ---
 
 
-def _ref(path: Path, secrets: dict[str, str], section: dict) -> ManifestRef:
-    return ManifestRef(path=path, secrets=secrets, section=section)
+def _ref(slug: str, secrets: dict[str, str], section: dict) -> ManifestRef:
+    return ManifestRef(slug=slug, secrets=secrets, section=section)
 
 
 def test_collect_reports_same_when_values_match(pub_and_adapters) -> None:
@@ -269,7 +269,7 @@ def test_collect_reports_same_when_values_match(pub_and_adapters) -> None:
 
     refs = [
         _ref(
-            Path("g.yaml"),
+            "g",
             secrets={"client_id": "CID"},
             section={"dev": {"client_id": "/oauth/g/client_id"}},
         )
@@ -285,7 +285,7 @@ def test_collect_reports_differs_when_values_diverge(pub_and_adapters) -> None:
 
     refs = [
         _ref(
-            Path("g.yaml"),
+            "g",
             secrets={"client_id": "YAML_VALUE"},
             section={"dev": {"client_id": "/oauth/g/client_id"}},
         )
@@ -301,7 +301,7 @@ def test_collect_reports_manifest_only(pub_and_adapters) -> None:
     pub, _ = pub_and_adapters
     refs = [
         _ref(
-            Path("g.yaml"),
+            "g",
             secrets={"client_id": "CID"},
             section={"dev": {"client_id": "/oauth/g/client_id"}},
         )
@@ -329,7 +329,7 @@ def test_collect_with_null_manifest_value_is_same(pub_and_adapters) -> None:
 
     refs = [
         _ref(
-            Path("jwt.yaml"),
+            "jwt",
             secrets={"account_private_key": None},  # type: ignore[dict-item]
             section={"dev": {"account_private_key": "/jwt/account/private_key"}},
         )
@@ -371,7 +371,7 @@ _HOST_ONLY = {"host": "http://x", "credentials": CREDENTIALS}
 
 _REFS = [
     ManifestRef(
-        path=Path("m.yaml"),
+        slug="m",
         secrets={"k": "v"},
         section={"dev": {"k": "/jwt/account/k"}, "test": {"k": "/jwt/account/k"}},
     )
@@ -745,7 +745,7 @@ def test_ensure_creates_missing_environments_and_folders_top_down(tmp_path: Path
     pub = _ensure_pub(tmp_path, admin, {"dev": adapter, "test": adapter}, _HOST_ONLY)
     refs_ = [
         ManifestRef(
-            path=Path("m.yaml"),
+            slug="m",
             secrets={"k": "v", "pub_a": "x"},
             section={
                 "dev": {"k": "/jwt/account/private_key", "pub_*": "/oauth/google/"},
@@ -798,7 +798,7 @@ def test_ensure_with_root_paths_only_creates_no_folders(tmp_path: Path) -> None:
     admin = FakeAdmin(initialized=True)
     admin.projects["proj-1"] = {"dev"}
     pub = _ensure_pub(tmp_path, admin, config=_HOST_ONLY)
-    refs_ = [ManifestRef(path=Path("m.yaml"), secrets={"k": "v"}, section={"dev": {"k": "/k"}})]
+    refs_ = [ManifestRef(slug="m", secrets={"k": "v"}, section={"dev": {"k": "/k"}})]
     assert pub.ensure(env="dev", manifests=refs_, dry_run=False).created == ()
 
 

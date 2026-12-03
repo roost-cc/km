@@ -53,14 +53,12 @@ def _section(var: str = "a", out: str = "svc/a.{env}.env") -> list[dict]:
 
 
 def _publish(pub: TemplateFilePublisher, secrets: dict, section: list, dry_run: bool = False):
-    return pub.publish(
-        manifest_path=Path("m.yaml"), env="dev", secrets=secrets, section=section, dry_run=dry_run
-    )
+    return pub.publish(slug="m", env="dev", secrets=secrets, section=section, dry_run=dry_run)
 
 
 def _collect(pub: TemplateFilePublisher, secrets: dict, section: list) -> list[str]:
     result = pub.collect(
-        env="dev", manifests=[ManifestRef(path=Path("m.yaml"), secrets=secrets, section=section)]
+        env="dev", manifests=[ManifestRef(slug="m", secrets=secrets, section=section)]
     )
     return [e.state for e in result.entries]
 
@@ -118,7 +116,7 @@ def test_publish_writes_through_the_transport_and_nothing_locally(
 
 def test_remote_ensure_creates_nothing_locally(repo: Path, tmp_path: Path) -> None:
     pub = _remote_pub(repo, tmp_path / "remote")
-    refs = [ManifestRef(path=Path("m.yaml"), secrets={"a": "1"}, section=_section())]
+    refs = [ManifestRef(slug="m", secrets={"a": "1"}, section=_section())]
     before = _tree(tmp_path)
     assert pub.ensure(env="dev", manifests=refs, dry_run=False).created == ()
     assert _tree(tmp_path) == before
@@ -297,7 +295,7 @@ def test_remote_destination_rejects_an_output_outside_remote_dir(
     repo: Path, tmp_path: Path, out: str
 ) -> None:
     pub = _remote_pub(repo, tmp_path / "remote")
-    errs = pub.validate(manifest_path=Path("m.yaml"), section=_section(out=out))
+    errs = pub.validate(slug="m", section=_section(out=out))
     assert any("destination's root" in e for e in errs)
 
 

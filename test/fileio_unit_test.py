@@ -60,7 +60,7 @@ def _write_yaml_file(path: Path) -> str:
     path.write_text("value: old\n")
     pub = YamlFilePublisher({"files": {"one": str(path)}})
     pub.publish(
-        manifest_path=Path("m.yaml"),
+        slug="m",
         env="dev",
         secrets={"a": "new"},
         section={"dev": {"a": "one:$.value"}},
@@ -78,7 +78,7 @@ def _write_template_output(path: Path) -> str:
     pub.templates_root = path.parent.resolve()
     section = [{"template": "t.tmpl", "output": path.name, "envs": {"dev": {"a": "v"}}}]
     result = pub.publish(
-        manifest_path=Path("m.yaml"),
+        slug="m",
         env="dev",
         secrets={"a": "new"},
         section=section,

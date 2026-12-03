@@ -67,7 +67,7 @@ class CollectedEntry:
     """
 
     state: str
-    manifest_path: Path | None
+    slug: str | None  # the manifest's slug; None for ``store_only``
     local_name: str | None
     store_address: str
     value: str
@@ -104,11 +104,11 @@ class EnsureResult:
 class ManifestRef:
     """Per-manifest payload handed to :meth:`Publisher.collect`.
 
-    ``section`` is opaque to km — typically a Mapping for env-keyed
+    ``slug`` names the manifest (F-177 D14). ``section`` is opaque to km — typically a Mapping for env-keyed
     publishers (infisical, postgresql) and a list for template_file.
     """
 
-    path: Path
+    slug: str
     secrets: Mapping[str, str]
     section: Any
 
@@ -173,21 +173,22 @@ class Publisher(ABC):
     def validate(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         section: Any,
         secrets: Mapping[str, Any] | None = None,
     ) -> list[str]:
-        """Schema-check the per-manifest section.
+        """Schema-check the section of the manifest ``slug``.
 
         Returns a list of human-readable error strings; empty list means
-        the section is well-formed.
+        the section is well-formed. A message carries no location: km
+        puts the file and the section in front of each one (F-181 D4).
         """
 
     @abstractmethod
     def publish(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         env: str,
         secrets: Mapping[str, str],
         section: Any,
@@ -257,7 +258,7 @@ class Publisher(ABC):
     def unpublish(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         section: Any,
         names: list[str],
         envs: list[str] | None = None,

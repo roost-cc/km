@@ -36,7 +36,7 @@ def _ok(result: object = None) -> dict:
 
 def _publish(pub: CloudflareWorkerPublisher, tmp_path: Path, **kw):
     args = {
-        "manifest_path": tmp_path / "manifests" / "tsa.yaml",
+        "slug": "tsa",
         "env": "prod",
         "secrets": SECRETS,
         "section": SECTION,
@@ -73,7 +73,7 @@ def test_constructor_rejects(config: dict, key: str) -> None:
 
 def _validate(section: object, secrets: dict | None = None) -> list[str]:
     pub = CloudflareWorkerPublisher.schema_instance()
-    return pub.validate(manifest_path=Path("m/tsa.yaml"), section=section, secrets=secrets)
+    return pub.validate(slug="m/tsa", section=section, secrets=secrets)
 
 
 def test_validate_good_section() -> None:
@@ -101,7 +101,8 @@ def test_validate_errors(section: object, fragment: str) -> None:
     errors = _validate(section, SECRETS)
     assert len(errors) == 1, errors
     assert fragment in errors[0]
-    assert errors[0].startswith("m/tsa.yaml: publishers.cloudflare_worker")
+    # km puts the location in front (F-181 D4); the publisher adds none.
+    assert "m/tsa" not in errors[0] and "publishers." not in errors[0]
 
 
 def test_validate_skips_secret_check_without_secrets() -> None:
@@ -229,7 +230,7 @@ def test_call_preserves_path_segments(
     if method == "PUT":
         assert _publish(pub, tmp_path, section=section).written == 1
     else:
-        ref = ManifestRef(path=tmp_path / "m.yaml", secrets=SECRETS, section=section)
+        ref = ManifestRef(slug="m", secrets=SECRETS, section=section)
         pub.collect(env="prod", manifests=[ref])
     (req,) = httpx_mock.get_requests()
     assert req.method == method
@@ -369,7 +370,7 @@ def test_token_or_value_never_printed(
 
 
 def _collect(pub: CloudflareWorkerPublisher, tmp_path: Path, env: str = "prod"):
-    ref = ManifestRef(path=tmp_path / "manifests" / "tsa.yaml", secrets=SECRETS, section=SECTION)
+    ref = ManifestRef(slug="tsa", secrets=SECRETS, section=SECTION)
     return pub.collect(env=env, manifests=[ref]).entries
 
 
@@ -457,8 +458,8 @@ def test_collect_rejects_duplicate_addresses(
     fail collect before any request; no mapping is dropped."""
     secrets = {"a": "A", "b": "B"}
     refs = [
-        ManifestRef(path=tmp_path / "one.yaml", secrets=secrets, section=one),
-        ManifestRef(path=tmp_path / "two.yaml", secrets=secrets, section=two),
+        ManifestRef(slug="one", secrets=secrets, section=one),
+        ManifestRef(slug="two", secrets=secrets, section=two),
     ]
     pub = _publisher()
     if collides:
@@ -468,8 +469,8 @@ def test_collect_rejects_duplicate_addresses(
         return
     httpx_mock.add_response(method="GET", json=_listed("SHARED"), is_reusable=True)
     entries = pub.collect(env="prod", manifests=refs).entries
-    mapped = sorted((e.manifest_path.name, e.local_name) for e in entries if e.manifest_path)
-    want = [("one.yaml", "a")] + ([("two.yaml", "b")] if "prod" in two else [])
+    mapped = sorted((e.slug, e.local_name) for e in entries if e.slug)
+    want = [("one", "a")] + ([("two", "b")] if "prod" in two else [])
     assert mapped == want
 
 

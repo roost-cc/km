@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from km.publishers import ManifestRef
@@ -55,12 +53,12 @@ def _pub(conn: _FakeConn) -> PostgresqlPublisher:
 
 _REFS = [
     ManifestRef(
-        path=Path("synapse.yaml"),
+        slug="synapse",
         secrets={"db_password": "pw"},
         section={"dev": {"db_password": "synapse"}},
     ),
     ManifestRef(
-        path=Path("infisical.yaml"),
+        slug="infisical",
         secrets={"db_password": "pw"},
         section={"dev": {"db_password": "infisical"}},
     ),
@@ -87,7 +85,7 @@ def test_ensure_dry_run_creates_nothing() -> None:
 def test_publish_alters_only_the_selected_names(capsys) -> None:
     conn = _FakeConn({"synapse", "bot"})
     result = _pub(conn).publish(
-        manifest_path=Path("synapse.yaml"),
+        slug="synapse",
         env="dev",
         secrets={"db_password": "pw", "bot_password": "bpw"},
         section={"dev": {"db_password": "synapse", "bot_password": "bot"}},

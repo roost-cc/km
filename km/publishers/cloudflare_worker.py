@@ -44,7 +44,6 @@ from __future__ import annotations
 import json as _json
 import sys
 from collections.abc import Collection, Mapping
-from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -161,7 +160,7 @@ def _map_addresses(
             collisions.setdefault(
                 f"{worker}/{var}",
                 f"address {worker}/{var} (env={env}) is mapped by "
-                f"{other.path.name} ({other_name!r}) and {ref.path.name} ({local_name!r})",
+                f"{other.slug} ({other_name!r}) and {ref.slug} ({local_name!r})",
             )
     return mapped, collisions
 
@@ -263,21 +262,20 @@ class CloudflareWorkerPublisher(Publisher):
     def validate(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         section: Any,
         secrets: Mapping[str, Any] | None = None,
     ) -> list[str]:
-        loc = f"{manifest_path}: publishers.cloudflare_worker"
         if not isinstance(section, Mapping):
-            return [f"{loc} must be a mapping of env → {{local_name: <worker>/<VARIABLE>}}"]
+            return ["must be a mapping of env → {local_name: <worker>/<VARIABLE>}"]
         errors: list[str] = []
         for env, body in section.items():
             if isinstance(env, str) and env.startswith("_"):
                 continue
             if not isinstance(env, str) or not env:
-                errors.append(f"{loc} key must be a non-empty env name (got {env!r})")
+                errors.append(f"key must be a non-empty env name (got {env!r})")
                 continue
-            here = f"{loc}[{env!r}]"
+            here = f"[{env!r}]"
             if not isinstance(body, Mapping):
                 errors.append(f"{here} must be a mapping of local_name → <worker>/<VARIABLE>")
                 continue
@@ -322,7 +320,7 @@ class CloudflareWorkerPublisher(Publisher):
     def publish(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         env: str,
         secrets: Mapping[str, str],
         section: Any,
@@ -334,20 +332,19 @@ class CloudflareWorkerPublisher(Publisher):
             return PublishResult(written=0, skipped=0, failed=0)
         self._token()  # a token km cannot send fails the dry run too
         ok = skipped = failed = 0
-        label = manifest_path.name
         for local_name, worker, var in pairs:
             if names is not None and local_name not in names:
                 continue
             value = secrets.get(local_name)
             if local_name not in secrets:
                 sys.stderr.write(
-                    f"  {label}: cloudflare_worker entry for {local_name!r} "
+                    f"  {slug}: cloudflare_worker entry for {local_name!r} "
                     "has no matching secret; skipped\n"
                 )
                 skipped += 1
                 continue
             if value is None or value == "":
-                sys.stderr.write(f"  {label}: secret {local_name!r} is empty; skipped\n")
+                sys.stderr.write(f"  {slug}: secret {local_name!r} is empty; skipped\n")
                 skipped += 1
                 continue
             address = f"{worker}/{var}"
@@ -389,7 +386,7 @@ class CloudflareWorkerPublisher(Publisher):
                 entries.append(
                     CollectedEntry(
                         state="same" if var in present else "manifest_only",
-                        manifest_path=ref.path,
+                        slug=ref.slug,
                         local_name=local_name,
                         store_address=f"{worker}/{var}",
                         value="" if value is None else str(value),
@@ -399,7 +396,7 @@ class CloudflareWorkerPublisher(Publisher):
                 entries.append(
                     CollectedEntry(
                         state="store_only",
-                        manifest_path=None,
+                        slug=None,
                         local_name=None,
                         store_address=f"{worker}/{name}",
                         value="",

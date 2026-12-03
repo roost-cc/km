@@ -47,7 +47,7 @@ def _write(proj: Project, name: str, body: str) -> Path:
 
 
 def _errs(p: Path, project: Project, cfg: LoadedConfig) -> list[str]:
-    return _validate_file(p, project, cfg=cfg, publishers=_TARGET_PUBLISHERS)[0]
+    return _validate_file(p.stem, p, project, cfg=cfg, publishers=_TARGET_PUBLISHERS)[0]
 
 
 def test_login_only_manifest_is_valid(tmp_path: Path) -> None:
@@ -680,7 +680,7 @@ def test_validate_file_returns_tuple_with_parsed_on_success(tmp_path: Path) -> N
         "ok.yaml",
         "service: ok\nlogin:\n  id: v\n",
     )
-    errs, parsed = _validate_file(p, proj, cfg=cfg)
+    errs, parsed = _validate_file(p.stem, p, proj, cfg=cfg)
     assert errs == []
     assert parsed is not None
     assert parsed["service"] == "ok"
@@ -689,7 +689,7 @@ def test_validate_file_returns_tuple_with_parsed_on_success(tmp_path: Path) -> N
 def test_validate_file_returns_none_for_non_mapping_top_level(tmp_path: Path) -> None:
     proj, cfg = _project(tmp_path)
     p = _write(proj, "bad.yaml", "- a\n- b\n")  # list at top-level, not mapping
-    errs, parsed = _validate_file(p, proj, cfg=cfg)
+    errs, parsed = _validate_file(p.stem, p, proj, cfg=cfg)
     assert errs
     assert parsed is None
 
@@ -715,7 +715,7 @@ def test_cloudflare_worker_section_checked_without_a_destination(tmp_path: Path)
         "      producer: static\n"
         "      secrets: [signing_key]\n",
     )
-    errs, _parsed = _validate_file(p, proj, cfg=cfg)
+    errs, _parsed = _validate_file(p.stem, p, proj, cfg=cfg)
     assert len(errs) == 1, errs
     assert "cloudflare_worker" in errs[0]
     assert "<worker>/<VARIABLE>" in errs[0]

@@ -78,10 +78,9 @@ def test_publish_then_collect_round_trip(publisher: InfisicalPublisher):
         }
     }
     secrets = {"key_a": "value-a", "key_b": "value-b"}
-    manifest_path = Path("test-manifest.yaml")
 
     push_result = publisher.publish(
-        manifest_path=manifest_path,
+        slug="test-manifest",
         env=ENVIRONMENT,
         secrets=secrets,
         section=section,
@@ -92,7 +91,7 @@ def test_publish_then_collect_round_trip(publisher: InfisicalPublisher):
 
     collect_result = publisher.collect(
         env=ENVIRONMENT,
-        manifests=[ManifestRef(path=manifest_path, secrets=secrets, section=section)],
+        manifests=[ManifestRef(slug="test-manifest", secrets=secrets, section=section)],
     )
     states = {(e.local_name, e.state) for e in collect_result.entries if e.local_name}
     assert ("key_a", "same") in states
@@ -103,7 +102,7 @@ def test_collect_detects_drift(publisher: InfisicalPublisher):
     section = {ENVIRONMENT: {"key_c": f"{TEST_PATH}/key_c"}}
     push_secrets = {"key_c": "store-value"}
     publisher.publish(
-        manifest_path=Path("m.yaml"),
+        slug="m",
         env=ENVIRONMENT,
         secrets=push_secrets,
         section=section,
@@ -113,7 +112,7 @@ def test_collect_detects_drift(publisher: InfisicalPublisher):
     yaml_secrets = {"key_c": "yaml-value"}  # diverges
     collect_result = publisher.collect(
         env=ENVIRONMENT,
-        manifests=[ManifestRef(path=Path("m.yaml"), secrets=yaml_secrets, section=section)],
+        manifests=[ManifestRef(slug="m", secrets=yaml_secrets, section=section)],
     )
     diff = next(e for e in collect_result.entries if e.local_name == "key_c")
     assert diff.state == "differs"

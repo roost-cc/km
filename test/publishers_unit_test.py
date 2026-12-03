@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import sys
 from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
@@ -56,18 +57,18 @@ class _FakePublisher(Publisher):
     def validate(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         section: Mapping[str, Any],
         secrets: Mapping[str, Any] | None = None,
     ) -> list[str]:
         if not isinstance(section, Mapping):
-            return [f"{manifest_path.name}: section must be a mapping"]
+            return ["section must be a mapping"]
         return []
 
     def publish(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         env: str,
         secrets: Mapping[str, str],
         section: Mapping[str, Any],
@@ -115,7 +116,7 @@ class _FakePublisher(Publisher):
                         entries.append(
                             CollectedEntry(
                                 state="same",
-                                manifest_path=ref.path,
+                                slug=ref.slug,
                                 local_name=local_name,
                                 store_address=address,
                                 value=runtime,
@@ -125,7 +126,7 @@ class _FakePublisher(Publisher):
                         entries.append(
                             CollectedEntry(
                                 state="differs",
-                                manifest_path=ref.path,
+                                slug=ref.slug,
                                 local_name=local_name,
                                 store_address=address,
                                 value=runtime,
@@ -136,7 +137,7 @@ class _FakePublisher(Publisher):
                     entries.append(
                         CollectedEntry(
                             state="manifest_only",
-                            manifest_path=ref.path,
+                            slug=ref.slug,
                             local_name=local_name,
                             store_address=address,
                             value=manifest_str or "",
@@ -150,7 +151,7 @@ class _FakePublisher(Publisher):
             entries.append(
                 CollectedEntry(
                     state="store_only",
-                    manifest_path=None,
+                    slug=None,
                     local_name=None,
                     store_address=address,
                     value=value,
@@ -273,7 +274,7 @@ rotation:
 def test_collected_entry_is_frozen() -> None:
     e = CollectedEntry(
         state="same",
-        manifest_path=Path("x.yaml"),
+        slug="x",
         local_name="k",
         store_address="/a/k",
         value="v",
@@ -407,12 +408,12 @@ targets:
 @pytest.mark.parametrize(
     "outcomes, applied",
     [
-        # manifest file → what its publish does
-        ({"g.yaml": PublishResult(1, 0, 1)}, False),  # mixed success and failure
-        ({"g.yaml": PublishResult(1, 0, 0), "h.yaml": KeyError("x")}, False),  # later raises
-        ({"g.yaml": PublishResult(1, 0, 0), "h.yaml": PublishResult(0, 0, 1)}, False),
-        ({"g.yaml": PublishResult(0, 0, 1), "h.yaml": PublishResult(1, 0, 0)}, False),
-        ({"g.yaml": PublishResult(1, 0, 0), "h.yaml": PublishResult(1, 0, 0)}, True),
+        # manifest slug → what its publish does
+        ({"g": PublishResult(1, 0, 1)}, False),  # mixed success and failure
+        ({"g": PublishResult(1, 0, 0), "h": KeyError("x")}, False),  # later raises
+        ({"g": PublishResult(1, 0, 0), "h": PublishResult(0, 0, 1)}, False),
+        ({"g": PublishResult(0, 0, 1), "h": PublishResult(1, 0, 0)}, False),
+        ({"g": PublishResult(1, 0, 0), "h": PublishResult(1, 0, 0)}, True),
     ],
 )
 def test_apply_is_skipped_when_any_publish_for_the_destination_env_fails(
@@ -420,16 +421,16 @@ def test_apply_is_skipped_when_any_publish_for_the_destination_env_fails(
 ):
     class _Scripted(_FakePublisher):
         def publish(self, **kw):
-            outcome = outcomes[kw["manifest_path"].name]
+            outcome = outcomes[kw["slug"]]
             if isinstance(outcome, Exception):
                 raise outcome
             return outcome
 
     fake = _Scripted()
     _patch_destinations(monkeypatch, _publish, fake)
-    proj = _make_project(tmp_path, slugs=tuple(Path(n).stem for n in outcomes))
+    proj = _make_project(tmp_path, slugs=tuple(outcomes))
     _write_manifest(proj, "g.yaml", G_MANIFEST)
-    if "h.yaml" in outcomes:
+    if "h" in outcomes:
         _write_manifest(proj, "h.yaml", G_MANIFEST.replace("service: g", "service: h"))
 
     assert _publish.run(_publish_args(proj, "dev")) == (0 if applied else 1)
@@ -1072,6 +1073,58 @@ def test_validate_store_only_is_red(tmp_path, monkeypatch, capsys):
     assert payload["valid"] is False
 
 
+def test_publish_and_validate_name_each_manifest_by_its_slug(tmp_path, monkeypatch, capsys):
+    """F-181 D4: a publisher gets the manifest's slug, so `a/local` and
+    `b/local`, two manifests with one file name, are told apart in what
+    the publisher prints and returns. km puts the location in front of
+    each `validate` message."""
+
+    class _Naming(_FakePublisher):
+        def __init__(self) -> None:
+            super().__init__()
+            self.slugs: list[str] = []
+
+        def publish(self, *, slug: str, **kw: Any) -> PublishResult:
+            self.slugs.append(slug)
+            print(f"  {slug}: published", file=sys.stderr)
+            return super().publish(slug=slug, **kw)
+
+        def validate(self, *, slug: str, section: Any, secrets: Any = None) -> list[str]:
+            self.slugs.append(slug)
+            return ["no address"]
+
+    proj = _make_project(tmp_path, slugs=("a/local", "b/local"))
+    for slug in ("a/local", "b/local"):
+        (proj / "manifests" / slug).parent.mkdir()
+        _write_manifest(proj, f"{slug}.yaml", G_MANIFEST)
+
+    publishing = _Naming()
+    _patch_destinations(monkeypatch, _publish, publishing)
+    assert _publish.run(_publish_args(proj, "dev")) == 0
+    assert publishing.slugs == ["a/local", "b/local"]
+    err = capsys.readouterr().err
+    assert "  a/local: published\n" in err and "  b/local: published\n" in err
+
+    validating = _Naming()
+    _patch_destinations(monkeypatch, _validate, validating)
+    assert _validate.run(_validate_args(proj, "dev")) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert validating.slugs == ["a/local", "b/local"]
+    assert payload["schema"]["errors"] == [
+        {
+            "manifest": f"manifests/{slug}.yaml",
+            "errors": [f"manifests/{slug}.yaml: publishers.fake: no address"],
+        }
+        for slug in ("a/local", "b/local")
+    ]
+
+    # The collect rows name the manifest by its slug too.
+    validating.validate = lambda **_kw: []  # type: ignore[method-assign]
+    assert _validate.run(_validate_args(proj, "dev")) == 1
+    missing = json.loads(capsys.readouterr().out)["publication"]["missing"]
+    assert sorted(m["manifest"] for m in missing) == ["a/local", "b/local"]
+
+
 def test_validate_schema_only_skips_publication(tmp_path, monkeypatch, capsys):
     """`--schema-only` never collects from a destination."""
 
@@ -1303,7 +1356,7 @@ def test_publish_prints_the_note_that_names_a_staging_file_km_could_not_remove(
     err = capsys.readouterr().err
     (staging,) = (p for p in tmp_path.iterdir() if p.name.startswith(".live.env."))
     assert (
-        f"ERROR publish failed for manifests/g.yaml: OSError: replace failed; "
+        f"ERROR publish failed for g: OSError: replace failed; "
         f"removing the staging file {staging} also failed: "
         f"PermissionError: [Errno 13] Permission denied: '{staging}'\n"
     ) in err

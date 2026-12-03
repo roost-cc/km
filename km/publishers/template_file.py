@@ -199,14 +199,13 @@ class TemplateFilePublisher(Publisher):
     def validate(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         section: Any,
         secrets: Mapping[str, Any] | None = None,
     ) -> list[str]:
-        loc = str(manifest_path)
         errors: list[str] = []
         if not isinstance(section, list) or not section:
-            return [f"{loc}: `publishers.template_file` must be a non-empty list of specs"]
+            return ["must be a non-empty list of specs"]
 
         secrets_keys: set[str] = (
             {k for k in secrets.keys() if isinstance(k, str)}
@@ -214,17 +213,16 @@ class TemplateFilePublisher(Publisher):
             else set()
         )
         for i, spec in enumerate(section):
-            errors.extend(self._validate_spec(loc, i, spec, secrets_keys))
+            errors.extend(self._validate_spec(i, spec, secrets_keys))
         return errors
 
     def _validate_spec(
         self,
-        loc: str,
         idx: int,
         spec: Any,
         secrets_keys: set[str],
     ) -> list[str]:
-        prefix = f"{loc}: publishers.template_file[{idx}]"
+        prefix = f"[{idx}]"
         errors: list[str] = []
         if not isinstance(spec, Mapping):
             return [f"{prefix} must be a mapping"]
@@ -317,9 +315,7 @@ class TemplateFilePublisher(Publisher):
                     and local_name not in secrets_keys
                     and local_name not in checked_secret_names
                 ):
-                    errors.append(
-                        f"{loc}: template_file entry for '{local_name}' has no matching secret"
-                    )
+                    errors.append(f"entry for '{local_name}' has no matching secret")
                     checked_secret_names.add(local_name)
                 if not isinstance(tmpl_var, str) or not tmpl_var:
                     errors.append(
@@ -409,7 +405,7 @@ class TemplateFilePublisher(Publisher):
     def publish(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         env: str,
         secrets: Mapping[str, str],
         section: Any,
@@ -424,7 +420,6 @@ class TemplateFilePublisher(Publisher):
         ok = 0
         skipped = 0
         fail = 0
-        manifest_label = manifest_path.name
 
         for spec in section:
             if not isinstance(spec, Mapping):
@@ -471,8 +466,7 @@ class TemplateFilePublisher(Publisher):
                 value = secrets.get(local_name)
                 if value is None or value == "":
                     sys.stderr.write(
-                        f"  {manifest_label}: env={env} ${{{tmpl_var}}}={local_name!r} "
-                        "empty; skipped\n"
+                        f"  {slug}: env={env} ${{{tmpl_var}}}={local_name!r} empty; skipped\n"
                     )
                     empty_skipped = True
                     break
@@ -584,7 +578,7 @@ class TemplateFilePublisher(Publisher):
                     output_path = self._output_path(rendered_output)
                 except (ValueError, KeyError, IndexError) as err:
                     sys.stderr.write(
-                        f"warn: {ref.path}: template_file collect skipped {output_rel} "
+                        f"warn: {ref.slug}: template_file collect skipped {output_rel} "
                         f"(env={env}): {describe_error(err)}\n"
                     )
                     continue
@@ -629,7 +623,7 @@ class TemplateFilePublisher(Publisher):
                         actual_sha = None
                     except OSError as err:
                         sys.stderr.write(
-                            f"warn: {ref.path}: template_file collect read "
+                            f"warn: {ref.slug}: template_file collect read "
                             f"{rendered_output}: {describe_error(err)}\n"
                         )
                         actual_sha = None
@@ -645,7 +639,7 @@ class TemplateFilePublisher(Publisher):
                     state = "differs"
                     if expected_bytes is None:
                         sys.stderr.write(
-                            f"warn: {ref.path}: template_file expected render failed for "
+                            f"warn: {ref.slug}: template_file expected render failed for "
                             f"{rendered_output} (env={env}): "
                             f"{render_error or 'unknown error'} — reporting as differs\n"
                         )
@@ -664,7 +658,7 @@ class TemplateFilePublisher(Publisher):
                         entries.append(
                             CollectedEntry(
                                 state="differs",
-                                manifest_path=ref.path,
+                                slug=ref.slug,
                                 local_name=local_name,
                                 store_address=address,
                                 value=manifest_value_str,
@@ -674,7 +668,7 @@ class TemplateFilePublisher(Publisher):
                         entries.append(
                             CollectedEntry(
                                 state="manifest_only",
-                                manifest_path=ref.path,
+                                slug=ref.slug,
                                 local_name=local_name,
                                 store_address=address,
                                 value=manifest_value_str,
@@ -684,7 +678,7 @@ class TemplateFilePublisher(Publisher):
                         entries.append(
                             CollectedEntry(
                                 state="same",
-                                manifest_path=ref.path,
+                                slug=ref.slug,
                                 local_name=local_name,
                                 store_address=address,
                                 value=manifest_value_str,

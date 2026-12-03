@@ -8,7 +8,7 @@ names a manifest by it (F-177 D14, :func:`km.manifest.manifest_files`).
 from __future__ import annotations
 
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -45,22 +45,31 @@ def manifest_secrets(parsed: Mapping[str, Any]) -> dict[str, str]:
 
 def manifest_refs(
     publisher_name: str,
-    manifests: list[tuple[Path, Mapping[str, Any], Mapping[str, str]]],
+    manifests: list[tuple[str, Mapping[str, Any], Mapping[str, str]]],
 ) -> list[ManifestRef]:
-    """One :class:`ManifestRef` per manifest with a section for ``publisher_name``."""
+    """One :class:`ManifestRef` per ``(slug, parsed, secrets)`` with a
+    section for ``publisher_name``."""
     refs: list[ManifestRef] = []
-    for path, parsed, secrets in manifests:
+    for slug, parsed, secrets in manifests:
         block = parsed.get("publishers")
         if not isinstance(block, Mapping):
             continue
         section = block.get(publisher_name)
         if section is None:
             continue
-        refs.append(ManifestRef(path=path, secrets=secrets, section=section))
+        refs.append(ManifestRef(slug=slug, secrets=secrets, section=section))
     return refs
 
 
+def located(file: str, where: str, messages: Iterable[str]) -> list[str]:
+    """``messages`` of a publisher, each with its location in front:
+    ``<file>: <where>: <message>``. A publisher's messages carry none
+    (F-181 D4)."""
+    return [f"{file}: {where}: {m}" for m in messages]
+
+
 __all__ = [
+    "located",
     "manifest_refs",
     "manifest_secrets",
     "project_manifests",

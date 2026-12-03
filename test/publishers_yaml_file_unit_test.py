@@ -92,7 +92,7 @@ def _publish(pub: YamlFilePublisher, secrets=SECRETS, names=None, dry_run=False,
     """Publish one manifest to dev, then apply (which writes) when nothing
     failed, as `km publish` does."""
     result = pub.publish(
-        manifest_path=Path("synapse.yaml"),
+        slug="synapse",
         env="dev",
         secrets=secrets,
         section=section,
@@ -107,7 +107,7 @@ def _publish(pub: YamlFilePublisher, secrets=SECRETS, names=None, dry_run=False,
 def _collect(pub: YamlFilePublisher, secrets=SECRETS, section=SECTION) -> dict[str, str]:
     result = pub.collect(
         env="dev",
-        manifests=[ManifestRef(path=Path("synapse.yaml"), secrets=secrets, section=section)],
+        manifests=[ManifestRef(slug="synapse", secrets=secrets, section=section)],
     )
     return {e.local_name: e.state for e in result.entries}
 
@@ -141,9 +141,9 @@ def test_apply_is_optional(files: Path) -> None:
 
 def test_validate_accepts_the_section_and_rejects_bad_addresses(files: Path) -> None:
     pub = _pub(files)
-    assert pub.validate(manifest_path=Path("m.yaml"), section=SECTION, secrets=SECRETS) == []
+    assert pub.validate(slug="m", section=SECTION, secrets=SECRETS) == []
     errs = pub.validate(
-        manifest_path=Path("m.yaml"),
+        slug="m",
         section={"dev": {"as_token": "appservice:as_token", "nope": "appservice:$.x"}},
         secrets={"as_token": "v"},
     )
@@ -153,12 +153,12 @@ def test_validate_accepts_the_section_and_rejects_bad_addresses(files: Path) -> 
 
 def test_validate_reports_a_query_that_does_not_parse(files: Path) -> None:
     errs = _pub(files).validate(
-        manifest_path=Path("m.yaml"),
+        slug="m",
         section={"dev": {"as_token": "appservice:$.as_token[?"}},
         secrets={"as_token": "v"},
     )
     assert len(errs) == 1
-    assert "m.yaml" in errs[0] and "'as_token'" in errs[0]
+    assert errs[0].startswith("['dev']['as_token']: ")
     assert "query '$.as_token[?' does not parse" in errs[0]
     # A short reason: one line, without the context lines that quote the query again.
     assert "does not parse: JSONPathSyntaxError: " in errs[0]
@@ -167,7 +167,7 @@ def test_validate_reports_a_query_that_does_not_parse(files: Path) -> None:
 
 def test_validate_reports_an_unknown_key(files: Path) -> None:
     errs = _pub(files).validate(
-        manifest_path=Path("m.yaml"),
+        slug="m",
         section={"dev": {"as_token": "registration:$.as_token"}},
         secrets={"as_token": "v"},
     )
@@ -177,7 +177,7 @@ def test_validate_reports_an_unknown_key(files: Path) -> None:
 def test_schema_instance_checks_queries_but_not_keys() -> None:
     pub = YamlFilePublisher.schema_instance()
     section = {"dev": {"as_token": "registration:$.as_token", "hs_token": "x:$[?"}}
-    errs = pub.validate(manifest_path=Path("m.yaml"), section=section, secrets=None)
+    errs = pub.validate(slug="m", section=section, secrets=None)
     assert len(errs) == 1 and "does not parse" in errs[0]
 
 
@@ -232,7 +232,7 @@ def test_a_missing_field_fails_and_leaves_the_file(files: Path, capsys) -> None:
     result = _publish(_pub(files), names={"as_token", "hs_token"})
     assert (result.written, result.failed) == (0, 2)
     err = capsys.readouterr().err
-    assert "synapse.yaml: secret 'hs_token': query '$.hs_token' selects 0 nodes" in err
+    assert "synapse: secret 'hs_token': query '$.hs_token' selects 0 nodes" in err
     assert (files / "synapse" / "roost-bot.dev.yaml").read_text() == "id: roost-bot\nas_token: x\n"
 
 
@@ -297,7 +297,7 @@ def test_a_key_another_destination_names_is_skipped(files: Path) -> None:
     _bound(pub, "config")
     section = {"dev": {"admin": FILTER, "db_password": "homeserver:$.database.args.password"}}
     secrets = {"admin": "new_admin", "db_password": "new_db"}
-    assert pub.validate(manifest_path=Path("m.yaml"), section=section, secrets=secrets) == []
+    assert pub.validate(slug="m", section=section, secrets=secrets) == []
     result = _publish(pub, secrets=secrets, section=section)
     assert (result.written, result.failed, result.skipped) == (1, 0, 0)
     assert "password: 'old_admin'" in (files / "config.yaml").read_text()
@@ -307,7 +307,7 @@ def test_a_key_another_destination_names_is_skipped(files: Path) -> None:
 def test_a_key_no_destination_names_is_an_error_once_bound(files: Path, capsys) -> None:
     pub = _bound(_pub(files), "config")
     section = {"dev": {"as_token": "registration:$.as_token"}}
-    errs = pub.validate(manifest_path=Path("m.yaml"), section=section, secrets={"as_token": "v"})
+    errs = pub.validate(slug="m", section=section, secrets={"as_token": "v"})
     assert len(errs) == 1 and "unknown file key 'registration'" in errs[0]
     assert "no yaml_file destination names it" in errs[0]
     assert _publish(pub, section=section).failed == 1
@@ -316,7 +316,7 @@ def test_a_key_no_destination_names_is_an_error_once_bound(files: Path, capsys) 
     # The schema instance checks keys too once bound.
     schema = YamlFilePublisher.schema_instance()
     schema.bind_config(argparse.Namespace(targets={}))
-    errs = schema.validate(manifest_path=Path("m.yaml"), section=section, secrets=None)
+    errs = schema.validate(slug="m", section=section, secrets=None)
     assert len(errs) == 1 and "unknown file key 'registration'" in errs[0]
 
 
@@ -443,10 +443,8 @@ def _two_files(tmp_path: Path) -> tuple[YamlFilePublisher, Path, Path]:
     return YamlFilePublisher({"files": {"one": str(one), "two": str(two)}}), one, two
 
 
-def _publish_to(pub: YamlFilePublisher, section: dict, secrets: dict, name: str = "m.yaml"):
-    return pub.publish(
-        manifest_path=Path(name), env="dev", secrets=secrets, section=section, dry_run=False
-    )
+def _publish_to(pub: YamlFilePublisher, section: dict, secrets: dict, slug: str = "m"):
+    return pub.publish(slug=slug, env="dev", secrets=secrets, section=section, dry_run=False)
 
 
 def test_publish_is_atomic_across_all_files_and_manifest_calls(
@@ -468,9 +466,9 @@ def test_publish_is_atomic_across_all_files_and_manifest_calls(
     # every later publish to the env writes nothing.
     pub, one, two = _two_files(tmp_path)
     assert _publish_to(pub, {"dev": {"first": "one:$.value"}}, values).failed == 0
-    bad = _publish_to(pub, {"dev": {"second": "two:$.missing"}}, values, "bad.yaml")
+    bad = _publish_to(pub, {"dev": {"second": "two:$.missing"}}, values, "bad")
     assert (bad.written, bad.failed) == (0, 1)
-    later = _publish_to(pub, {"dev": {"second": "two:$.value"}}, values, "later.yaml")
+    later = _publish_to(pub, {"dev": {"second": "two:$.value"}}, values, "later")
     assert (later.written, later.skipped) == (0, 1)
     pub.apply(env="dev", dry_run=False)
     assert (one.read_text(), two.read_text()) == ("value: old-one\n", "value: old-two\n")
@@ -502,11 +500,11 @@ def test_a_target_file_that_does_not_parse_drops_the_earlier_manifest_update(
     pub, one, two = _two_files(tmp_path)
     two.write_text(SHAPES["unclosed quote"][0])
     assert _publish_to(pub, {"dev": {"first": "one:$.value"}}, {"first": "new-one"}).failed == 0
-    bad = _publish_to(pub, {"dev": {"second": "two:$.password"}}, {"second": "new"}, "bad.yaml")
+    bad = _publish_to(pub, {"dev": {"second": "two:$.password"}}, {"second": "new"}, "bad")
     assert bad.failed > 0
     assert "dev" in pub._failed
     # A later publish to the env writes nothing, and apply writes no earlier update.
-    later = _publish_to(pub, {"dev": {"first": "one:$.value"}}, {"first": "new-one"}, "later.yaml")
+    later = _publish_to(pub, {"dev": {"first": "one:$.value"}}, {"first": "new-one"}, "later")
     assert (later.written, later.skipped) == (0, 1)
     pub.apply(env="dev", dry_run=False)
     assert one.read_text() == "value: old-one\n"
@@ -531,7 +529,7 @@ def test_any_failed_load_drops_the_earlier_staged_update(tmp_path: Path, text: s
     pub, one, two = _two_files(tmp_path)
     two.write_text(text)
     assert _publish_to(pub, {"dev": {"first": "one:$.value"}}, {"first": "new-one"}).failed == 0
-    bad = _publish_to(pub, {"dev": {"second": "two:$.value"}}, {"second": "new"}, "bad.yaml")
+    bad = _publish_to(pub, {"dev": {"second": "two:$.value"}}, {"second": "new"}, "bad")
     assert bad.failed == 1
     assert "dev" in pub._failed and "dev" not in pub._staged
     pub.apply(env="dev", dry_run=False)
@@ -569,7 +567,7 @@ def test_a_target_file_that_does_not_parse_is_named_in_apply_and_collect_errors(
 
     if raw == _UNREADABLE["AddressError"]:
         return  # collect reports a node it does not find as manifest_only
-    ref = ManifestRef(path=Path("m.yaml"), secrets={"first": "a", "second": "b"}, section=both)
+    ref = ManifestRef(slug="m", secrets={"first": "a", "second": "b"}, section=both)
     with pytest.raises(RuntimeError) as collected:
         pub.collect(env="dev", manifests=[ref])
     assert str(collected.value).startswith(f"{two}: ")
@@ -978,7 +976,7 @@ def test_collect_reports_a_missing_file_or_node_as_manifest_only(files: Path) ->
 def test_collect_pairs_store_and_manifest_values_on_differs(files: Path) -> None:
     result = _pub(files).collect(
         env="dev",
-        manifests=[ManifestRef(path=Path("synapse.yaml"), secrets=SECRETS, section=SECTION)],
+        manifests=[ManifestRef(slug="synapse", secrets=SECRETS, section=SECTION)],
     )
     row = next(e for e in result.entries if e.local_name == "as_token")
     assert (row.value, row.manifest_value) == ("old_as", "new_as")

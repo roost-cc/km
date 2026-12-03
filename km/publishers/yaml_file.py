@@ -282,33 +282,29 @@ class YamlFilePublisher(Publisher):
     def validate(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         section: Any,
         secrets: Mapping[str, Any] | None = None,
     ) -> list[str]:
-        loc = str(manifest_path)
         if not isinstance(section, Mapping) or not section:
-            return [f"{loc}: `publishers.yaml_file` must be a non-empty env-keyed mapping"]
+            return ["must be a non-empty env-keyed mapping"]
         known = set(secrets) if isinstance(secrets, Mapping) and secrets else set()
         errors: list[str] = []
         for env, body in section.items():
             if isinstance(env, str) and env.startswith("_"):
                 continue
             if not isinstance(env, str) or not env:
-                errors.append(f"{loc}: publishers.yaml_file key must be a non-empty env name")
+                errors.append("key must be a non-empty env name")
                 continue
             if not isinstance(body, Mapping) or not body:
                 errors.append(
-                    f"{loc}: publishers.yaml_file[{env!r}] must be a non-empty mapping of "
-                    "local_name → <key>:<query>"
+                    f"[{env!r}] must be a non-empty mapping of local_name → <key>:<query>"
                 )
                 continue
             for local_name, address in body.items():
-                where = f"{loc}: publishers.yaml_file[{env!r}][{local_name!r}]"
+                where = f"[{env!r}][{local_name!r}]"
                 if known and local_name not in known:
-                    errors.append(
-                        f"{loc}: yaml_file entry for {local_name!r} has no matching secret"
-                    )
+                    errors.append(f"entry for {local_name!r} has no matching secret")
                 parsed = _parse_address(address)
                 if parsed is None:
                     errors.append(
@@ -332,7 +328,7 @@ class YamlFilePublisher(Publisher):
     def publish(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         env: str,
         secrets: Mapping[str, str],
         section: Any,
@@ -354,7 +350,7 @@ class YamlFilePublisher(Publisher):
                 continue  # validate reports it
             key, query = parsed
             try:
-                self._check_key(key, f"{manifest_path.name}: secret {local_name!r}")
+                self._check_key(key, f"{slug}: secret {local_name!r}")
             except AddressError as err:
                 sys.stderr.write(f"  ERROR env={env} {describe_error(err)}\n")
                 fail += 1
@@ -363,9 +359,7 @@ class YamlFilePublisher(Publisher):
                 continue  # another target's yaml_file destination writes it
             value = secrets.get(local_name)
             if value is None or value == "":
-                sys.stderr.write(
-                    f"  {manifest_path.name}: secret {local_name!r} is empty; skipped\n"
-                )
+                sys.stderr.write(f"  {slug}: secret {local_name!r} is empty; skipped\n")
                 skipped += 1
                 continue
             updates.setdefault(key, []).append((local_name, query, str(value)))
@@ -374,7 +368,7 @@ class YamlFilePublisher(Publisher):
             n = sum(len(fields) for fields in updates.values())
             if n:
                 sys.stderr.write(
-                    f"  {manifest_path.name}: {n} secret(s) not written: an earlier "
+                    f"  {slug}: {n} secret(s) not written: an earlier "
                     f"yaml_file write for env={env} failed\n"
                 )
             return PublishResult(written=0, skipped=skipped + n, failed=fail)
@@ -389,7 +383,7 @@ class YamlFilePublisher(Publisher):
             try:
                 data, _yaml = _load(path)
                 for local_name, query, value in fields:
-                    what = f"{manifest_path.name}: secret {local_name!r}: query {query!r}"
+                    what = f"{slug}: secret {local_name!r}: query {query!r}"
                     node = _one_scalar(_select(data, query), what)
                     at = (path, tuple(node.location))
                     if at in staged or at in mine:
@@ -547,7 +541,7 @@ class YamlFilePublisher(Publisher):
                 if parsed is None:
                     continue
                 key, query = parsed
-                what = f"{ref.path.name}: secret {local_name!r}: query {query!r}"
+                what = f"{ref.slug}: secret {local_name!r}: query {query!r}"
                 self._check_key(key, what)
                 if not self._handles(key):
                     continue  # another target's yaml_file destination holds it
@@ -568,7 +562,7 @@ class YamlFilePublisher(Publisher):
                 entries.append(
                     CollectedEntry(
                         state=state,
-                        manifest_path=ref.path,
+                        slug=ref.slug,
                         local_name=local_name,
                         store_address=store_address,
                         value=value,

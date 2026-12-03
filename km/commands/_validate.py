@@ -47,7 +47,7 @@ from typing import Any
 import yaml
 
 from km import refs
-from km.commands._manifests import manifest_refs, manifest_secrets, project_manifests
+from km.commands._manifests import located, manifest_refs, manifest_secrets, project_manifests
 from km.config import RETIRED_DIRECTORIES, LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
@@ -83,7 +83,7 @@ class StaleRow:
 class MissingRow:
     """Publisher has no entry at the address the manifest declares."""
 
-    manifest_path: str  # project-relative
+    slug: str  # the manifest's slug
     local_name: str | None
     env: str
     publisher: str
@@ -94,7 +94,7 @@ class MissingRow:
 class DiffersRow:
     """Publisher has an entry but the value diverges from the manifest."""
 
-    manifest_path: str
+    slug: str  # the manifest's slug
     local_name: str | None
     env: str
     publisher: str
@@ -186,12 +186,13 @@ def _rotated_ref_errors(file: refs.File, loc: str) -> list[str]:
 
 
 def _validate_file(
+    slug: str,
     path: Path,
     project: Project,
     cfg: LoadedConfig,
     publishers: Mapping[str, Publisher] | None = None,
 ) -> tuple[list[str], dict | None]:
-    """Schema-check one manifest. Returns (errors, parsed_or_None).
+    """Schema-check the manifest ``slug`` at ``path``. Returns (errors, parsed_or_None).
 
     ``parsed`` is None when the file failed to parse as a yaml mapping;
     callers skip freshness/publication for those files. ``publishers``
@@ -244,7 +245,13 @@ def _validate_file(
             continue
         if publisher is None:
             continue
-        errors.extend(publisher.validate(manifest_path=path, section=section, secrets=secrets))
+        errors.extend(
+            located(
+                loc,
+                f"publishers.{pub_name}",
+                publisher.validate(slug=slug, section=section, secrets=secrets),
+            )
+        )
 
     try:
         addresses = enumerate_secret_addresses(data, file_label=loc)
@@ -440,7 +447,6 @@ def _check_freshness(parsed: dict, manifest_path: Path, project_dir: Path) -> li
 
 def _check_publication(
     parsed_per_file: dict[str, tuple[Path, dict]],
-    project: Project,
     loaded: list[LoadedDestination],
     envs: list[str],
 ) -> tuple[list[MissingRow], list[DiffersRow], list[StoreOnlyRow], list[str]]:
@@ -458,7 +464,9 @@ def _check_publication(
     store_only: list[StoreOnlyRow] = []
     reach_errors: list[str] = []
 
-    triples = [(fp, parsed, manifest_secrets(parsed)) for fp, parsed in parsed_per_file.values()]
+    triples = [
+        (slug, parsed, manifest_secrets(parsed)) for slug, (_fp, parsed) in parsed_per_file.items()
+    ]
 
     for ld in loaded:
         dest, publisher = ld.destination, ld.publisher
@@ -492,16 +500,11 @@ def _check_publication(
                         )
                     )
                     continue
-                rel = ""
-                if row.manifest_path is not None:
-                    try:
-                        rel = row.manifest_path.relative_to(project.dir).as_posix()
-                    except ValueError:
-                        rel = str(row.manifest_path)
+                slug = row.slug or ""
                 if row.state == "differs":
                     differs.append(
                         DiffersRow(
-                            manifest_path=rel,
+                            slug=slug,
                             local_name=row.local_name,
                             env=env,
                             publisher=dest.publisher,
@@ -513,7 +516,7 @@ def _check_publication(
                 else:
                     missing.append(
                         MissingRow(
-                            manifest_path=rel,
+                            slug=slug,
                             local_name=row.local_name,
                             env=env,
                             publisher=dest.publisher,
@@ -566,7 +569,7 @@ def _render_human(result: ValidateResult, *, verbose: bool) -> str:
 
     # publication — one line per issue, sorted by (manifest, secret, env).
     def _sort_key(row: Any) -> tuple[str, str, str]:
-        return (row.manifest_path, row.local_name or "", row.env)
+        return (row.slug, row.local_name or "", row.env)
 
     if result.publication_errors or result.missing or result.differs or result.store_only:
         if result.publication_errors:
@@ -577,14 +580,14 @@ def _render_human(result: ValidateResult, *, verbose: bool) -> str:
             lines.append(f"publication  {len(result.missing)} missing")
             for m in sorted(result.missing, key=_sort_key):
                 lines.append(
-                    f"  {m.manifest_path}  secrets[{m.local_name!r}]  env={m.env}  "
+                    f"  {m.slug}  secrets[{m.local_name!r}]  env={m.env}  "
                     f"publisher={m.publisher}  {m.store_address}"
                 )
         if result.differs:
             lines.append(f"publication  {len(result.differs)} differs")
             for d in sorted(result.differs, key=_sort_key):
                 base = (
-                    f"  {d.manifest_path}  secrets[{d.local_name!r}]  env={d.env}  "
+                    f"  {d.slug}  secrets[{d.local_name!r}]  env={d.env}  "
                     f"publisher={d.publisher}  {d.store_address}"
                 )
                 if verbose:
@@ -656,7 +659,7 @@ def _render_json(result: ValidateResult) -> str:
             ),
             "missing": [
                 {
-                    "manifest": m.manifest_path,
+                    "manifest": m.slug,
                     "local_name": m.local_name,
                     "env": m.env,
                     "publisher": m.publisher,
@@ -666,7 +669,7 @@ def _render_json(result: ValidateResult) -> str:
             ],
             "differs": [
                 {
-                    "manifest": d.manifest_path,
+                    "manifest": d.slug,
                     "local_name": d.local_name,
                     "env": d.env,
                     "publisher": d.publisher,
@@ -759,7 +762,7 @@ def run(args: argparse.Namespace) -> int:
         parsed_per_file: dict[str, tuple[Path, dict]] = {}
         for slug, fp in files.items():
             rel = fp.relative_to(project.dir).as_posix()
-            errors, parsed = _validate_file(fp, project, cfg=cfg, publishers=by_name)
+            errors, parsed = _validate_file(slug, fp, project, cfg=cfg, publishers=by_name)
             if errors:
                 result.schema_errors[rel] = errors
             if parsed is not None and not errors:
@@ -796,9 +799,7 @@ def run(args: argparse.Namespace) -> int:
             for fp, parsed in parsed_per_file.values():
                 result.stale.extend(_check_freshness(parsed, fp, project.dir))
 
-            missing, differs, store_only, reach = _check_publication(
-                parsed_per_file, project, loaded, envs
-            )
+            missing, differs, store_only, reach = _check_publication(parsed_per_file, loaded, envs)
             result.missing.extend(missing)
             result.differs.extend(differs)
             result.store_only.extend(store_only)
