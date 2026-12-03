@@ -444,7 +444,7 @@ def _read_mapping(name: Any, loader: refs.Loader, listed: list[str]) -> MappingF
     try:
         file = loader.file(name)
         written = file.written()
-    except (OSError, yaml.YAMLError, refs.RefError) as e:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, refs.RefError) as e:
         raise _MappingError(f"mapping `{name}`: {describe_error(e)}") from None
     if not isinstance(written, dict) or not all(isinstance(k, str) and k for k in written):
         raise _MappingError(f"mapping `{file.label}` must be a mapping of manifest slug → section")

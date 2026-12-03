@@ -568,6 +568,11 @@ def _two_targets(mapping: str) -> str:
             "app: {$ref: '../manifests/app.yaml#/nope'}\n",
             "destinations[1]: mapping `mappings/x.yaml`: RefError: cannot read `mappings/x.yaml#/app`",
         ),
+        (
+            "        mapping: mappings/x.yaml\n",
+            b"\xff\xfe",
+            "destinations[1]: mapping `mappings/x.yaml`: UnicodeDecodeError: ",
+        ),
     ],
 )
 def test_a_destination_without_a_usable_mapping_fails_only_its_target(
@@ -580,7 +585,8 @@ def test_a_destination_without_a_usable_mapping_fails_only_its_target(
     monkeypatch.delenv("KM_TEST_UNSET", raising=False)
     (tmp_path / "mappings").mkdir()
     if content is not None:
-        (tmp_path / "mappings" / "x.yaml").write_text(content)
+        path = tmp_path / "mappings" / "x.yaml"
+        path.write_bytes(content) if isinstance(content, bytes) else path.write_text(content)
     cfg = _load(tmp_path, _two_targets(mapping))
     assert [d.publisher for d in cfg.target("good").destinations] == ["x"]
     with pytest.raises(SystemExit) as e:
