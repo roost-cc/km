@@ -60,15 +60,11 @@ class _Run:
         slugs = {p.resolve(): s for s, p in project_manifests(self.project, self.cfg).items()}
         if path not in slugs or len(parts) != 2 or parts[0] != "secrets":
             raise RuntimeError(
-                f"target {self.args.target!r}: `{self.label(key)}` is not a secret of a "
+                f"target {self.args.target!r}: `{self.pub.label(key)}` is not a secret of a "
                 "manifest, so `km publish --only` cannot render the new value; set the "
                 "infisical destination's `credentials:` to a manifest's `#/secrets`"
             )
         return f"{slugs[path]}:{parts[1]}"
-
-    def label(self, key: str) -> str:
-        path, parts = self.pub.location(key)
-        return f"{path.relative_to(self.project.dir).as_posix()}#{refs.join_pointer(parts)}"
 
 
 def run(args: argparse.Namespace) -> int:
@@ -177,7 +173,7 @@ def _rotate_encryption_key(run: _Run) -> int:
                         f"{before.expiring_label}\n"
                     )
                 sys.stderr.write(
-                    f"[dry-run] would record it as {run.label('encryption_key')}, then:\n"
+                    f"[dry-run] would record it as {run.pub.label('encryption_key')}, then:\n"
                 )
         rc = _publish_dry_runs(args, [where])
         if rc != 0 or not args.execute:
@@ -226,7 +222,7 @@ def _rotate_auth_secret(run: _Run) -> int:
                     f"{len(entry.old_ids)} old token record(s)\n"
                 )
             sys.stderr.write(
-                f"[dry-run] would record a new secret as {run.label('auth_secret')}, then:\n"
+                f"[dry-run] would record a new secret as {run.pub.label('auth_secret')}, then:\n"
             )
         rc = _publish_dry_runs(args, [where, services])
         if rc != 0 or not args.execute:
@@ -234,7 +230,7 @@ def _rotate_auth_secret(run: _Run) -> int:
 
         # Recorded before Infisical takes it, as ensure records the admin password.
         pub.record_auth_secret(generate_base64_32())
-        sys.stderr.write(f"recorded a new AUTH_SECRET as {run.label('auth_secret')}\n")
+        sys.stderr.write(f"recorded a new AUTH_SECRET as {run.pub.label('auth_secret')}\n")
         if _publish_value(args, where, execute=True) != 0:
             sys.stderr.write(
                 "error: the new secret is recorded, but rendering or restarting failed; rerun "

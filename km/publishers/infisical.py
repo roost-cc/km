@@ -241,7 +241,7 @@ class InfisicalPublisher(Publisher):
         """The pointer of the credentials node, or of ``key`` under it."""
         return refs.join_pointer(self._parts if key is None else (*self._parts, key))
 
-    def _label(self, key: str | None = None) -> str:
+    def label(self, key: str | None = None) -> str:
         """``<file>#<pointer>`` of the credentials node, or of ``key``."""
         return f"{self._file.label}#{self._pointer(key)}"
 
@@ -258,7 +258,7 @@ class InfisicalPublisher(Publisher):
         if node is None:
             return {}
         if not isinstance(node, dict):
-            raise RuntimeError(f"infisical publisher: `{self._label()}` must be a mapping")
+            raise RuntimeError(f"infisical publisher: `{self.label()}` must be a mapping")
         return node
 
     def _get(self, key: str) -> str:
@@ -297,7 +297,7 @@ class InfisicalPublisher(Publisher):
         missing = [k for k, v in (("project_id", project_id), ("token", token)) if not v]
         if missing:
             raise RuntimeError(
-                f"infisical publisher: `{self._label()}` has no "
+                f"infisical publisher: `{self.label()}` has no "
                 f"{' / '.join(missing)} for {self._host}"
             )
         return project_id, token
@@ -369,7 +369,7 @@ class InfisicalPublisher(Publisher):
         if not initialized and known:
             raise RuntimeError(
                 f"target {self.target_name!r}: the Infisical at {self._host} has no admin, "
-                f"but `{self._label()}` holds {', '.join(known)}: they belong to an earlier "
+                f"but `{self.label()}` holds {', '.join(known)}: they belong to an earlier "
                 f"instance; remove {', '.join(k for k in _ENSURED if k in state)} from it "
                 "and publish again"
             )
@@ -387,7 +387,7 @@ class InfisicalPublisher(Publisher):
             if initialized:
                 raise RuntimeError(
                     f"target {self.target_name!r}: the Infisical at {self._host} already has "
-                    f"an admin, and `{self._label()}` lacks {' and '.join(what)} and has no "
+                    f"an admin, and `{self.label()}` lacks {' and '.join(what)} and has no "
                     "admin_token to create them; restore the values from the credentials "
                     "repo, or start from an empty instance"
                 )
@@ -440,8 +440,8 @@ class InfisicalPublisher(Publisher):
                     raise RuntimeError(
                         f"target {self.target_name!r}: created project {self._project_name!r} "
                         f"({project_id}) on {self._host} but could not record it in "
-                        f"`{self._label()}`: {describe_error(err)}; set "
-                        f"`{self._label('project_id')}` to {project_id} before publishing again"
+                        f"`{self.label()}`: {describe_error(err)}; set "
+                        f"`{self.label('project_id')}` to {project_id} before publishing again"
                     ) from err
                 sys.stderr.write(f"  created project {self._project_name!r} ({project_id})\n")
                 created.append(f"project {self._project_name}")
@@ -451,7 +451,7 @@ class InfisicalPublisher(Publisher):
             org_id = self._get("org_id")
             if not org_id:
                 raise RuntimeError(
-                    f"target {self.target_name!r}: `{self._label()}` has no "
+                    f"target {self.target_name!r}: `{self.label()}` has no "
                     "org_id to create identities in"
                 )
             existing = {i.name: i for i in admin.list_identities(org_id)}
@@ -572,7 +572,7 @@ class InfisicalPublisher(Publisher):
         scoped to the target's organisation."""
         state = self._state()
         missing = [] if self._admin_email else ["config.admin_email on the infisical destination"]
-        missing += [f"`{self._label(k)}`" for k in ("admin_password", "org_id") if not state.get(k)]
+        missing += [f"`{self.label(k)}`" for k in ("admin_password", "org_id") if not state.get(k)]
         if missing:
             raise RuntimeError(
                 f"target {self.target_name!r}: logging in as the instance admin needs "
@@ -594,7 +594,7 @@ class InfisicalPublisher(Publisher):
         except Exception as err:
             raise RuntimeError(
                 f"target {self.target_name!r}: Infisical staged root key {rotation.label}, but "
-                f"km could not record it in `{self._label()}`: {describe_error(err)}; the instance still "
+                f"km could not record it in `{self.label()}`: {describe_error(err)}; the instance still "
                 "runs on its old key, and a rerun replaces the staged key"
             ) from err
         return rotation
@@ -631,7 +631,7 @@ class InfisicalPublisher(Publisher):
             ident = by_name.get(name)
             if ident is None:
                 raise RuntimeError(
-                    f"target {self.target_name!r}: `{self._label()}` records a {key} "
+                    f"target {self.target_name!r}: `{self.label()}` records a {key} "
                     f"but the organisation has no identity {name!r} to mint it for"
                 )
             old = [t.id for t in admin.list_tokens(ident.id) if not t.revoked]
