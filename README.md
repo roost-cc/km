@@ -64,7 +64,7 @@ ignored at every depth.
 
 `config.yaml` is per-project. Its first key is the required `schema:`,
 the number of the layout of `config.yaml` and every manifest of the
-project. The schema belongs to km; this km supports `schema: 1`. Every
+project. The schema belongs to km; this km supports `schema: 2`. Every
 command exits 2 on a missing or unsupported number and names the
 numbers km supports. It carries two axes: **environments**
 (the application's deployment environments, declared once) and
@@ -73,8 +73,8 @@ slug, and an ordered list of destinations, each naming a publisher, its
 configuration and the environments it accepts):
 
 ```yaml
-# Required: the layout of this file and of every manifest (km supports 1).
-schema: 1
+# Required: the layout of this file and of every manifest (km supports 2).
+schema: 2
 
 # Project-relative directories — defaults applied when omitted.
 directories:
@@ -93,6 +93,7 @@ targets:
       - publisher: template_file
         envs: [dev]
         root: $HOME/secrets # rendered files land here, outside every repo
+        mapping: mappings/template_file.yaml # where each secret goes
       - publisher: infisical
         host: http://localhost:8888
         envs: [dev, test]
@@ -100,14 +101,17 @@ targets:
         org_name: Example Org
         project_name: example-app # ensure: create the project
         credentials: manifests/infisical/local.yaml#/secrets # ensure records here
+        mapping: mappings/infisical.yaml
       - publisher: postgresql
         envs: [dev]
+        mapping: mappings/postgresql.yaml
         dev: { host: localhost, port: 5432, database: postgres, user: postgres, password: postgres }
       - publisher: yaml_file # after template_file, which renders its files
         envs: [dev]
         files:
           homeserver: $HOME/secrets/synapse/homeserver.{env}.yaml
           appservice: $HOME/secrets/synapse/app-bot.{env}.yaml
+        mapping: mappings/yaml_file.yaml
         apply: [docker, compose, -f, $HOME/stack/docker-compose.yml, restart, synapse]
   staging:
     manifests: [jwt, postgresql, synapse] # the same manifests, no copies
@@ -116,6 +120,7 @@ targets:
         envs: [dev]
         transport: [ssh, deploy@staging.example.com]
         remote_dir: /home/deploy/secrets
+        mapping: mappings/template_file.yaml # shared with local
         apply: [ssh, deploy@staging.example.com, systemctl, --user, restart, app-stack]
       # Producer configuration, not a destination (most producers need none).
       - producer: aws_iam
@@ -134,9 +139,42 @@ Every destination carries its whole configuration: there are no shared
 defaults to inherit. Destinations run in the order listed (the files
 that let a store start come before the store). Each publisher maps an
 environment to its store's notion of one (an Infisical environment slug,
-`{env}` in a rendered file name). Manifests stay destination-independent:
-their `publishers:` block says where inside a store a secret goes per
-environment, never which store.
+`{env}` in a rendered file name).
+
+### Mapping files
+
+A manifest says what a secret is, never where it goes. Every
+`publisher:` destination requires `mapping:`, the project-relative path
+of a **mapping file**, `mappings/<publisher>.yaml`. The file maps a
+manifest slug to that publisher's section: where inside the store each
+secret goes, per environment. Each section is read by its publisher
+(see [Manifest schema](#manifest-schema) for the common shapes):
+
+```yaml
+# mappings/infisical.yaml
+jwt:
+  dev: { private_key_dev: /jwt/account/private_key }
+  test: { private_key_test: /jwt/account/private_key }
+google:
+  dev: { client_id: /oauth_client/google/client_id }
+```
+
+A destination applies only the entries whose slug its target's
+`manifests:` lists, so targets whose instances serve the same
+application name the same file (`local` and `staging` above share
+`mappings/template_file.yaml`). km loads a mapping file as it loads a
+manifest: `$VAR` expands, and a `$ref` inside the file works. `mapping:`
+itself is a plain path, not a `$ref`. A destination whose `mapping:` is
+missing, names a missing file, or names a file that is not a mapping of
+slug to section fails like a target with an unresolved `$ref`. In
+`km validate`, an entry whose slug names no manifest is an error. A
+manifest that still has a `publishers:` key fails to load, naming
+`mappings/<publisher>.yaml`.
+
+A publisher gets the manifest's slug. `km publish` names each manifest
+by its slug, and `km validate` puts the location in front of each
+publisher message: `<mapping file>: <slug>: <message>`, for example
+`mappings/infisical.yaml: jwt: …`.
 
 `directories:` has no `files` key: km writes nothing rendered into the
 project. Each `template_file` destination names where its outputs go
@@ -177,12 +215,13 @@ secrets:
   project_id: dd26…
   services_token: eyJ…
   # ... and what else ensure and the rotate commands record
-publishers:
-  template_file:
-    - template: client.env.tmpl
-      output: client.{env}.env
-      envs:
-        dev: { project_id: INFISICAL_PROJECT_ID, services_token: INFISICAL_TOKEN }
+
+# mappings/template_file.yaml
+infisical/local:
+  - template: client.env.tmpl
+    output: client.{env}.env
+    envs:
+      dev: { project_id: INFISICAL_PROJECT_ID, services_token: INFISICAL_TOKEN }
 ```
 
 Nobody writes these values by hand: the infisical publisher's `ensure`
@@ -244,34 +283,6 @@ secrets:
   client_id: '…'
   client_secret: '…'
 
-# Required: per-publisher addresses. Each section is interpreted by
-# its publisher implementation (the publisher table below lists every
-# built-in). The two most common:
-#
-# `infisical` — env-parent: each top-level key is an env slug; the
-#   value maps local secret names to Infisical paths. Glob keys
-#   (containing `*`) match against secrets: names, with the value
-#   treated as a folder prefix:
-#       "pub_*": /jwt/account/   →  /jwt/account/<matched_name>
-#
-# `template_file` — renders ${var} templates to disk; the section
-#   is a list of `{template, output, envs}` specs (see
-#   template_file source for the spec shape). `output` is relative
-#   to the destination's `root`.
-#
-# `yaml_file` — env-parent: each value is `<key>:<query>`, a file key
-#   of the destination's `files:` and an RFC 9535 JSONPath query that
-#   selects exactly one existing scalar node:
-#       db_password: homeserver:$.database.args.password
-publishers:
-  infisical:
-    dev:
-      client_id: /oauth_client/google/client_id
-      client_secret: /oauth_client/google/client_secret
-    prod:
-      client_id: /oauth_client/google/client_id
-      client_secret: /oauth_client/google/client_secret
-
 # Required: rotation metadata.
 rotation:
   runbook: runbooks/rotate-vendor-api-key.md#google
@@ -285,6 +296,25 @@ rotation:
         - name: client_secret
           format: opaque # optional; producers consume it as needed
 ```
+
+A manifest has no `publishers:` key: where each secret goes is in the
+[mapping files](#mapping-files). Each section of a mapping file is
+interpreted by its publisher (the publisher table below lists every
+built-in). The most common:
+
+- `infisical`: env-parent. Each top-level key is an env slug; the
+  value maps local secret names to Infisical paths. Glob keys
+  (containing `*`) match against `secrets:` names, with the value
+  treated as a folder prefix:
+  `"pub_*": /jwt/account/` → `/jwt/account/<matched_name>`.
+- `template_file`: renders `${var}` templates to disk. The section
+  is a list of `{template, output, envs}` specs (see the
+  template_file source for the spec shape). `output` is relative
+  to the destination's `root`.
+- `yaml_file`: env-parent. Each value is `<key>:<query>`, a file key
+  of the destination's `files:` and an RFC 9535 JSONPath query that
+  selects exactly one existing scalar node:
+  `db_password: homeserver:$.database.args.password`.
 
 `last_rotated` is a scalar — a date, an ISO date string, or `null`
 (never rotated).
@@ -316,7 +346,7 @@ rotation:
         - name: password
 ```
 
-It has no `publishers:` and no target lists it; `km rotate` writes only
+No target lists it and no mapping file names it; `km rotate` writes only
 the manifest. Without `secrets:` it may omit `rotation:` too, and
 `km rotate` then rejects it with a "no rotation block" message.
 
@@ -615,8 +645,9 @@ target in a valid state? Three gates run in order:
 
 1. **Schema** — every manifest the target lists parses, has the
    required keys, references resolve (every `producer:`
-   and `publishers.<name>:` resolves via the loader), and each
-   publisher's own `validate()` accepts its section.
+   resolves via the loader), every entry of each destination's mapping
+   file names a manifest, and each publisher's own `validate()` accepts
+   the section of each manifest the target lists.
 2. **Freshness** — every rotation group's `last_rotated` is non-null
    and within `max_age_days`.
 3. **Publication** — read back through the same destinations

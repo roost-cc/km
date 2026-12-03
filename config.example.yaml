@@ -1,6 +1,6 @@
 # Required: the number of the layout of this file and of every manifest.
-# The schema belongs to km; this km supports 1.
-schema: 1
+# The schema belongs to km; this km supports 2.
+schema: 2
 
 # Project-relative directories. Omit any key to inherit the convention
 # (manifests/, producers/, publishers/, runbooks/, templates/).
@@ -23,7 +23,17 @@ environments: [dev, test]
 # name a manifest) and an ordered list of `destinations:`. Each destination
 # names a publisher, the environments it accepts, and carries the
 # publisher's whole configuration (nothing is inherited). Destinations run
-# in order. Targets sharing manifests list the same slugs; per-instance
+# in order. Every `publisher:` destination requires `mapping:`, the
+# project-relative path of a mapping file, mappings/<publisher>.yaml, that
+# maps a manifest slug to that publisher's section (where each secret goes
+# per environment). A destination applies only the entries whose slug its
+# target lists, so targets that serve the same application name the same
+# mapping file. A mapping file is loaded like a manifest: $VAR expands and a
+# `$ref` inside it works. For example, mappings/infisical.yaml:
+#   jwt:
+#     dev: { private_key_dev: /jwt/account/private_key }
+#     test: { private_key_test: /jwt/account/private_key }
+# Targets sharing manifests list the same slugs; per-instance
 # values (project ids, tokens) live in a manifest of their own, such as
 # manifests/infisical/local.yaml.
 targets:
@@ -33,9 +43,11 @@ targets:
       # Rendered files land under `root` (required; absolute after $VAR
       # expansion, or ./-relative to this file), outside every repo.
       - publisher: template_file
+        mapping: mappings/template_file.yaml
         envs: [dev]
         root: $HOME/secrets
       - publisher: infisical
+        mapping: mappings/infisical.yaml
         host: http://localhost:8888
         envs: [dev, test]
         # What `ensure` creates on an empty instance: the instance admin and
@@ -51,6 +63,7 @@ targets:
         # `secrets:` lets templates render them in the same run.
         credentials: manifests/infisical/local.yaml#/secrets
       - publisher: postgresql
+        mapping: mappings/postgresql.yaml
         envs: [dev]
         dev:
           host: localhost
@@ -62,6 +75,7 @@ targets:
       # nodes set in place (addressed `<key>:<JSONPath>` in the manifest),
       # then the reload command runs as `apply` (optional).
       - publisher: yaml_file
+        mapping: mappings/yaml_file.yaml
         envs: [dev]
         files:
           homeserver: $HOME/secrets/synapse/homeserver.{env}.yaml
@@ -85,6 +99,7 @@ targets:
     manifests: [jwt, postgresql, synapse]
     destinations:
       - publisher: template_file
+        mapping: mappings/template_file.yaml
         envs: [dev]
         transport: [ssh, deploy@staging.example.com]
         remote_dir: /home/deploy/secrets
@@ -99,6 +114,7 @@ targets:
       # may be a `$ref` to a node of another file of the project: here the
       # API token is a manifest's secret, read as written (no $VAR expansion).
       - publisher: cloudflare_worker
+        mapping: mappings/cloudflare_worker.yaml
         envs: [dev]
         account_id: 0123456789abcdef0123456789abcdef
         api_token: { $ref: 'manifests/cloudflare-workers.yaml#/secrets/api_token' }
