@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import pytest
+from _fake_infisical import CREDENTIALS, bind, credentials_manifest
 
 from km.infisical import InfisicalClient
 from km.publishers import ManifestRef
@@ -35,14 +36,17 @@ TEST_PATH = f"/test-s372-{int(time.time())}"
 
 
 def _config() -> dict:
-    return {"host": HOST}
+    return {"host": HOST, "credentials": CREDENTIALS}
 
 
 @pytest.fixture
-def publisher():
+def publisher(tmp_path: Path):
     pub = InfisicalPublisher(_config())
-    # What the loader sets from targets/<target>.yaml `_publishers.infisical`.
-    pub.target_state = {"project_id": PROJECT_ID, "token": os.environ["INFISICAL_TEST_TOKEN"]}
+    # The instance's credentials, under the destination's `credentials:` node.
+    credentials_manifest(
+        tmp_path, {"project_id": PROJECT_ID, "token": os.environ["INFISICAL_TEST_TOKEN"]}
+    )
+    bind(pub, tmp_path)
     yield pub
     # Best-effort cleanup: drop everything we wrote at TEST_PATH.
     try:

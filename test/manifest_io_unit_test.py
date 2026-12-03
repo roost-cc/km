@@ -13,7 +13,6 @@ from km.manifest_io import (
     effective_login,
     load_manifest,
     login_errors,
-    parse_secret_ref,
     write_secrets,
 )
 from km.refs import File, Loader
@@ -503,37 +502,3 @@ def test_write_secrets_keeps_replace_error_when_cleanup_fails(
     monkeypatch.undo()
     assert any("cleanup failed" in note for note in getattr(ei.value, "__notes__", []))
     assert "OLD_KEY" in manifest.read_text()
-
-
-# --- parse_secret_ref (S-1752) ---
-
-
-def test_parse_secret_ref_good() -> None:
-    assert parse_secret_ref("cloudflare-workers:api_token") == ("cloudflare-workers", "api_token")
-
-
-@pytest.mark.parametrize("raw", ["noseparator", ":secret", "slug:", "a:b:c", 42, None])
-def test_parse_secret_ref_rejects(raw: object) -> None:
-    with pytest.raises(ValueError, match="<manifest slug>:<secret>"):
-        parse_secret_ref(raw)
-
-
-@pytest.mark.parametrize(
-    "raw",
-    [
-        "../outside:token",
-        "a/../b:token",
-        "a//b:token",
-        "a\\b:token",
-        ".hidden:token",
-        "a/.hidden:token",
-        ".:token",
-        "_template:token",
-        "a/_template:token",
-    ],
-)
-def test_parse_secret_ref_rejects_invalid_slug(raw: str) -> None:
-    """A slug that names no manifest (km.manifest.is_slug) fails at parse
-    time, so a publisher constructor raises before any write."""
-    with pytest.raises(ValueError, match="<manifest slug>:<secret>"):
-        parse_secret_ref(raw)

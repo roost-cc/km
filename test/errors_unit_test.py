@@ -17,7 +17,7 @@ from _malformed_yaml import SECRET as _YAML_SECRET
 from _malformed_yaml import SHAPES as _SHAPES
 
 import km
-from km import config, logins, manifest, manifest_io, refs, targets
+from km import config, logins, manifest, manifest_io, refs
 from km.errors import YAMLLoadError, describe_error, load_yaml
 from km.publishers import postgresql, yaml_file
 
@@ -116,7 +116,6 @@ _LOAD_SITES = {
     "refs.File.read": lambda path: refs.Loader(path.parent).file(path.name).read("/k"),
     "refs.File.problems": lambda path: refs.Loader(path.parent).file(path.name).problems(),
     "refs.File.write": lambda path: refs.Loader(path.parent).file(path.name).write({"/k": "v"}),
-    "targets.load": lambda path: targets.load(path.parent, ".", path.stem),
     "yaml_file._load": yaml_file._load,
 }
 
@@ -187,7 +186,7 @@ def test_no_km_module_loads_yaml_except_through_load_yaml():
         ('YAML(typ="safe").load(text)', [1]),
         ("load_yaml(yaml.safe_load, text)", []),
         ("load_yaml(yaml.load, text)", []),
-        ("targets_mod.load(d, t, n)", []),
+        ("json.load(f)", []),
     ],
 )
 def test_the_yaml_load_guard_flags_a_direct_load(source, flagged):

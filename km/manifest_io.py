@@ -30,7 +30,6 @@ from typing import Any
 from km import refs
 from km._envexpand import expand as _expand_env_vars
 from km.errors import describe_error
-from km.manifest import is_slug
 
 # Top-level manifest keys whose sub-trees are NOT env-expanded. These
 # hold operator-controlled values where a literal ``$`` could be
@@ -68,18 +67,6 @@ def load_manifest(loader: refs.Loader, path: Path) -> dict | None:
         return None
     data = file.resolve(_expand_env_vars(parsed, f"manifest {path}", skip_keys=_NO_EXPAND_KEYS))
     return data if isinstance(data, dict) else None
-
-
-def parse_secret_ref(raw: Any) -> tuple[str, str]:
-    """``(slug, secret)`` from a ``<manifest slug>:<secret>`` reference.
-
-    Raises :class:`ValueError` unless ``raw`` is a string with a slug
-    that can name a manifest (:func:`km.manifest.is_slug`), one ``:`` and
-    a non-empty secret name."""
-    slug, sep, secret = raw.partition(":") if isinstance(raw, str) else ("", "", "")
-    if not sep or not is_slug(slug) or not secret or ":" in secret:
-        raise ValueError(f"expected `<manifest slug>:<secret>` (got {raw!r})")
-    return slug, secret
 
 
 def _through(written: Any, key: str | None = None) -> str:

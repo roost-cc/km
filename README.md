@@ -55,8 +55,8 @@ any depth. Its **slug** is its path under `manifests/` without `.yaml`:
 `manifests/apple-user.yaml` is `apple-user`, and
 `manifests/infisical/local.yaml` is `infisical/local`. Every command
 names a manifest by its slug: `km rotate <slug>`, `km publish --only
-<slug>`, `km login <slug>`, `km mfa <slug>`, the keys of
-`targets/<target>.yaml` and a target's `manifests:` list. A slug's
+<slug>`, `km login <slug>`, `km mfa <slug>` and a target's
+`manifests:` list. A slug's
 segments are separated by `/`; a slug with an empty segment, a segment
 that starts with `.` (so also `..`), or a `\` names no manifest, so a
 file below a dot directory is not a manifest. `_template.yaml` is
@@ -83,13 +83,12 @@ directories:
   publishers: publishers
   runbooks: runbooks
   templates: templates # ${var} templates consumed by template_file live here
-  targets: targets # per-target values: targets/<target>.yaml
 
 environments: [dev, test]
 
 targets:
   local:
-    manifests: [infisical, jwt, postgresql, synapse]
+    manifests: [infisical/local, jwt, postgresql, synapse]
     destinations:
       - publisher: template_file
         envs: [dev]
@@ -100,9 +99,7 @@ targets:
         admin_email: admin@example.com # ensure: bootstrap an empty instance
         org_name: Example Org
         project_name: example-app # ensure: create the project
-        values: # ensure: also record these as per-target manifest values
-          project_id: infisical:secret_manager_project
-          services_token: infisical:secret_manager_token
+        credentials: manifests/infisical/local.yaml#/secrets # ensure records here
       - publisher: postgresql
         envs: [dev]
         dev: { host: localhost, port: 5432, database: postgres, user: postgres, password: postgres }
@@ -113,7 +110,7 @@ targets:
           appservice: $HOME/secrets/synapse/app-bot.{env}.yaml
         apply: [docker, compose, -f, $HOME/stack/docker-compose.yml, restart, synapse]
   staging:
-    manifests: [infisical, jwt, postgresql, synapse] # the same manifests, no copies
+    manifests: [jwt, postgresql, synapse] # the same manifests, no copies
     destinations:
       - publisher: template_file # remote: written through the transport, nothing locally
         envs: [dev]
@@ -130,7 +127,8 @@ lists, so a key one target needs (a CI App key) never lands on another.
 The list is required and non-empty, and a slug that names no manifest
 is a load error listing the slugs. A manifest is never copied per
 target: targets that share manifests list the same slugs, and what
-differs per instance lives in [`targets/<target>.yaml`](#per-target-values).
+differs per instance lives in a manifest of its own (see
+[Instance credentials](#instance-credentials)).
 
 Every destination carries its whole configuration: there are no shared
 defaults to inherit. Destinations run in the order listed (the files
@@ -161,49 +159,54 @@ references an unset variable, or a `$ref` km cannot read, fails, naming
 it, only when a command names that target, so `km publish local` needs
 none of the variables and files another target uses.
 
-### Per-target values
+### Instance credentials
 
 A few secrets exist per secret-manager instance and can never be shared
 (an Infisical project id, the token the services read with, km's own
-publishing token). They live in `targets/<target>.yaml`, git-crypted
-like the manifests:
+publishing token). km keeps no separate file for them (F-177 D13): they
+live in the credentials repo like every other secret, under the node
+that the infisical destination's required `credentials:` names, a
+`<file>#<JSON pointer>` relative to `config.yaml` (F-177 D15). The
+usual node is the `secrets:` of a manifest of the instance's own, which
+the target lists, so a template renders the values:
 
 ```yaml
-# targets/local.yaml
-infisical: # manifest slug (manifests/infisical.yaml)
-  secret_manager_token: eyJ…
-  secret_manager_project: dd26…
-_publishers: # what km itself needs to reach the instance
-  infisical:
-    project_id: dd26…
-    token: eyJ…
+# manifests/infisical/local.yaml
+service: infisical
+secrets:
+  project_id: dd26…
+  services_token: eyJ…
+  # ... and what else ensure and the rotate commands record
+publishers:
+  template_file:
+    - template: client.env.tmpl
+      output: client.{env}.env
+      envs:
+        dev: { project_id: INFISICAL_PROJECT_ID, services_token: INFISICAL_TOKEN }
 ```
 
-A per-target value is still declared in its manifest (name, empty
-value, `static` producer); km overlays `<slug>: {<secret>: <value>}`
-onto that manifest's `secrets:` before publish and validate, and never
-mints an overlaid name. A value whose slug or secret no manifest
-declares, or whose slug names a manifest the target does not list, is a
-schema error in validate and stops publish. The infisical publisher takes its project id and
-token from `_publishers.infisical`, not from `config.yaml`, so a target
-may list the infisical publisher once: a second one is a load error in
-publish and validate.
-
-Nobody writes `targets/<target>.yaml` by hand: the infisical publisher's
-`ensure` writes it. On an instance with no admin it bootstraps one
+Nobody writes these values by hand: the infisical publisher's `ensure`
+writes them. On an instance with no admin it bootstraps one
 (`admin_email`, `org_name`, a minted password) and records
-`_publishers.infisical.admin_password`, `admin_token` (the bootstrap
-identity, which creates projects and identities) and `org_id`. With no
-`project_id` it creates the project (`project_name`), then the `km`
-identity (project `admin`; its token is `_publishers.infisical.token`)
-and the `services` identity (project `viewer`; its token goes where
-`values.services_token` says, else `_publishers.infisical.services_token`),
-both with Token Auth. Each credential is written the moment the
-instance issues it. A file that already holds the project id and both
-tokens makes ensure create nothing and leaves the file byte-identical.
-An instance that already has an admin and no target file cannot be
-ensured: km holds no credential for it, and publish fails naming the
-target and the file.
+`admin_password`, `admin_token` (the bootstrap identity, which creates
+projects and identities) and `org_id`. With no `project_id` it creates
+the project (`project_name`) and records `project_id`, then the `km`
+identity (project `admin`; its token is `token`) and the `services`
+identity (project `viewer`; its token is `services_token`), both with
+Token Auth. Each value is written under the node the moment the
+instance issues it. A node that already holds the project id and every
+token makes ensure create nothing and leaves the file byte-identical.
+An instance that already has an admin while the node holds no
+`admin_token` cannot be ensured: km holds no credential for it, and
+publish fails naming the target and the node.
+
+After each ensure, publish reads the run's manifests again. A value
+that ensure recorded is published, in the same run, to each destination
+listed before the infisical one (the rendered client file comes before
+the store it reads from). km writes every key under the node, and a
+write never follows a `$ref`, so `km validate` reports a `$ref` at or
+above a key under the node (F-177 D3). Each infisical destination names
+its own node, so one target may publish to two instances.
 
 ## Manifest schema
 
@@ -483,9 +486,9 @@ unknown slug or name is a usage error listing the manifest's groups and
 secrets, and a slug the target does not list is a usage error saying
 the target does not publish it. In order:
 
-1. Every manifest the target lists is loaded and the target's
-   per-target values are overlaid. A manifest that fails to parse stops
-   the run; a manifest the target does not list is never read.
+1. Every manifest the target lists is loaded. A manifest that fails
+   to parse stops the run; a manifest the target does not list is never
+   read.
 2. Among the selected secrets, an empty generated secret (`passphrase`,
    `uuid`, `base64-32`, `ed25519` producer) is minted into its manifest.
    An empty `static`, `interactive` or vendor secret fails the publish
@@ -499,10 +502,12 @@ the target does not publish it. In order:
    destination wrote something for that env and no write there failed.
    The dry run lists every address or file it would write and every
    apply it would run.
-4. When an `ensure` recorded new per-target values (a fresh Infisical's
-   project id and services token), the destinations before it that use
-   them (the rendered client file) are published again with just those
-   values. An empty secret an `ensure` provides is not a step-2 error.
+4. After each `ensure`, the run's manifests are read again. When it
+   recorded new values in them (a fresh Infisical's project id and
+   services token, under its `credentials:` node), the destinations
+   before it that use them (the rendered client file) are published
+   again with just those values. An empty secret an `ensure` provides is
+   not a step-2 error.
 
 `km rotate <slug>` rotates the due (or `--force`d) groups of
 `manifests/<slug>.yaml`; an unknown slug is a usage error listing the
@@ -530,22 +535,22 @@ km publish local dev test --only synapse:roost_bot --execute
 
 An Infisical instance has two master keys: `ENCRYPTION_KEY` wraps its
 KMS root key, and `AUTH_SECRET` signs every token it issues. Both are
-per-target values. `km infisical rotate-encryption-key <target>` and
+instance credentials. `km infisical rotate-encryption-key <target>` and
 `km infisical rotate-auth-secret <target>` rotate one key each, on the
-target's one `infisical` destination. Each is a dry run unless
-`--execute` is given.
+target's one `infisical` destination (a target with two is refused).
+Each is a dry run unless `--execute` is given.
 
 The commands need:
 
-- `values.encryption_key` and `values.auth_secret` on the `infisical`
-  destination: the `<slug>:<secret>` where each key is recorded (see
-  `config.example.yaml`). The target must list each slot's manifest.
-  Before any change, each command runs the publish dry run of each slot
-  it publishes, and stops if one fails.
+- A `credentials:` node that is the `secrets:` of a manifest the target
+  lists: the commands record `encryption_key`, `auth_secret`,
+  `root_key_label`, `root_key_active` and the new tokens there, and
+  publish each key with `km publish --only <slug>:<secret>`. Before any
+  change, each command runs the publish dry run of each value it
+  publishes, and stops if one fails.
 - `admin_email` on the destination, and `admin_password` and `org_id`
-  under `_publishers.infisical` in `targets/<target>.yaml` (`ensure`
-  records them when it bootstraps an instance). The user must be an
-  instance admin without MFA.
+  under the node (`ensure` records them when it bootstraps an
+  instance). The user must be an instance admin without MFA.
 - A destination that renders the server env file from those values,
   with an `apply:` that restarts Infisical with it.
 
@@ -554,7 +559,7 @@ The commands need:
 1. Logs in as the instance admin and prints the active, staged and
    expiring root-key labels.
 2. Asks Infisical for a new key (it replaces a staged key that no
-   instance started with) and records it in the target file.
+   instance started with) and records it under the node.
 3. Runs `km publish <target> --only <slug>:<secret> --execute` for the
    key, which renders the server env file and restarts Infisical.
 4. Checks that the new key's label is active. The old key becomes
@@ -575,13 +580,13 @@ The commands need:
 3. Logs in again and checks that Infisical signed the new login token
    with the recorded secret, which proves that it runs on that secret;
    if not, it stops. Then it mints a new token for each identity and
-   records each one at once, then publishes `values.services_token` (the
+   records each one at once, then publishes `services_token` (the
    client env file).
 4. Checks that each token km records reads each env of the project,
    then revokes the records that step 1 found live.
 
-After a good run, run `km validate <target>` and commit
-`targets/<target>.yaml`.
+After a good run, run `km validate <target>` and commit the
+credentials file.
 
 Recovery: when a run stops, it exits 1 and names what is left to do.
 A rerun finishes the rotation: it logs in with the password, whichever
@@ -589,9 +594,9 @@ secret the instance runs, and it replaces a staged key. When the key
 that the stopped run recorded is already active, a rerun of
 `rotate-encryption-key` finishes that run (publish, check) and creates
 no new key, so the expiring key stays usable. km records the key's label
-as `_publishers.infisical.root_key_label`, and the label a run saw
-active as `root_key_active`. To go back,
-restore `targets/<target>.yaml` from the credentials repo's history and
+as `root_key_label` under the node, and the label a run saw active as
+`root_key_active`. To go back, restore the credentials file from the
+credentials repo's history and
 run `km publish <target> --only <slug>:<secret> --execute`. Within the
 retention window Infisical starts on the old `ENCRYPTION_KEY`; with the
 old `AUTH_SECRET`, the old tokens work again until they are revoked.
@@ -609,7 +614,7 @@ target in a valid state? Three gates run in order:
 2. **Freshness** — every rotation group's `last_rotated` is non-null
    and within `max_age_days`.
 3. **Publication** — read back through the same destinations
-   `km publish` writes through (with the per-target values overlaid):
+   `km publish` writes through:
    every secret in `secrets:` matches the same value at every address
    it declares, for the given envs (default: every env the target
    accepts), and no destination holds a secret no manifest declares.

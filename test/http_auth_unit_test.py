@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from _fake_infisical import CREDENTIALS, bind, credentials_manifest
 from pytest_httpx import HTTPXMock
 
 from km.http_auth import header_token
@@ -83,10 +84,11 @@ def test_a_token_that_cannot_be_sent_fails_before_the_request_without_the_token(
 
 
 def test_infisical_publish_with_a_token_ending_in_a_newline_prints_no_token(
-    httpx_mock: HTTPXMock, capsys
+    httpx_mock: HTTPXMock, capsys, tmp_path: Path
 ):
-    pub = InfisicalPublisher({"host": H})
-    pub.target_state = {"project_id": "p", "token": f"{TOKEN}\n"}
+    credentials_manifest(tmp_path, {"project_id": "p", "token": f"{TOKEN}\n"})
+    pub = InfisicalPublisher({"host": H, "credentials": CREDENTIALS})
+    bind(pub, tmp_path)
     result = pub.publish(
         manifest_path=Path("manifests/x.yaml"),
         env="dev",

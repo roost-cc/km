@@ -10,12 +10,15 @@ Infisical, it checks:
 1. ``km publish t dev test --all --execute`` bootstraps the instance,
    creates the project, the ``test`` environment, every folder, the
    ``km`` and ``services`` identities and their tokens, mints the empty
-   generated secrets, writes every value, records the per-target values
-   in ``targets/t.yaml`` and re-renders the client file with them.
+   generated secrets, writes every value, records what it created
+   under the destination's ``credentials:`` node (the ``secrets:`` of
+   manifest ``infisical/t``, F-177 D13, D15) and re-renders the client
+   file with those values in the same run.
 2. Every manifest address resolves, read with the services' token.
 3. ``km validate t dev test`` is green.
-4. A second publish creates nothing, leaves ``targets/t.yaml``
-   byte-identical, and validate is still green.
+4. A second publish creates nothing, leaves the ``infisical/t``
+   manifest byte-identical, and validate is still green. No ``targets/``
+   file is ever written.
 
 Needs Docker with the compose plugin; there is no env gate (an
 integration test that cannot run fails, it does not skip). The compose
@@ -47,7 +50,7 @@ CONFIG = """schema: 1
 environments: [dev, test]
 targets:
   t:
-    manifests: [jwt, db, client]
+    manifests: [jwt, db, infisical/t]
     destinations:
       # The rendered client file comes first, as on the workstation.
       - publisher: template_file
@@ -59,9 +62,7 @@ targets:
         admin_email: admin@example.com
         org_name: km-ensure
         project_name: km-ensure
-        values:
-          project_id: client:project
-          services_token: client:token
+        credentials: manifests/infisical/t.yaml#/secrets
 """
 
 # Each manifest's secrets start empty: publish mints the generated ones.
@@ -106,19 +107,19 @@ rotation:
         - name: password
         - name: pepper
 """,
-    # Per-target values: declared here, valued in targets/t.yaml by ensure.
-    "client.yaml": """service: client
+    # The instance's credentials: declared here, valued by ensure.
+    "infisical/t.yaml": """service: infisical
 secrets:
-  token: ''
-  project: ''
+  services_token: ''
+  project_id: ''
 publishers:
   template_file:
     - template: client.tmpl.env
       output: client/client.dev.env
       envs:
         dev:
-          token: token
-          project: project
+          services_token: token
+          project_id: project
 rotation:
   runbook: runbooks/r.md
   groups:
@@ -126,15 +127,15 @@ rotation:
       max_age_days: 0
       producer: static
       secrets:
-        - name: token
-        - name: project
+        - name: services_token
+        - name: project_id
 """,
 }
 
 
 def _project(tmp_path: Path, host: str) -> Path:
     proj = tmp_path / "proj"
-    for d in ("manifests", "runbooks", "templates", "targets"):
+    for d in ("manifests/infisical", "runbooks", "templates"):
         (proj / d).mkdir(parents=True)
     (proj / "config.yaml").write_text(CONFIG.format(host=host))
     (proj / "runbooks" / "r.md").write_text("# stub\n")
@@ -172,7 +173,7 @@ def _run_validate(proj: Path, capsys) -> tuple[int, dict]:
 
 def test_publish_takes_an_empty_instance_to_complete(infisical_host, tmp_path, capsys) -> None:
     proj = _project(tmp_path, infisical_host)
-    target_file = proj / "targets" / "t.yaml"
+    manifest = proj / "manifests" / "infisical" / "t.yaml"
 
     # --- 1. from empty ---
     assert _publish.run(_publish_args(proj)) == 0, capsys.readouterr().err
@@ -180,13 +181,12 @@ def test_publish_takes_an_empty_instance_to_complete(infisical_host, tmp_path, c
     assert "bootstrapped instance admin admin@example.com" in err
     assert "created environment 'test'" in err
 
-    values = yaml.safe_load(target_file.read_text())
-    state = values["_publishers"]["infisical"]
+    state = yaml.safe_load(manifest.read_text())["secrets"]
     for key in ("admin_password", "admin_token", "org_id", "project_id", "token"):
-        assert state.get(key), f"targets/t.yaml lacks _publishers.infisical.{key}"
-    assert values["client"]["project"] == state["project_id"]
-    services_token = values["client"]["token"]
+        assert state.get(key), f"manifests/infisical/t.yaml lacks secrets.{key}"
+    services_token = state["services_token"]
     assert services_token and services_token != state["token"]
+    assert not (proj / "targets").exists()
 
     # The rendered file, published before Infisical existed, carries the values.
     rendered = (proj / "secrets" / "client" / "client.dev.env").read_text()
@@ -226,11 +226,11 @@ def test_publish_takes_an_empty_instance_to_complete(infisical_host, tmp_path, c
     assert rc == 0, report
 
     # --- 4. a second run creates nothing and changes nothing ---
-    before = target_file.read_bytes()
+    before = manifest.read_bytes()
     assert _publish.run(_publish_args(proj)) == 0
     err = capsys.readouterr().err
     assert ", created: 0," in err, err
-    assert "new target values" not in err
-    assert target_file.read_bytes() == before
+    assert "new recorded values" not in err
+    assert manifest.read_bytes() == before
     rc, report = _run_validate(proj, capsys)
     assert rc == 0, report

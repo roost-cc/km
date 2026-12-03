@@ -8,9 +8,9 @@ file holds:
   or unsupported number; :data:`SUPPORTED_SCHEMAS` lists the numbers it
   reads.
 - ``directories:`` — project-relative paths to ``manifests``,
-  ``producers``, ``publishers``, ``runbooks``, ``templates``, ``targets``
-  (any omitted key inherits the conventional name). ``accounts`` and
-  ``files`` are retired and fail the load.
+  ``producers``, ``publishers``, ``runbooks`` and ``templates`` (any
+  omitted key inherits the conventional name). ``accounts``, ``files``
+  and ``targets`` are retired and fail the load.
 - ``environments:`` — the application's deployment environments
   (``dev``, ``test``, …), declared once.
 - ``targets:`` — named targets, each a mapping
@@ -69,7 +69,6 @@ DEFAULT_DIRECTORIES: dict[str, str] = {
     "publishers": "publishers",
     "runbooks": "runbooks",
     "templates": "templates",
-    "targets": "targets",
 }
 
 # ``directories:`` keys that no longer exist, with what replaced them.
@@ -78,6 +77,11 @@ RETIRED_DIRECTORIES: dict[str, str] = {
     "files": (
         "rendered files leave the project; each `template_file` destination names "
         "its `root:` (F-56 D4)"
+    ),
+    "targets": (
+        "km keeps no target values file and lays nothing over a manifest; what km "
+        "creates on a system is a credential in that instance's manifest (F-177 D13), "
+        "and the infisical destination names it with `credentials:` (F-177 D15)"
     ),
 }
 
@@ -90,6 +94,7 @@ _DESTINATION_KEYS = frozenset({"publisher", "envs"})
 _LOAD_CHECKS = {
     "template_file": "km.publishers.template_file",  # where rendered files land (F-56 D4)
     "cloudflare_worker": "km.publishers.cloudflare_worker",
+    "infisical": "km.publishers.infisical",  # `values:` is retired (F-177 D13)
 }
 
 _TARGET_KEYS = frozenset({"manifests", "destinations"})
@@ -146,7 +151,6 @@ class Directories:
     publishers: str = "publishers"
     runbooks: str = "runbooks"
     templates: str = "templates"
-    targets: str = "targets"
 
 
 @dataclass(frozen=True)

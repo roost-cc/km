@@ -20,9 +20,10 @@ reference names is a secret.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import io
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
@@ -230,6 +231,16 @@ class File:
 
         walk(self._parsed(), ())
         return out
+
+    @contextlib.contextmanager
+    def locked(self) -> Iterator[None]:
+        """Hold the lock that :meth:`write` takes, and forget what was read
+        before, so each read in the block sees every write another km run
+        made. A :meth:`write` in the block takes the same lock again
+        (:func:`km.fileio.locked` is re-entrant)."""
+        with fileio.locked([self.path.parent]):
+            self._data = _UNREAD
+            yield
 
     def write(
         self,

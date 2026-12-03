@@ -146,6 +146,34 @@ def test_directories_files_is_retired(tmp_path, capsys) -> None:
     assert "`root:`" in err
 
 
+def test_directories_targets_is_retired(tmp_path, capsys) -> None:
+    """km keeps no target values file (F-177 D13)."""
+    with pytest.raises(SystemExit) as e:
+        _load(tmp_path, "directories:\n  targets: targets\n")
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert "`directories.targets` is retired" in err
+    assert "`credentials:`" in err and "F-177 D13" in err
+
+
+def test_directories_have_no_targets(tmp_path) -> None:
+    assert not hasattr(_load(tmp_path, "").directories, "targets")
+
+
+def test_values_on_an_infisical_destination_fails_the_load(tmp_path, capsys) -> None:
+    body = (
+        "environments: [dev]\ntargets:\n  t:\n    manifests: [app]\n    destinations:\n"
+        "      - publisher: infisical\n        envs: [dev]\n        host: http://x\n"
+        "        values: {services_token: 'infisical:secret_manager_token'}\n"
+    )
+    with pytest.raises(SystemExit) as e:
+        _load(tmp_path, body)
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert "targets.t.destinations[0]" in err and "`values:` is retired" in err
+    assert "`credentials:`" in err and "F-177 D13" in err
+
+
 def _template_file(extra: str) -> str:
     return (
         "environments: [dev]\ntargets:\n  t:\n    manifests: [app]\n    destinations:\n"

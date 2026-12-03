@@ -22,9 +22,11 @@ def _cfg(project_dir: Path) -> LoadedConfig:
 
 
 # The schema gate checks sections with the target's publisher instances;
-# infisical needs a destination's `host` to construct. validate() itself
-# never opens an HTTP client.
-_TARGET_PUBLISHERS = {"infisical": InfisicalPublisher({"host": "http://x"})}
+# infisical needs a destination's `host` and `credentials` to construct.
+# validate() itself never opens an HTTP client.
+_TARGET_PUBLISHERS = {
+    "infisical": InfisicalPublisher({"host": "http://x", "credentials": "m.yaml#/secrets"})
+}
 
 
 def _project(tmp_path: Path) -> tuple[Project, LoadedConfig]:
@@ -869,3 +871,66 @@ def test_validate_reports_every_ref_of_the_target_in_the_config(
     assert "cannot read `config.yaml#/targets/local/destinations/1/account_id`" in lines[0]
     assert "cannot read `config.yaml#/targets/local/destinations/1/api_token`" in lines[1]
     assert "missing.yaml" not in out and "SHARED-SECRET" not in out
+
+
+@pytest.mark.parametrize(
+    ("secrets", "named"),
+    [
+        (
+            "secrets:\n  token: {$ref: '../../shared/values.yaml#/secrets/s'}\n",
+            "`manifests/infisical/local.yaml#/secrets/token` is a reference "
+            "($ref: ../../shared/values.yaml#/secrets/s)",
+        ),
+        (
+            "secrets: {$ref: '../../shared/values.yaml#/secrets'}\n",
+            "`manifests/infisical/local.yaml#/secrets` is a reference "
+            "($ref: ../../shared/values.yaml#/secrets)",
+        ),
+    ],
+)
+def test_validate_reports_a_ref_at_or_above_a_key_under_credentials(
+    tmp_path: Path, capsys, secrets: str, named: str
+) -> None:
+    """F-177 D3: the infisical publisher writes every key under its
+    `credentials:` node, and a write never follows a `$ref`."""
+    import argparse
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, x=_REF_MANIFEST.format(k="v"))
+    (proj.dir / "shared").mkdir()
+    (proj.dir / "shared" / "values.yaml").write_text("secrets: {s: SHARED-SECRET}\n")
+    (proj.dir / "manifests" / "infisical").mkdir()
+    (proj.dir / "manifests" / "infisical" / "local.yaml").write_text(
+        "service: infisical\n" + secrets
+    )
+    (proj.dir / "config.yaml").write_text(
+        "schema: 1\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
+        "    destinations:\n      - publisher: infisical\n        envs: [dev]\n"
+        "        host: http://x\n"
+        "        credentials: manifests/infisical/local.yaml#/secrets\n"
+    )
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=["dev"],
+            json=False,
+            verbose=False,
+            schema_only=True,
+        )
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    lines = [line.strip() for line in out.splitlines() if line.startswith("  config.yaml: ")]
+    assert lines, out
+    assert all(
+        line.startswith(
+            "config.yaml: target 'local' destination 0:infisical: RefError: cannot write"
+        )
+        and named in line
+        and "km never writes through one" in line
+        for line in lines
+    ), out
+    assert "SHARED-SECRET" not in out

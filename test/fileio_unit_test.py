@@ -54,13 +54,6 @@ def _write_manifest(path: Path) -> str:
     return 'key: "new"'
 
 
-def _write_target(path: Path) -> str:
-    from km import targets
-
-    targets._replace(targets.TargetValues(name="t", path=path, manifests={"m": {"k": "new"}}))
-    return "k: new"
-
-
 def _write_yaml_file(path: Path) -> str:
     from km.publishers.yaml_file import YamlFilePublisher
 
@@ -95,9 +88,7 @@ def _write_template_output(path: Path) -> str:
     return "V=new"
 
 
-@pytest.mark.parametrize(
-    "writer", [_write_manifest, _write_target, _write_yaml_file, _write_template_output]
-)
+@pytest.mark.parametrize("writer", [_write_manifest, _write_yaml_file, _write_template_output])
 @pytest.mark.parametrize(
     ("name_max", "name_bytes"),
     [(255, n) for n in (233, 234, 241, 251, 255)] + [(143, n) for n in (120, 121, 140, 143)],

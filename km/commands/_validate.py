@@ -8,15 +8,17 @@ to no target). Three gates, run in order:
    resolves, none is a mapping key and none is at a secret of a rotation
    group (F-177 D3, D10); required keys present; producer/publisher
    names resolve via the loader; per-publisher ``validate()`` checks
-   pass; every per-target value overlays a secret its manifest declares.
+   pass; no destination of the target has a ``$ref`` where its
+   publisher writes, for example under the infisical destination's
+   ``credentials:`` node (F-177 D3, :meth:`Publisher.destination_problems`).
    When a ``$ref`` of the target in ``config.yaml`` does not resolve,
    every such ``$ref`` is reported and nothing else is checked.
 2. **Freshness**: every rotation group's ``last_rotated`` is
    non-null and within ``max_age_days``.
 3. **Publication**: read back through every destination of the target
    (the same publishers ``km publish`` writes through), for the given
-   envs (default: every env the target accepts), with the target's
-   per-target values overlaid. Reported in three buckets:
+   envs (default: every env the target accepts). Reported in three
+   buckets:
    ``missing`` (the destination doesn't have the secret at all),
    ``differs`` (it has it but the value diverges from the manifest —
    typically what you see right after ``km rotate`` and before
@@ -45,14 +47,7 @@ from typing import Any
 import yaml
 
 from km import refs
-from km import targets as targets_mod
-from km.commands._manifests import (
-    declared_secrets,
-    manifest_refs,
-    project_manifests,
-    target_secrets,
-    undeclared_target_values,
-)
+from km.commands._manifests import manifest_refs, manifest_secrets, project_manifests
 from km.config import LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
@@ -424,7 +419,6 @@ def _check_publication(
     parsed_per_file: dict[str, tuple[Path, dict]],
     project: Project,
     loaded: list[LoadedDestination],
-    target: targets_mod.TargetValues,
     envs: list[str],
 ) -> tuple[list[MissingRow], list[DiffersRow], list[StoreOnlyRow], list[str]]:
     """Run Publisher.collect() per (destination, env) and split the
@@ -441,10 +435,7 @@ def _check_publication(
     store_only: list[StoreOnlyRow] = []
     reach_errors: list[str] = []
 
-    triples = []
-    for slug, (fp, parsed) in parsed_per_file.items():
-        secrets, _overlaid = target_secrets(parsed, slug, target)
-        triples.append((fp, parsed, secrets))
+    triples = [(fp, parsed, manifest_secrets(parsed)) for fp, parsed in parsed_per_file.values()]
 
     for ld in loaded:
         dest, publisher = ld.destination, ld.publisher
@@ -699,7 +690,6 @@ def run(args: argparse.Namespace) -> int:
     target_cfg = cfg.target(target_name)
     result.envs = cfg.select_envs(target_name, list(getattr(args, "envs", None) or []))
     envs = result.envs
-    target = targets_mod.load(project.dir, cfg.directories.targets, target_name)
 
     all_files = project_manifests(project, cfg)
     files = {s: fp for s, fp in all_files.items() if s in target_cfg.manifests}
@@ -708,12 +698,20 @@ def run(args: argparse.Namespace) -> int:
 
     # Constructing a destination opens nothing (clients are lazy), so the
     # schema gate can use the target's instances for section checks.
-    loaded = build_destinations(cfg, project, target)
+    loaded = build_destinations(cfg, project, target_name)
     try:
         by_name: dict[str, Publisher] = {}
+        destination_errors: list[str] = []
         for ld in loaded:
             if ld.publisher is not None:
                 by_name.setdefault(ld.destination.publisher, ld.publisher)
+                destination_errors.extend(
+                    f"{cfg.path.name}: target {target_name!r} destination "
+                    f"{ld.destination.label}: {e}"
+                    for e in ld.publisher.destination_problems()
+                )
+        if destination_errors:
+            result.schema_errors[cfg.path.name] = destination_errors
 
         # `accounts/` was retired (F-56 D2): a login is its manifest's
         # `login:` block. Report a leftover directory before the
@@ -726,13 +724,11 @@ def run(args: argparse.Namespace) -> int:
             ]
 
         parsed_per_file: dict[str, tuple[Path, dict]] = {}
-        declared: dict[str, set[str] | None] = {}
         for slug, fp in files.items():
             rel = fp.relative_to(project.dir).as_posix()
             errors, parsed = _validate_file(fp, project, cfg=cfg, publishers=by_name)
             if errors:
                 result.schema_errors[rel] = errors
-            declared[slug] = None if parsed is None else declared_secrets(parsed)
             if parsed is not None and not errors:
                 parsed_per_file[slug] = (fp, parsed)
         # A manifest no target lists (a login-only one) is still read by
@@ -756,9 +752,6 @@ def run(args: argparse.Namespace) -> int:
             errors = [f"{rel}: {e}" for e in login_errors(cfg.loader.file(fp))]
             if errors:
                 result.schema_errors[rel] = errors
-        target_errors = undeclared_target_values(target, declared, unlisted)
-        if target_errors:
-            result.schema_errors[target.label] = target_errors
 
         schema_only = bool(getattr(args, "schema_only", False))
         if not schema_only:
@@ -766,7 +759,7 @@ def run(args: argparse.Namespace) -> int:
                 result.stale.extend(_check_freshness(parsed, fp, project.dir))
 
             missing, differs, store_only, reach = _check_publication(
-                parsed_per_file, project, loaded, target, envs
+                parsed_per_file, project, loaded, envs
             )
             result.missing.extend(missing)
             result.differs.extend(differs)

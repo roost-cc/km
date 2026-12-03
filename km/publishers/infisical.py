@@ -3,12 +3,14 @@
 Owns the per-env :class:`InfisicalClient` lifecycle for secrets and
 uses :class:`InfisicalAdmin` for what :meth:`InfisicalPublisher.ensure`
 creates: from an instance with no admin to a project with its
-environments, folders and machine identities (F-54 D3), recorded in
-``targets/<target>.yaml`` (D4).
+environments, folders and machine identities (F-54 D3), recorded under
+the destination's ``credentials:`` node in its instance's manifest
+(F-177 D13, D15).
 """
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import sys
 from collections.abc import Collection, Iterable, Mapping
@@ -16,7 +18,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from km import targets as targets_mod
+import yaml
+
+from km import refs
 from km.errors import describe_error
 from km.generators import ALPHANUMERIC, random_string
 from km.infisical import (
@@ -26,7 +30,6 @@ from km.infisical import (
     RootKeyRotation,
     signed_with,
 )
-from km.manifest_io import parse_secret_ref
 from km.publishers import (
     CollectedEntry,
     CollectResult,
@@ -88,7 +91,8 @@ def _mint_admin_password() -> str:
             return pw
 
 
-# (state key, identity name, project role) for each identity ensure keeps.
+# (key, identity name, project role) for each identity ensure keeps; the key
+# is where its token is recorded under the credentials node.
 _IDENTITIES = (
     ("token", "km", "admin"),
     ("services_token", "services", "viewer"),
@@ -96,24 +100,42 @@ _IDENTITIES = (
 # The identity Infisical's bootstrap creates (its super-admin service), whose
 # token ensure records as ``admin_token``.
 _ADMIN_IDENTITY = "Instance Admin Identity"
-# (state key, identity name) for each token km records: what a new
-# AUTH_SECRET makes km mint again.
+# (key, identity name) for each token km records: what a new AUTH_SECRET
+# makes km mint again.
 _TOKENS = (("admin_token", _ADMIN_IDENTITY), *((k, n) for k, n, _r in _IDENTITIES))
-# The values ensure records (and may mirror into a manifest overlay).
-_ENSURED_VALUES = ("project_id", "services_token")
-# Where a value lives as a manifest overlay (``values:``): the ensured ones,
-# and the instance's two master keys, which `km infisical rotate-*` records.
-_VALUE_KEYS = (*_ENSURED_VALUES, "encryption_key", "auth_secret")
+# The keys ensure records under the credentials node.
+_ENSURED = (
+    "admin_password",
+    "admin_token",
+    "org_id",
+    "project_id",
+    *(k for k, _n, _r in _IDENTITIES),
+)
+# Every key the publisher writes there: the ensured ones, the instance's two
+# master keys and the root key's labels, which `km infisical rotate-*` records.
+_RECORDED = (*_ENSURED, "encryption_key", "auth_secret", "root_key_label", "root_key_active")
 _READY_TIMEOUT_S = 300
 # What Infisical creates with every new project.
 _DEFAULT_ENVS = frozenset({"dev", "staging", "prod"})
+
+
+def check_config(config: Mapping[str, Any]) -> None:
+    """The load-time check of an infisical destination (``config.yaml``):
+    ``values:`` is retired. Raises :class:`ValueError`."""
+    if "values" in config:
+        raise ValueError(
+            "`values:` is retired: km keeps no target values file (F-177 D13); the "
+            "infisical destination records what it creates under one `credentials:` "
+            "node of its instance's manifest, for example "
+            "`credentials: manifests/infisical/local.yaml#/secrets` (F-177 D15)"
+        )
 
 
 @dataclass
 class TokenPlan:
     """One token :meth:`InfisicalPublisher.reissue_tokens` mints again."""
 
-    key: str  # where km records it (a state key, or its ``values:`` slot)
+    key: str  # where km records it under the credentials node
     identity: Identity
     old_ids: list[str]  # the identity's Token Auth tokens not yet revoked
 
@@ -127,31 +149,34 @@ class InfisicalPublisher(Publisher):
     - ``admin_email``, ``org_name``: the instance admin and organisation
       :meth:`ensure` creates when the instance has no admin yet.
     - ``project_name``: the project :meth:`ensure` creates when the
-      target has no project id yet.
-    - ``values``: where :meth:`ensure` also records the project id and
-      the services' token as per-target manifest values, so templates
-      can render them (``{project_id: <slug>:<secret>,
-      services_token: <slug>:<secret>}``); and where ``km infisical
-      rotate-encryption-key`` and ``rotate-auth-secret`` record the
-      instance's ``ENCRYPTION_KEY`` and ``AUTH_SECRET``
-      (``encryption_key``, ``auth_secret``).
+      credentials node has no project id yet.
+    - ``credentials``: required. The node of the instance's manifest that
+      holds what km creates on the instance and km's own credentials for
+      it (F-177 D13, D15), for example
+      ``manifests/infisical/local.yaml#/secrets``. It is one plain
+      pointer string, not a ``$ref``, because km writes there; it is
+      parsed like a ``$ref`` (:func:`km.refs.parse_ref`) and resolves
+      against ``config.yaml``.
 
-    The first three are needed only when there is something to create.
-    The rotate commands log in as ``admin_email``.
+    The three before ``credentials`` are needed only when there is
+    something to create. The rotate commands log in as ``admin_email``.
 
-    Per-target state (``targets/<target>.yaml`` ``_publishers.infisical``),
-    because a token is only valid against the instance that minted it:
+    The keys under the credentials node, each read and written by this
+    publisher, by these names (a token is only valid against the instance
+    that minted it, so each instance has its own node):
 
     - ``project_id``: the project to talk to.
     - ``token``: km's machine-identity token (project ``admin``) used for
       every project request.
     - ``services_token``: the ``services`` identity's token (project
-      ``viewer``), unless ``values.services_token`` puts it in a manifest
-      overlay instead.
+      ``viewer``), which a template renders like any other secret.
     - ``admin_password``, ``admin_token``, ``org_id``: the instance
       admin's password and the bootstrap identity's token, recorded when
       :meth:`ensure` bootstrapped the instance; the token creates the
       project and the identities.
+    - ``encryption_key``, ``auth_secret``: the instance's
+      ``ENCRYPTION_KEY`` and ``AUTH_SECRET``, which ``km infisical
+      rotate-encryption-key`` and ``rotate-auth-secret`` record.
     - ``root_key_label``, ``root_key_active``: the label of the
       ``ENCRYPTION_KEY`` that ``rotate-encryption-key`` recorded, and the
       label a run last saw active. When they differ, a rerun finishes the
@@ -163,7 +188,6 @@ class InfisicalPublisher(Publisher):
     """
 
     name = "infisical"
-    keeps_target_state = True
 
     def __init__(self, config: Mapping[str, Any]) -> None:
         super().__init__(config)
@@ -171,10 +195,10 @@ class InfisicalPublisher(Publisher):
         if moved:
             raise ValueError(
                 f"infisical publisher: {', '.join(moved)} moved out of config.yaml; "
-                "km reads `project_id` and `token` from targets/<target>.yaml "
-                "under `_publishers.infisical`"
+                "km reads `project_id` and `token` under the destination's "
+                "`credentials:` node (F-177 D15)"
             )
-        known = {"host", "admin_email", "org_name", "project_name", "values"}
+        known = {"host", "admin_email", "org_name", "project_name", "credentials"}
         unknown = sorted(set(config) - known)
         if unknown:
             raise ValueError(f"infisical publisher: unknown config key(s) {', '.join(unknown)}")
@@ -183,100 +207,100 @@ class InfisicalPublisher(Publisher):
         for key in ("admin_email", "org_name", "project_name"):
             if key in config and (not isinstance(config[key], str) or not config[key]):
                 raise ValueError(f"infisical publisher: config.{key} must be a non-empty string")
+        if not isinstance(config.get("credentials"), str) or not config["credentials"]:
+            raise ValueError(
+                "infisical publisher: config.credentials is required: the node of the "
+                "instance's manifest that km records the instance's credentials under, "
+                "for example `manifests/infisical/local.yaml#/secrets` (F-177 D15)"
+            )
         self._host: str = config["host"]
         self._admin_email: str | None = config.get("admin_email")
         self._org_name: str | None = config.get("org_name")
         self._project_name: str | None = config.get("project_name")
-        self._values: dict[str, tuple[str, str]] = {}
-        values = config.get("values") or {}
-        if not isinstance(values, Mapping):
-            raise ValueError("infisical publisher: config.values must be a mapping")
-        for key, where in values.items():
-            if key not in _VALUE_KEYS:
-                raise ValueError(
-                    f"infisical publisher: config.values.{key}: unknown key "
-                    f"(one of {', '.join(_VALUE_KEYS)})"
-                )
-            try:
-                self._values[key] = parse_secret_ref(where)
-            except ValueError as err:
-                raise ValueError(
-                    f"infisical publisher: config.values.{key} must be "
-                    f"`<manifest slug>:<secret>` (got {where!r})"
-                ) from err
+        self._credentials_ref: str = config["credentials"]
+        # The credentials node: its file and pointer parts (bind_config).
+        self._file: refs.File = None  # type: ignore[assignment]
+        self._parts: tuple[str, ...] = ()
         self._clients: dict[str, InfisicalClient] = {}
         self._instance_ensured = False
         self._planned = False  # dry run: the project does not exist yet
         self._planned_envs: set[str] = set()  # dry run: envs that do not exist yet
-        self._recorded: list[tuple[str, str]] = []
 
-    # --- per-target state ---
+    def bind_config(self, cfg: Any) -> None:
+        """Find the ``credentials:`` node through the project's loader. It
+        resolves against ``config.yaml``, like a ``$ref`` written there.
+        Raises :class:`km.refs.RefError` for a malformed pointer or a file
+        outside the project."""
+        path, pointer = refs.parse_ref(self._credentials_ref, cfg.path)
+        self._file = cfg.loader.file(path)
+        self._parts = tuple(pointer.parts)
+
+    # --- the credentials node ---
+
+    def _pointer(self, key: str | None = None) -> str:
+        """The pointer of the credentials node, or of ``key`` under it."""
+        return refs.join_pointer(self._parts if key is None else (*self._parts, key))
+
+    def _label(self, key: str | None = None) -> str:
+        """``<file>#<pointer>`` of the credentials node, or of ``key``."""
+        return f"{self._file.label}#{self._pointer(key)}"
+
+    def location(self, key: str) -> tuple[Path, tuple[str, ...]]:
+        """The file and the pointer parts where ``key`` is recorded."""
+        return self._file.path, (*self._parts, key)
 
     def _state(self) -> dict[str, Any]:
-        """This publisher's live ``_publishers.infisical`` mapping."""
-        if self.target_values is not None:
-            return self.target_values.publishers.setdefault(self.name, {})
-        if not isinstance(self.target_state, dict):
-            self.target_state = dict(self.target_state or {})
-        return self.target_state  # type: ignore[return-value]
-
-    def _target_label(self) -> str:
-        if self.target_values is not None:
-            return str(self.target_values.path)
-        return str(self.target_file or f"targets/{self.target_name or '<target>'}.yaml")
+        """The credentials node as plain data; null is empty."""
+        try:
+            node = self._file.read(self._pointer())
+        except refs.RefError as err:
+            raise RuntimeError(f"infisical publisher: {describe_error(err)}") from err
+        if node is None:
+            return {}
+        if not isinstance(node, dict):
+            raise RuntimeError(f"infisical publisher: `{self._label()}` must be a mapping")
+        return node
 
     def _get(self, key: str) -> str:
-        if key in self._values and key != "project_id":
-            slug, secret = self._values[key]
-            tv = self.target_values
-            value = (tv.manifests.get(slug) or {}).get(secret) if tv is not None else None
-        else:
-            value = self._state().get(key)
+        value = self._state().get(key)
         return value if isinstance(value, str) else ""
 
     def _set(self, updates: Mapping[str, str]) -> None:
-        """Record ``updates`` (state key → value) and write the target file.
+        """Record ``updates`` (key → value) under the credentials node, in
+        one write of its file.
 
         Written after every step, so a later failure never loses a
         credential the instance has already issued.
         """
-        tv = self.target_values
-        if tv is None:
-            raise RuntimeError(
-                f"infisical publisher: no targets/<target>.yaml to record {', '.join(updates)} in"
-            )
-        manifests: dict[str, dict[str, str]] = {}
-        state: dict[str, str] = {}
-        recorded: list[tuple[str, str]] = []
-        for key, value in updates.items():
-            if key in self._values:
-                slug, secret = self._values[key]
-                manifests.setdefault(slug, {})[secret] = value
-                recorded.append((slug, secret))
-                if key != "project_id":
-                    continue
-            state[key] = value
-        targets_mod.update(
-            tv, manifests=manifests, publishers={self.name: state} if state else None
-        )
-        self._recorded.extend(recorded)
+        self._file.write({self._pointer(k): v for k, v in updates.items()})
 
-    def provides(self) -> set[tuple[str, str]]:
+    def provides(self) -> set[tuple[Path, str]]:
         """Only what :meth:`ensure` records: an empty master key fails
         ``km publish``, since only a rotate command records one."""
-        return {self._values[k] for k in _ENSURED_VALUES if k in self._values}
+        return {(self._file.path, self._pointer(k)) for k in _ENSURED}
+
+    def destination_problems(self) -> list[str]:
+        """A ``$ref`` at or above a key the publisher writes under the
+        credentials node (F-177 D3): km would refuse to write it."""
+        out: list[str] = []
+        for key in _RECORDED:
+            try:
+                self._file.check_write(self._pointer(key))
+            except refs.RefError as err:
+                out.append(describe_error(err))
+            except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
+                return [f"cannot load `{self._file.label}`: {describe_error(err)}"]
+        return out
 
     def _credentials(self) -> tuple[str, str]:
-        state = self._state()
-        missing = [
-            k for k in ("project_id", "token") if not isinstance(state.get(k), str) or not state[k]
-        ]
+        project_id, token = self._get("project_id"), self._get("token")
+        missing = [k for k, v in (("project_id", project_id), ("token", token)) if not v]
         if missing:
             raise RuntimeError(
-                f"infisical publisher: {self._target_label()} has no _publishers.infisical."
+                f"infisical publisher: `{self._label()}` has no "
                 f"{' / '.join(missing)} for {self._host}"
             )
-        return state["project_id"], state["token"]
+        return project_id, token
 
     def _client_for(self, env: str) -> InfisicalClient:
         if env not in self._clients:
@@ -311,30 +335,31 @@ class InfisicalPublisher(Publisher):
         """Bring the destination to what ``manifests`` need for ``env``.
 
         Once per run: bootstrap the instance if it has no admin, create
-        the project if the target has none, and the ``km`` (admin) and
-        ``services`` (viewer) identities with Token Auth tokens, each
-        recorded in ``targets/<target>.yaml`` as soon as it exists. Then,
-        per env: the environment, then every folder the manifests' paths
-        need. A target whose file already holds the project id and both
-        tokens touches nothing at instance level.
+        the project if the credentials node has none, and the ``km``
+        (admin) and ``services`` (viewer) identities with Token Auth
+        tokens, each recorded under the credentials node as soon as it
+        exists. Then, per env: the environment, then every folder the
+        manifests' paths need. A node that already holds the project id
+        and both tokens touches nothing at instance level.
+
+        Outside a dry run, the whole ensure holds the lock of the node's
+        file (:meth:`km.refs.File.locked`) and reads the node fresh, so
+        two runs never both create one resource: the second waits and
+        sees what the first recorded.
 
         Raises :class:`RuntimeError` when the instance already has an
         admin but km holds no credential for it (F-54 D3), and when the
-        instance has no admin but the target file holds credentials (they
-        belong to an earlier instance).
+        instance has no admin but the node holds credentials (they belong
+        to an earlier instance).
         """
-        self._recorded = []
         created: list[str] = []
-        if not self._instance_ensured:
-            created.extend(self._ensure_instance(dry_run))
-            self._instance_ensured = True
-        created.extend(self._ensure_environment(env, dry_run))
-        folders = self._ensure_folders(env, manifests, dry_run)
-        return EnsureResult(
-            created=tuple(created) + folders.created,
-            failed=folders.failed,
-            values=tuple(dict.fromkeys(self._recorded)),
-        )
+        with contextlib.nullcontext() if dry_run else self._file.locked():
+            if not self._instance_ensured:
+                created.extend(self._ensure_instance(dry_run))
+                self._instance_ensured = True
+            created.extend(self._ensure_environment(env, dry_run))
+            folders = self._ensure_folders(env, manifests, dry_run)
+        return EnsureResult(created=tuple(created) + folders.created, failed=folders.failed)
 
     def _ensure_instance(self, dry_run: bool) -> list[str]:
         state = self._state()
@@ -342,39 +367,29 @@ class InfisicalPublisher(Publisher):
             initialized = anon.is_initialized()
         known = [k for k in ("project_id", "token", "admin_token") if state.get(k)]
         if not initialized and known:
-            recorded = "".join(f", {s}.{n}" for s, n in sorted(self.provides()))
             raise RuntimeError(
                 f"target {self.target_name!r}: the Infisical at {self._host} has no admin, "
-                f"but {self._target_label()} holds {', '.join(known)}: the file belongs to "
-                "an earlier instance; remove _publishers.infisical"
-                f"{recorded} from it and publish again"
+                f"but `{self._label()}` holds {', '.join(known)}: they belong to an earlier "
+                f"instance; remove {', '.join(k for k in _ENSURED if k in state)} from it "
+                "and publish again"
             )
         need_project = not self._get("project_id")
         need_tokens = [t for t in _IDENTITIES if not self._get(t[0])]
         if not need_project and not need_tokens:
-            if not dry_run:
-                self._mirror_project_id()
             return []
 
         what = (["the project"] if need_project else []) + [
             f"the {name!r} identity's token" for _k, name, _r in need_tokens
         ]
         created: list[str] = []
-        admin_token = state.get("admin_token")
+        admin_token = self._get("admin_token")
         if not admin_token:
             if initialized:
-                tv = self.target_values
-                if tv is None or not tv.path.is_file():
-                    raise RuntimeError(
-                        f"target {self.target_name!r}: the Infisical at {self._host} already "
-                        f"has an admin and {self._target_label()} does not exist, so km holds "
-                        "no credential for it; restore the file from the credentials repo, "
-                        "or start from an empty instance"
-                    )
                 raise RuntimeError(
-                    f"target {self.target_name!r}: {self._target_label()} lacks "
-                    f"{' and '.join(what)} and has no _publishers.infisical.admin_token "
-                    f"to create them on {self._host}"
+                    f"target {self.target_name!r}: the Infisical at {self._host} already has "
+                    f"an admin, and `{self._label()}` lacks {' and '.join(what)} and has no "
+                    "admin_token to create them; restore the values from the credentials "
+                    "repo, or start from an empty instance"
                 )
             missing = [
                 k
@@ -425,21 +440,19 @@ class InfisicalPublisher(Publisher):
                     raise RuntimeError(
                         f"target {self.target_name!r}: created project {self._project_name!r} "
                         f"({project_id}) on {self._host} but could not record it in "
-                        f"{self._target_label()}: {describe_error(err)}; set _publishers.infisical.project_id "
-                        f"to {project_id} there before publishing again"
+                        f"`{self._label()}`: {describe_error(err)}; set "
+                        f"`{self._label('project_id')}` to {project_id} before publishing again"
                     ) from err
                 sys.stderr.write(f"  created project {self._project_name!r} ({project_id})\n")
                 created.append(f"project {self._project_name}")
-            project_id = state["project_id"]
-            if not dry_run:
-                self._mirror_project_id()
+            project_id = self._get("project_id")
             if not need_tokens:
                 return created
-            org_id = state.get("org_id")
+            org_id = self._get("org_id")
             if not org_id:
                 raise RuntimeError(
-                    f"target {self.target_name!r}: {self._target_label()} has no "
-                    "_publishers.infisical.org_id to create identities in"
+                    f"target {self.target_name!r}: `{self._label()}` has no "
+                    "org_id to create identities in"
                 )
             existing = {i.name: i for i in admin.list_identities(org_id)}
             roles = admin.project_identity_roles(project_id)
@@ -473,15 +486,6 @@ class InfisicalPublisher(Publisher):
                 sys.stderr.write(f"  created identity {ident_name!r} ({role}) and its token\n")
                 created.append(f"identity {ident_name} token")
         return created
-
-    def _mirror_project_id(self) -> None:
-        """Copy the project id to its ``values:`` overlay when it differs."""
-        if "project_id" not in self._values or self.target_values is None:
-            return
-        slug, secret = self._values["project_id"]
-        project_id = self._state().get("project_id")
-        if (self.target_values.manifests.get(slug) or {}).get(secret) != project_id:
-            self._set({"project_id": project_id})
 
     def _plan_rest(
         self, need_project: bool, need_tokens: Iterable[tuple[str, str, str]]
@@ -563,30 +567,12 @@ class InfisicalPublisher(Publisher):
 
     # --- master-key rotation (`km infisical rotate-*`) ---
 
-    def value_slot(self, key: str) -> tuple[str, str] | None:
-        """The ``(manifest slug, secret)`` that ``values.<key>`` names, if any."""
-        return self._values.get(key)
-
-    def value_location(self, key: str) -> tuple[str, str]:
-        """:meth:`value_slot`, which must exist: a rotation records there."""
-        where = self.value_slot(key)
-        if where is None:
-            raise RuntimeError(
-                f"target {self.target_name!r}: the infisical destination has no "
-                f"config.values.{key} (`<manifest slug>:<secret>`) to record the new value in"
-            )
-        return where
-
     def admin_login(self) -> InfisicalAdmin:
         """Log in as the instance admin; return an admin client on a token
         scoped to the target's organisation."""
         state = self._state()
         missing = [] if self._admin_email else ["config.admin_email on the infisical destination"]
-        missing += [
-            f"_publishers.infisical.{k} in {self._target_label()}"
-            for k in ("admin_password", "org_id")
-            if not state.get(k)
-        ]
+        missing += [f"`{self._label(k)}`" for k in ("admin_password", "org_id") if not state.get(k)]
         if missing:
             raise RuntimeError(
                 f"target {self.target_name!r}: logging in as the instance admin needs "
@@ -608,7 +594,7 @@ class InfisicalPublisher(Publisher):
         except Exception as err:
             raise RuntimeError(
                 f"target {self.target_name!r}: Infisical staged root key {rotation.label}, but "
-                f"km could not record it in {self._target_label()}: {describe_error(err)}; the instance still "
+                f"km could not record it in `{self._label()}`: {describe_error(err)}; the instance still "
                 "runs on its old key, and a rerun replaces the staged key"
             ) from err
         return rotation
@@ -637,7 +623,7 @@ class InfisicalPublisher(Publisher):
         Raises :class:`RuntimeError` naming an identity the organisation
         lacks, before anything is minted.
         """
-        by_name = {i.name: i for i in admin.list_identities(self._state()["org_id"])}
+        by_name = {i.name: i for i in admin.list_identities(self._get("org_id"))}
         plan: list[TokenPlan] = []
         for key, name in _TOKENS:
             if not self._get(key):
@@ -645,7 +631,7 @@ class InfisicalPublisher(Publisher):
             ident = by_name.get(name)
             if ident is None:
                 raise RuntimeError(
-                    f"target {self.target_name!r}: {self._target_label()} records a {key} "
+                    f"target {self.target_name!r}: `{self._label()}` records a {key} "
                     f"but the organisation has no identity {name!r} to mint it for"
                 )
             old = [t.id for t in admin.list_tokens(ident.id) if not t.revoked]
@@ -927,4 +913,4 @@ class InfisicalPublisher(Publisher):
         return CollectResult(entries=entries)
 
 
-__all__ = ["InfisicalPublisher"]
+__all__ = ["InfisicalPublisher", "check_config"]

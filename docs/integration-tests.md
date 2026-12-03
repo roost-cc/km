@@ -23,12 +23,13 @@ from an empty database to complete, with no UI step (F-54 S-958):
    followed by that Infisical, `km publish t dev test --all --execute`
    bootstraps the instance, creates the project, the `test`
    environment, the folders, the `km` and `services` identities and
-   their tokens, mints the empty generated secrets and writes
-   `targets/t.yaml`; the client file is re-rendered with the new
-   project id and services token.
+   their tokens, mints the empty generated secrets and records what it
+   created under the destination's `credentials:` node, the `secrets:`
+   of manifest `infisical/t`; in the same run the client file is
+   rendered again with the new project id and services token.
 2. Every manifest address resolves, read with the services' token, and
    `km validate t dev test` is green.
-3. A second publish creates nothing, leaves `targets/t.yaml`
+3. A second publish creates nothing, leaves that manifest
    byte-identical, and validate is still green.
 
 `test/infisical_rotate_int_test.py` checks that `km infisical
@@ -40,11 +41,11 @@ publishes to that Infisical:
 
 1. `km publish t --all --execute` bootstraps the instance.
 2. Each command's dry run changes nothing: the root-key labels and
-   `targets/t.yaml` stay the same.
+   the credentials node stay the same.
 3. After `rotate-encryption-key --execute`, the label the command printed
-   is active and the old one expiring; the target file and the rendered
-   server file hold the new key.
-4. After `rotate-auth-secret --execute`, the target file holds a new
+   is active and the old one expiring; the credentials node and the
+   rendered server file hold the new key.
+4. After `rotate-auth-secret --execute`, the credentials node holds a new
    secret, every recorded token is new and reads the project, every old
    token is refused, each identity keeps one live token, and the client
    file holds the new services' token.
@@ -70,7 +71,7 @@ Three test modules talk to a live Infisical instance over the network:
   `InfisicalPublisher.publish` + `collect` end-to-end.
 - `test/bootstrap_int_test.py` — exercises the full `km rotate → km
 publish` chain through `_rotate.run` / `_publish.run` against a
-  one-destination target whose `targets/t.yaml` holds the test
+  one-destination target whose `credentials:` node holds the test
   project id and token, then verifies the values landed in Infisical.
 
 These tests are auto-marked `integration`. To skip them and keep test

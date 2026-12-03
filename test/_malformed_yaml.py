@@ -17,7 +17,7 @@ SHAPES = {
     "bad indent": (f"a:\n  user: bob\n password: {SECRET}\n", "line 3, column 2"),
 }
 
-# The shapes PyYAML (manifests, targets files) rejects: it takes the last of
+# The shapes PyYAML (manifests as km reads them) rejects: it takes the last of
 # two equal keys. ruamel (yaml_file's target files) rejects all of SHAPES.
 PYYAML_SHAPES = [shape for shape in SHAPES if shape != "duplicate key"]
 
@@ -32,24 +32,23 @@ PYYAML_FAILURES = PYYAML_SHAPES + list(TAGGED)
 FAILURES = list(SHAPES) + list(TAGGED)
 
 
-def break_targets_file(path: Path, failure: str) -> None:
-    """Make the targets file at ``path`` fail to load by ``failure``, one of
-    TARGETS_FILE_FAILURES: each way km.targets rejects a file."""
+def break_yaml_file(path: Path, failure: str) -> None:
+    """Make the YAML file at ``path`` fail a write by :meth:`km.refs.File.write`
+    by ``failure``, one of YAML_FILE_FAILURES: each way km refuses to change
+    a file it reads."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if failure == "unreadable":
         if os.geteuid() == 0:
             pytest.skip("root reads a file of mode 000")
         path.write_text("x:\n  y: z\n")
         path.chmod(0)
-    elif failure == "impossible date":
-        path.write_text("x:\n  y: 2026-02-30\n")
     elif failure == "not a mapping":
         path.write_text(f"- {SECRET}\n")
     else:
         path.write_text(text_and_ending(failure)[0])
 
 
-TARGETS_FILE_FAILURES = [*PYYAML_FAILURES, "impossible date", "not a mapping", "unreadable"]
+YAML_FILE_FAILURES = [*FAILURES, "not a mapping", "unreadable"]
 
 
 def text_and_ending(shape: str) -> tuple[str, str]:
