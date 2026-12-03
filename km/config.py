@@ -89,13 +89,16 @@ RETIRED_DIRECTORIES: dict[str, str] = {
 # publisher's configuration.
 _DESTINATION_KEYS = frozenset({"publisher", "envs"})
 
-# Publishers whose module has a ``check_config(config)`` that km runs at
-# load, so a bad destination fails the load rather than the run.
-_LOAD_CHECKS = {
-    "template_file": "km.publishers.template_file",  # where rendered files land (F-56 D4)
-    "cloudflare_worker": "km.publishers.cloudflare_worker",
-    "infisical": "km.publishers.infisical",  # `values:` is retired (F-177 D13)
-}
+# Built-in publishers whose module (``km.publishers.<name>``) has a
+# ``check_config(config)`` that km runs at load, so a bad destination
+# fails the load rather than the run.
+_LOAD_CHECKS = frozenset(
+    {
+        "template_file",  # where rendered files land (F-56 D4)
+        "cloudflare_worker",  # the retired `<slug>:<secret>` api_token (F-177 D1)
+        "infisical",  # `values:` is retired (F-177 D13)
+    }
+)
 
 _TARGET_KEYS = frozenset({"manifests", "destinations"})
 _TARGET_SHAPE = "`{manifests: [<slug>…], destinations: [...]}`"
@@ -476,7 +479,7 @@ def _parse_targets(
             )
             if pub in _LOAD_CHECKS:
                 try:
-                    importlib.import_module(_LOAD_CHECKS[pub]).check_config(config)
+                    importlib.import_module(f"km.publishers.{pub}").check_config(config)
                 except ValueError as e:
                     _fail(path, f"{where}: {describe_error(e)}")
             destinations.append(
