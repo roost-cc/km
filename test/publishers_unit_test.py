@@ -590,6 +590,30 @@ def test_concurrent_ensure_creates_and_records_each_external_resource_once(tmp_p
     assert [s.store[("dev", "/c/tok")] for s in stores] == ["created-1", "created-1"]
 
 
+def test_publish_reloads_a_reference_after_another_loader_writes_its_file(tmp_path, monkeypatch):
+    """An ensure that records a value through another loader, in a file the
+    run's manifest reads through a `$ref`: the reload after ensure sees the
+    new value, and publish sends it."""
+    proj = _make_project(tmp_path, config=CONFIG.replace("dev, test", "dev"), slugs=("c",))
+    source = _write_manifest(proj, "source.yaml", "secrets:\n  token: old\n")
+    _write_manifest(
+        proj,
+        "c.yaml",
+        "secrets:\n  tok: {$ref: 'source.yaml#/secrets/token'}\n"
+        "publishers:\n  fake:\n    dev:\n      tok: /c/tok\n",
+    )
+    fake = _FakePublisher()
+
+    def ensure(*, env, manifests, dry_run):
+        refs.Loader(proj).file(source).write({"/secrets/token": "new"})
+        return EnsureResult()
+
+    fake.ensure = ensure
+    _patch_destinations(monkeypatch, _publish, fake)
+    assert _publish.run(_publish_args(proj, "dev")) == 0
+    assert fake.store[("dev", "/c/tok")] == "new"
+
+
 @pytest.mark.parametrize("failure", [*PYYAML_FAILURES, "unreadable"])
 def test_publish_reports_a_failed_ensure_when_the_manifest_stops_loading(
     tmp_path, monkeypatch, capsys, failure

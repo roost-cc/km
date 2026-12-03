@@ -299,6 +299,48 @@ def test_a_read_after_a_write_sees_the_new_value(tmp_path: Path) -> None:
     assert loader.file("m.yaml").read("/secrets/a") == "NEW_A"
 
 
+def _refused(f: refs.File) -> str:
+    try:
+        f.check_write("/own/x")
+    except RefError as err:
+        return str(err)
+    return ""
+
+
+# Each way a file object reads data: (the read, its result before and after
+# the writes below). `own` is a.yaml's own value, which the writes make a
+# `$ref`; `far` is read through a `$ref` into b.yaml, which the writes change.
+_READS = {
+    "read own": (lambda f: f.read("/own"), "old", "new"),
+    "read far": (lambda f: f.read("/far"), "old", "new"),
+    "written": (lambda f: f.written()["own"], "old", {"$ref": "b.yaml#/v"}),
+    "resolve": (lambda f: f.resolve(f.written())["far"], "old", "new"),
+    "check_write": (
+        lambda f: "is a reference" in _refused(f),
+        False,
+        True,
+    ),
+    "problems": (lambda f: len(f.problems()), 0, 1),
+}
+
+
+@pytest.mark.parametrize("how", sorted(_READS))
+def test_every_read_sees_another_loaders_write(tmp_path: Path, how: str) -> None:
+    """A file object that read a file before sees another loader's
+    completed write to it, and to a file it reads through a `$ref`."""
+    files = {"a.yaml": "own: old\nfar: {$ref: 'b.yaml#/v'}\n", "b.yaml": "v: old\n"}
+    loader = _files(tmp_path, files)
+    f = loader.file("a.yaml")
+    read, before, after = _READS[how]
+    assert read(f) == before
+    other = Loader(tmp_path)
+    other.file("a.yaml").write({"/own": {"$ref": "b.yaml#/v"}})
+    other.file("b.yaml").write({"/v": "new", "/w": {"$ref": "#/missing"}})
+    if how == "problems":
+        other.file("a.yaml").write({"/bad": {"$ref": "b.yaml#/w"}})
+    assert read(f) == after
+
+
 @pytest.mark.parametrize(
     ("text", "changes", "named"),
     [

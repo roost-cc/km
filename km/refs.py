@@ -144,11 +144,18 @@ class File:
         self.path = path
         self.label = path.relative_to(loader.root).as_posix()
         self._data: Any = _UNREAD
+        self._stamp: tuple[int, int, int] | None = None
 
     def _parsed(self) -> Any:
-        """The file's data as written, read once and kept until a write."""
-        if self._data is _UNREAD:
+        """The file's data as written. It is kept while the file on disk
+        stays the same (inode, modification time and size), so a read sees
+        every completed write, also one through another loader or another
+        km run (:func:`km.fileio.write_replacing` makes a new inode)."""
+        st = self.path.stat()
+        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+        if self._data is _UNREAD or stamp != self._stamp:
             self._data = load_yaml(yaml.safe_load, self.path.read_text(encoding="utf-8"))
+            self._stamp = stamp
         return self._data
 
     def read(self, pointer: str = "") -> Any:
