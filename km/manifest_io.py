@@ -173,9 +173,10 @@ def write_secrets(
     - Each key in ``name_to_value`` lands at the top-level ``secrets:``
       mapping (creating the block if absent).
     - Each name in ``remove`` is deleted from the ``secrets:`` mapping
-      (silently no-op if absent). A secret that a ``$ref`` in the
-      manifest's ``login:`` names raises :class:`ValueError` naming that
-      reference, and the manifest is not written.
+      (silently no-op if absent). A secret that the manifest's effective
+      login reads through a ``$ref``, at any hop and through any file,
+      raises :class:`ValueError` naming that reference, and the manifest
+      is not written.
     - ``rotation.groups[group_name].last_rotated`` is set:
         - to the value supplied via the ``last_rotated`` keyword argument
           if one was provided (any shape — a date object, an iso string,
@@ -207,23 +208,18 @@ def write_secrets(
     file.write(changes, check=check)
 
 
-def _login_secret_refs(file: refs.File, login: Any, remove: set[str]) -> list[str]:
-    """``login.<key> ($ref: <text>)`` for each value of ``login`` (as
-    written in ``file``) that is a ``$ref`` to a secret in ``remove`` of
-    that same file, or to a node inside one."""
-    if not isinstance(login, Mapping) or refs.is_ref(login):
-        return []
+def _login_secret_refs(file: refs.File, remove: set[str]) -> list[str]:
+    """``<file>#<pointer> ($ref: <text>)`` for each ``$ref`` that the
+    effective login of ``file`` follows, at any hop and in any file, to a
+    secret in ``remove`` of ``file``, to a node inside one, or to a node
+    that holds one (``#/secrets``, or the whole file)."""
     named = []
-    for key, value in login.items():
-        if not refs.is_ref(value) or not isinstance(value[refs.REF], str):
+    for label, path, parts in file.reached("/login"):
+        if path.resolve() != file.path:
             continue
-        try:
-            path, pointer = refs.parse_ref(value[refs.REF], file.path)
-        except refs.RefError:
-            continue  # it names no secret; km validate reports it
-        parts = pointer.parts
-        if path == file.path and len(parts) >= 2 and parts[0] == "secrets" and parts[1] in remove:
-            named.append(f"`login.{key}` ($ref: {value[refs.REF]})")
+        overlaps = any(parts[:2] == ("secrets", name)[: len(parts)] for name in remove)
+        if overlaps:
+            named.append(label)
     return named
 
 
@@ -231,8 +227,9 @@ def _check_secrets_write(
     manifest_path: Path, file: refs.File, data: Any, group_name: str, remove: set[str]
 ) -> None:
     """:func:`write_secrets`' refusals, on the manifest as written (an
-    empty file is an empty mapping, so it has no `rotation:`)."""
-    named = _login_secret_refs(file, data.get("login"), remove)
+    empty file is an empty mapping, so it has no `rotation:`). The login
+    is read under the write's lock, so it is the one being changed."""
+    named = _login_secret_refs(file, remove) if remove and "login" in data else []
     if named:
         raise ValueError(
             f"manifest {manifest_path}: cannot remove the secret named by {' and '.join(named)}"

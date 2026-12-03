@@ -198,6 +198,18 @@ class File:
 
         return walk(value, tuple(JsonPointer(pointer).parts))
 
+    def reached(self, pointer: str) -> list[tuple[str, Path, tuple[str, ...]]]:
+        """For each ``$ref`` that a :meth:`read` of ``pointer`` follows, at
+        any hop: ``(label, path, parts)``, where ``label`` names the node
+        and its ``$ref`` text, and ``path`` and ``parts`` name the node the
+        reference reads. A reference km cannot follow ends only its own
+        branch, so the list holds every reference km can reach. No value
+        is returned."""
+        reader = _Reader(f"{self.label}#{pointer}", tolerant=True)
+        with contextlib.suppress(RefError, JsonPointerException):
+            reader.plain(reader.locate(self, tuple(JsonPointer(pointer).parts)))
+        return reader.reached
+
     def check_write(self, pointer: str) -> None:
         """Raise :class:`RefError` when :meth:`write` would refuse to set
         ``pointer`` now: a ``$ref`` is at the node or on its path."""
@@ -366,11 +378,16 @@ class _Node:
 
 class _Reader:
     """One :meth:`File.read`. ``chain`` holds the references being
-    followed, outermost first; a reference met again is a cycle."""
+    followed, outermost first; a reference met again is a cycle.
+    ``reached`` gets, for each reference followed, its label and the file
+    and parts it names. A ``tolerant`` reader goes on past a child it
+    cannot read (:meth:`File.reached`)."""
 
-    def __init__(self, address: str) -> None:
+    def __init__(self, address: str, *, tolerant: bool = False) -> None:
         self.address = address
+        self.tolerant = tolerant
         self.chain: list[tuple[_Node, str]] = []
+        self.reached: list[tuple[str, Path, tuple[str, ...]]] = []
 
     def fail(self, problem: str) -> NoReturn:
         via = " → ".join(f"`{node}` ($ref: {text})" for node, text in self.chain)
@@ -422,6 +439,7 @@ class _Reader:
             self.fail("the references form a cycle")
         try:
             path, pointer = parse_ref(text, node.file.path)
+            self.reached.append((f"`{node}` ($ref: {text})", path, tuple(pointer.parts)))
             file = node.file.loader.file(path)
         except RefError as err:
             self.fail(describe_error(err))
@@ -439,8 +457,14 @@ class _Reader:
     def _plain_child(self, node: _Node, part: str, value: Any) -> Any:
         """The child ``part`` of ``node`` as plain data. The references
         followed for it leave the chain afterwards: they are not on the
-        path of its siblings."""
+        path of its siblings. A tolerant reader gives None for a child it
+        cannot read."""
         depth = len(self.chain)
-        out = self.plain(self.follow(_Node(node.file, (*node.parts, part), value)))
-        del self.chain[depth:]
-        return out
+        try:
+            return self.plain(self.follow(_Node(node.file, (*node.parts, part), value)))
+        except RefError:
+            if not self.tolerant:
+                raise
+            return None
+        finally:
+            del self.chain[depth:]

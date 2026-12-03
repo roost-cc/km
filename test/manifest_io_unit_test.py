@@ -392,35 +392,56 @@ def test_rejections_never_name_values(tmp_path: Path) -> None:
 _NAMED_LOGIN_MANIFEST = (
     "service: s3\n"
     "login: {login}\n"
+    "alias: {{password: {{$ref: '#/chain'}}}}\n"
+    "chain: {{$ref: '#/secrets/s'}}\n"
     "secrets: {{k: K, s: S, other: O}}\n"
     "rotation:\n  groups:\n    g: {{producer: p}}\n"
 )
 _ID_AND_PASSWORD = "{id: {$ref: '#/secrets/k'}, password: {$ref: 's3.yaml#/secrets/s'}}"
+# Another manifest: its login's password reads back into s3.yaml, and its
+# `k` is not s3.yaml's `k`.
+_OTHER_LOGIN = (
+    "login: {password: {$ref: 's3.yaml#/secrets/s'}}\n"
+    "back: {$ref: 's3.yaml#/alias'}\n"
+    "secrets: {k: K2}\n"
+)
+_ID = "`s3.yaml#/login/id` ($ref: #/secrets/k)"
+_PASSWORD = "`s3.yaml#/login/password` ($ref: s3.yaml#/secrets/s)"
+_CHAIN = "`s3.yaml#/chain` ($ref: #/secrets/s)"
 
 
 @pytest.mark.parametrize(
     ("login", "remove", "refused"),
     [
-        (_ID_AND_PASSWORD, ("k",), "`login.id` ($ref: #/secrets/k)"),
-        (_ID_AND_PASSWORD, ("s",), "`login.password` ($ref: s3.yaml#/secrets/s)"),
-        (
-            _ID_AND_PASSWORD,
-            ("k", "s"),
-            "`login.id` ($ref: #/secrets/k) and `login.password` ($ref: s3.yaml#/secrets/s)",
-        ),
+        # A login field that names the secret.
+        (_ID_AND_PASSWORD, ("k",), _ID),
+        (_ID_AND_PASSWORD, ("s",), _PASSWORD),
+        (_ID_AND_PASSWORD, ("k", "s"), f"{_ID} and {_PASSWORD}"),
+        # A field next to one km cannot read.
+        ("{id: {$ref: '#/missing'}, password: {$ref: '#/secrets/s'}}", ("s",), "`s3.yaml#/login/"),
+        # The login itself names the secrets, or the whole file.
+        ("{$ref: '#/secrets'}", ("k",), "`s3.yaml#/login` ($ref: #/secrets)"),
+        ("{$ref: 's3.yaml'}", ("other",), "`s3.yaml#/login` ($ref: s3.yaml)"),
+        # A same-file alias whose field reads the secret through a chain.
+        ("{$ref: '#/alias'}", ("s",), _CHAIN),
+        # A second file's login whose field reads back into s3.yaml.
+        ("{$ref: 'other.yaml#/login'}", ("s",), "`other.yaml#/login/password`"),
+        ("{$ref: 'other.yaml#/back'}", ("s",), _CHAIN),
+        # Not read by the login.
         (_ID_AND_PASSWORD, ("other",), None),
+        ("{$ref: '#/secrets/k'}", ("s",), None),
         ("{id: me}", ("k", "s"), None),
         ("{$ref: 'elsewhere.yaml#/login'}", ("k", "s"), None),
-        # The secret of another manifest is not this manifest's `k`.
         ("{id: {$ref: 'other.yaml#/secrets/k'}}", ("k",), None),
     ],
 )
-def test_write_secrets_keeps_named_login_secrets(
+def test_write_secrets_keeps_secrets_named_through_a_login_ref(
     tmp_path: Path, login: str, remove: tuple[str, ...], refused: str | None
 ) -> None:
     manifest = tmp_path / "s3.yaml"
     text = _NAMED_LOGIN_MANIFEST.format(login=login)
     manifest.write_text(text)
+    (tmp_path / "other.yaml").write_text(_OTHER_LOGIN)
     if refused is None:
         write_secrets(Loader(manifest.parent), manifest, "g", {}, remove=remove)
         assert set(yaml.safe_load(manifest.read_text())["secrets"]).isdisjoint(remove)

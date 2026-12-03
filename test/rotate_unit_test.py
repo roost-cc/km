@@ -734,14 +734,27 @@ def test_rotate_calls_no_publisher(tmp_path: Path, monkeypatch, capsys) -> None:
     assert "km publish <target>" in capsys.readouterr().out
 
 
-def test_rotate_cannot_remove_named_login_secret(tmp_path: Path, capsys) -> None:
-    """S-1692, F-177: a rotation that would remove a secret that a `$ref`
-    in `login:` names fails, and the manifest keeps its secrets."""
+@pytest.mark.parametrize(
+    "login",
+    [
+        "{id: {$ref: '#/secrets/key_old'}, password: {$ref: '#/secrets/password_old'}}",
+        # A same-file alias, and a second file's login that reads back.
+        "{$ref: '#/alias'}",
+        "{$ref: 'helper.yaml#/login'}",
+    ],
+)
+def test_remove_rejects_indirect_login_secret_reference(tmp_path: Path, capsys, login: str) -> None:
+    """S-1692, F-177: a rotation that would remove a secret that the
+    effective login reads through a `$ref`, at any hop, fails, and the
+    manifest keeps its secrets."""
     proj = _make_project(tmp_path)
+    (proj / "manifests" / "helper.yaml").write_text(
+        "login: {password: {$ref: 'keys.yaml#/secrets/password_old'}}\n"
+    )
     (proj / "producers").mkdir()
-    (proj / "producers" / "pruning.py").write_text(
+    (proj / "producers" / "login_pruning.py").write_text(
         "from km.producers.contract import Producer, ProduceResult, Secret\n"
-        "class Pruning(Producer):\n"
+        "class LoginPruning(Producer):\n"
         "    def produce(self, entries, ctx):\n"
         "        return ProduceResult(\n"
         "            secrets=(Secret('key_new', 'NEW'),), remove=('key_old', 'password_old')\n"
@@ -750,7 +763,8 @@ def test_rotate_cannot_remove_named_login_secret(tmp_path: Path, capsys) -> None
     manifest = proj / "manifests" / "keys.yaml"
     text = (
         "service: keys\n"
-        "login: {id: {$ref: '#/secrets/key_old'}, password: {$ref: '#/secrets/password_old'}}\n"
+        f"login: {login}\n"
+        "alias: {password: {$ref: '#/secrets/password_old'}}\n"
         "secrets:\n"
         "  key_old: ID\n"
         "  password_old: PW\n"
@@ -759,7 +773,7 @@ def test_rotate_cannot_remove_named_login_secret(tmp_path: Path, capsys) -> None
         "  groups:\n"
         "    keys:\n"
         "      max_age_days: 30\n"
-        "      producer: pruning\n"
+        "      producer: login_pruning\n"
         "      secrets:\n"
         "        - name: key_new\n"
     )
