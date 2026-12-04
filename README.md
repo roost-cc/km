@@ -463,9 +463,9 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
   km expands `$VAR` in a file's own values first (in `config.yaml`, and
   in a manifest outside `secrets:`, `login:` and `notes:`), and never in
   a value read through a `$ref`.
-- A relative reference names a file in the project directory: no scheme
-  other than `file:` and `https:`, no host for `file:`, and no path
-  outside the project.
+- A reference names a file in the project directory, or (below) a file
+  of another project: no scheme other than `file:` and `https:`, no host
+  for `file:`, no query for `https:`, and no path outside the project.
 - An absolute `https://` URL names a file of another credentials project
   (F-180). The URL is a name: km never fetches or clones it. The
   `projects:` map of the referring project's `config.yaml` maps a URL
