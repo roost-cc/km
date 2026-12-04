@@ -96,6 +96,12 @@ def new(args: argparse.Namespace) -> int:
             f"`{args.slug}` is not a slug: `/`-separated segments, none empty or "
             "starting with `.`, and no `\\`"
         )
+    try:
+        # The loader's containment check: a manifest path that leaves the
+        # project, also through a symlink, is refused as for a read.
+        path = cfg.loader.file(path).path
+    except refs.RefError as err:
+        return _error(err.message)
     text = render(
         schema,
         args.kind,

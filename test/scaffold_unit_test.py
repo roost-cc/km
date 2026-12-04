@@ -202,6 +202,54 @@ def test_new_refuses_a_text_that_is_not_a_slug(
     assert list((project / "manifests").iterdir()) == []
 
 
+@pytest.mark.parametrize(
+    ("manifests", "slug"),
+    [
+        ("../escape", "x"),
+        ("{outside}", "x"),
+        ("{outside}", "a/b"),
+        ("manifests/../../escape", "x"),
+    ],
+)
+def test_new_refuses_manifest_paths_outside_project(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    manifests: str,
+    slug: str,
+) -> None:
+    project = tmp_path / "project"
+    outside = tmp_path / "escape"
+    project.mkdir()
+    manifests = manifests.format(outside=outside)
+    (project / "config.yaml").write_text(f"schema: 2\ndirectories: {{manifests: '{manifests}'}}\n")
+    monkeypatch.chdir(project)
+    assert main(["new", "login", slug]) == 1
+    assert "is outside the project directory" in capsys.readouterr().err
+    assert not outside.exists() or list(outside.rglob("*.yaml")) == []
+
+
+@pytest.mark.parametrize(("link", "slug"), [("manifests", "x"), ("manifests/link", "link/x")])
+def test_new_rejects_symlinked_manifest_parent(
+    project: Path, capsys: pytest.CaptureFixture[str], link: str, slug: str
+) -> None:
+    outside = project.parent / f"{project.name}-outside"
+    outside.mkdir()
+    if link == "manifests":
+        (project / "manifests").rmdir()
+    (project / link).symlink_to(outside, target_is_directory=True)
+    assert main(["new", "login", slug]) == 1
+    assert "is outside the project directory" in capsys.readouterr().err
+    assert list(outside.iterdir()) == []
+
+
+def test_new_follows_a_symlink_that_stays_in_the_project(project: Path) -> None:
+    (project / "shared").mkdir()
+    (project / "manifests" / "link").symlink_to(project / "shared", target_is_directory=True)
+    assert main(["new", "login", "link/x"]) == 0
+    assert (project / "shared" / "x.yaml").is_file()
+
+
 def test_new_refuses_an_existing_file(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = project / "manifests" / "x.yaml"
     path.write_text("kept\n")
