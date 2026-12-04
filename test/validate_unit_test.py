@@ -849,6 +849,58 @@ def test_validate_reports_each_broken_ref_in_unlisted_login(
         ), out
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "service: z\nlogin: {url: x}\npublishers:\n  template_file: []\n",
+        "{$ref: '../shared/z.yaml'}\n",
+    ],
+    ids=["as-written", "through-a-whole-file-ref"],
+)
+@pytest.mark.parametrize("listed", [False, True], ids=["unlisted", "listed"])
+def test_validate_reports_publishers_in_a_manifest_no_target_lists(
+    tmp_path: Path, monkeypatch, capsys, body: str, listed: bool
+) -> None:
+    """F-181 D6: a `publishers:` key is an error in every manifest, with
+    one message, whether the validated target lists the manifest or not."""
+    import argparse
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, published=_LISTED, other_z=body)
+    (proj.dir / "shared").mkdir()
+    (proj.dir / "shared" / "z.yaml").write_text(
+        "service: z\nlogin: {url: x}\npublishers:\n  template_file: []\n"
+    )
+    manifests = "[published, other-z]" if listed else "[published]"
+    (proj.dir / "config.yaml").write_text(
+        f"schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: {manifests}\n"
+        "    destinations:\n      - publisher: template_file\n"
+        "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
+        f"        root: {tmp_path / 'out'}\n"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            schema_only=True,
+            json=False,
+            verbose=False,
+        )
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    lines = [line.strip() for line in out.splitlines()]
+    assert (
+        "manifests/other-z.yaml: ValueError: `publishers:` is no longer read from a manifest: "
+        "move each section to `mappings/template_file.yaml` under the manifest's slug, and "
+        "name that file with `mapping:` on the target's destination (F-181 D3)"
+    ) in lines, out
+
+
 def test_validate_refuses_a_ref_at_schema(tmp_path: Path, monkeypatch, capsys) -> None:
     import argparse
 

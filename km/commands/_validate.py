@@ -56,7 +56,7 @@ from km.config import RETIRED_DIRECTORIES, LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
 from km.loader import producer_class
-from km.manifest_io import load_manifest, login_errors
+from km.manifest_io import load_manifest, login_errors, publishers_error
 from km.project import Project, load_project
 from km.publishers._discovery import (
     LoadedDestination,
@@ -735,8 +735,9 @@ def run(args: argparse.Namespace) -> int:
         parsed_per_file = {s: (files[s], d) for s, d in by_slug.items() if s not in bad}
         # A manifest no target lists (a login-only one) is still read by
         # `km login`, `km mfa` and a `$ref` to its `login:`: its `login:`
-        # and `notes:` are checked whichever target is validated. Only
-        # they are read: a `$ref` elsewhere in it is for another target.
+        # and `notes:` are checked whichever target is validated, and so
+        # is a `publishers:` key (F-181 D6). Only they are read: a `$ref`
+        # elsewhere in it is for another target.
         for slug, fp in all_files.items():
             if slug not in unlisted:
                 continue
@@ -747,6 +748,7 @@ def run(args: argparse.Namespace) -> int:
                 if isinstance(data, dict):
                     skip = [refs.join_pointer((str(k),)) for k in data if k != "notes"]
                     problems = file.problems(skip=skip)
+                    moved = publishers_error(file)
             except yaml.YAMLError as e:
                 result.schema_errors[rel] = [f"{rel}: YAML parse error: {describe_error(e)}"]
                 continue
@@ -757,6 +759,8 @@ def run(args: argparse.Namespace) -> int:
                 result.schema_errors[rel] = [f"{rel}: top-level must be a mapping"]
                 continue
             errors = [f"{rel}: {e}" for e in [*problems, *login_errors(file)]]
+            if moved:  # as `load_manifest` reports it for a listed manifest
+                errors.append(f"{rel}: {describe_error(ValueError(moved))}")
             if errors:
                 result.schema_errors[rel] = errors
 
