@@ -4,6 +4,8 @@ Both write a file from a template inside km: ``km/templates/<schema>/``
 holds one set per schema number. A template is a ``string.Template``, the
 template language of the ``template_file`` publisher, so a literal ``$``
 (as in ``$ref``) is written ``$$``. Neither command overwrites a file.
+The template of ``config.yaml`` is ``project.yaml``: km's ``.gitignore``
+ignores every ``config.yaml``, so that no project's config is committed here.
 """
 
 from __future__ import annotations
@@ -55,10 +57,11 @@ def init(args: argparse.Namespace) -> int:
     create every directory it names."""
     root = Path(args.dir).resolve()
     schema = max(refs.SUPPORTED_SCHEMAS)
-    directories = "\n".join(f"  {key}: {name}" for key, name in DEFAULT_DIRECTORIES.items())
+    directories = ", ".join(f"{key}: {name}" for key, name in DEFAULT_DIRECTORIES.items())
+    directories = f"{{{directories}}}"
     path = root / refs.CONFIG_FILENAME
     try:
-        write_new(path, render(schema, "config", schema=str(schema), directories=directories))
+        write_new(path, render(schema, "project", schema=str(schema), directories=directories))
     except FileExistsError:
         return _error(f"{path} exists; km init writes a new project only")
     for name in DEFAULT_DIRECTORIES.values():
