@@ -12,14 +12,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from importlib.resources import files
 from pathlib import Path
 from string import Template
 
-from km import refs
+from km import fileio, refs
 from km.config import DEFAULT_DIRECTORIES, resolve_config_path
 from km.config import load as load_config
+from km.errors import describe_error
 from km.manifest import slug_path
 
 TEMPLATES = files("km") / "templates"
@@ -44,28 +46,42 @@ def render(schema: int, name: str, /, **values: str) -> str:
 
 
 def write_new(path: Path, text: str) -> None:
-    """Write ``text`` to ``path``, creating its parent directories. Raises
+    """Write ``text`` to ``path``, creating its parent directories. The
+    text goes to a staging file beside ``path`` first, and ``os.link``
+    gives it its name, so ``path`` exists only with the whole text. Raises
     :class:`FileExistsError`, and writes nothing, when ``path`` exists."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8") as f:
-        f.write(text)
+    tmp = fileio.stage_beside(path, text, mode=None)
+    try:
+        os.link(tmp, path)
+    except BaseException as err:
+        fileio.discard(tmp, err)
+        raise
+    tmp.unlink()
     sys.stdout.write(f"wrote {path}\n")
 
 
 def init(args: argparse.Namespace) -> int:
-    """Write ``config.yaml`` of the newest schema in ``args.dir``, then
-    create every directory it names."""
+    """Create every directory that ``config.yaml`` names in ``args.dir``,
+    then write ``config.yaml`` of the newest schema. ``config.yaml`` comes
+    last, so a failed ``km init`` can run again."""
     root = Path(args.dir).resolve()
     schema = max(refs.SUPPORTED_SCHEMAS)
     directories = ", ".join(f"{key}: {name}" for key, name in DEFAULT_DIRECTORIES.items())
     directories = f"{{{directories}}}"
     path = root / refs.CONFIG_FILENAME
+    exists = f"{path} exists; km init writes a new project only"
+    if path.exists():
+        return _error(exists)
+    for name in DEFAULT_DIRECTORIES.values():
+        try:
+            (root / name).mkdir(parents=True, exist_ok=True)
+        except OSError as err:
+            return _error(f"cannot create {root / name}: {describe_error(err)}")
     try:
         write_new(path, render(schema, "project", schema=str(schema), directories=directories))
     except FileExistsError:
-        return _error(f"{path} exists; km init writes a new project only")
-    for name in DEFAULT_DIRECTORIES.values():
-        (root / name).mkdir(exist_ok=True)
+        return _error(exists)
     return 0
 
 

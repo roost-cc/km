@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,85 @@ def test_write_new_refuses_an_existing_file(tmp_path: Path) -> None:
     with pytest.raises(FileExistsError):
         _scaffold.write_new(path, "two\n")
     assert path.read_text() == "one\n"
+    assert list(path.parent.iterdir()) == [path]
+
+
+class _ShortWrite:
+    """A file whose write writes five characters, then fails."""
+
+    def __init__(self, f) -> None:
+        self.f = f
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.f.close()
+
+    def close(self) -> None:
+        self.f.close()
+
+    def write(self, text: str) -> None:
+        self.f.write(text[:5])
+        self.f.flush()
+        raise OSError(28, "No space left on device")
+
+
+def _fail_write(monkeypatch: pytest.MonkeyPatch, where: str) -> None:
+    """Make the next write of :func:`_scaffold.write_new` fail at ``where``:
+    the text (``write``) or the name (``link``)."""
+    if where == "write":
+        fdopen = os.fdopen
+        monkeypatch.setattr(os, "fdopen", lambda *a, **k: _ShortWrite(fdopen(*a, **k)))
+    else:
+
+        def link(*_a, **_k) -> None:
+            raise OSError(5, "Input/output error")
+
+        monkeypatch.setattr(os, "link", link)
+
+
+@pytest.mark.parametrize("where", ["write", "link"])
+def test_write_new_failure_leaves_no_final_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    path = tmp_path / "a" / "b.yaml"
+    _fail_write(monkeypatch, where)
+    with pytest.raises(OSError):
+        _scaffold.write_new(path, "complete yaml\n")
+    assert list(path.parent.iterdir()) == []
+    monkeypatch.undo()
+    _scaffold.write_new(path, "complete yaml\n")
+    assert path.read_text() == "complete yaml\n"
+    assert list(path.parent.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("fail", [*DEFAULT_DIRECTORIES.values(), "config.yaml"])
+def test_init_directory_failure_can_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str
+) -> None:
+    """A failed `km init` leaves no `config.yaml`, so it can run again."""
+    if fail == "config.yaml":
+        _fail_write(monkeypatch, "link")
+        with pytest.raises(OSError):
+            main(["init", str(tmp_path)])
+    else:
+        mkdir = Path.mkdir
+
+        def failing(self: Path, *a, **k) -> None:
+            if self == tmp_path / fail:
+                raise PermissionError(13, "Permission denied", str(self))
+            mkdir(self, *a, **k)
+
+        monkeypatch.setattr(Path, "mkdir", failing)
+        assert main(["init", str(tmp_path)]) == 1
+    assert not (tmp_path / "config.yaml").exists()
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+    monkeypatch.undo()
+    assert main(["init", str(tmp_path)]) == 0
+    assert (tmp_path / "config.yaml").is_file()
+    for name in DEFAULT_DIRECTORIES.values():
+        assert (tmp_path / name).is_dir()
 
 
 def test_init_writes_config_and_every_directory(project: Path) -> None:
