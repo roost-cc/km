@@ -718,6 +718,56 @@ def test_auth_secret_rerun_after_a_mint_fails(rig, monkeypatch, capsys) -> None:
     _assert_reissued(proj, admin)
 
 
+def _unrecorded_new_tokens(proj: Path, admin: FakeAdmin, before: set[str]) -> list[str]:
+    """The usable tokens minted since ``before`` that the manifest does not record."""
+    kept = set(_recorded_tokens(proj).values())
+    return [t for t in admin.tokens if t not in before and t not in kept]
+
+
+@pytest.mark.parametrize("key", ["admin_token", "token", "services_token"])
+def test_reissue_token_record_write_failure_has_no_unrecorded_live_token(
+    rig, monkeypatch, capsys, key
+) -> None:
+    """A failed record of a minted token revokes that token; a rerun finishes."""
+    proj, admin, _ = rig
+    before = set(admin.tokens)
+    _fail_recording(monkeypatch, key)
+
+    assert _run(proj, "rotate-auth-secret", execute=True) == 1
+
+    assert "km revoked that token" in capsys.readouterr().err
+    assert _unrecorded_new_tokens(proj, admin, before) == []
+    assert _run(proj, "rotate-auth-secret", execute=True) == 0
+    _assert_reissued(proj, admin)
+
+
+@pytest.mark.parametrize("key", ["token", "services_token"])
+def test_ensure_token_record_write_failure_has_no_unrecorded_live_token(
+    rig, monkeypatch, key
+) -> None:
+    """Ensure's token creation follows the same rule as the reissue."""
+    proj, admin, _ = rig
+    refs.Loader(proj).file(_manifest(proj)).write({f"/secrets/{key}": refs.DELETE})
+    pub = InfisicalPublisher(
+        {
+            "host": "http://x",
+            "admin_email": "admin@example.com",
+            "org_name": "Roost",
+            "project_name": "roost",
+            "credentials": CREDENTIALS,
+        }
+    )
+    pub.target_name = "t"
+    bind(pub, proj)
+    before = set(admin.tokens)
+    _fail_recording(monkeypatch, key)
+
+    with pytest.raises(RuntimeError, match="km revoked that token"):
+        pub.ensure(env="dev", manifests=[], dry_run=False)
+
+    assert _unrecorded_new_tokens(proj, admin, before) == []
+
+
 def test_auth_secret_rerun_after_the_services_publish_fails(rig, capsys) -> None:
     proj, admin, recorder = rig
     recorder.fail.add((SERVICES_SLOT, True))

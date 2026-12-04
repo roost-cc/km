@@ -505,11 +505,30 @@ class InfisicalPublisher(Publisher):
                 if role not in roles.get(ident.id, []):
                     admin.add_identity_to_project(project_id, ident.id, role)
                     created.append(f"identity {ident_name} project role {role}")
-                token = admin.create_token(ident.id, self.token_name())
-                self._set(_ENSURED, {key: token.access_token})
+                self._mint_recorded(admin, ident.id, key)
                 sys.stderr.write(f"  created identity {ident_name!r} ({role}) and its token\n")
                 created.append(f"identity {ident_name} token")
         return created
+
+    def _mint_recorded(self, admin: InfisicalAdmin, identity_id: str, key: str) -> None:
+        """Mint a token for the identity and record it as ``key``. If the
+        record fails, revoke the token, so no usable token stays unrecorded."""
+        token = admin.create_token(identity_id, self.token_name())
+        try:
+            self._set(_ENSURED, {key: token.access_token})
+        except Exception as err:
+            try:
+                admin.revoke_token(token.id)
+            except Exception as revoke_err:  # noqa: BLE001
+                raise RuntimeError(
+                    f"target {self.target_name!r}: km minted a {key} but could not record it in "
+                    f"`{self.label()}` ({describe_error(err)}), and could not revoke it "
+                    f"({describe_error(revoke_err)}); revoke token record {token.id} by hand"
+                ) from err
+            raise RuntimeError(
+                f"target {self.target_name!r}: km could not record a new {key} in "
+                f"`{self.label()}`: {describe_error(err)}; km revoked that token"
+            ) from err
 
     def _plan_rest(
         self, need_project: bool, need_tokens: Iterable[tuple[str, str, str]]
@@ -666,8 +685,7 @@ class InfisicalPublisher(Publisher):
         """Mint a token for each entry of ``plan``, each recorded the
         moment Infisical issues it."""
         for entry in plan:
-            token = admin.create_token(entry.identity.id, self.token_name())
-            self._set(_ENSURED, {entry.key: token.access_token})
+            self._mint_recorded(admin, entry.identity.id, entry.key)
             sys.stderr.write(
                 f"  minted and recorded {entry.key} (identity {entry.identity.name!r})\n"
             )
