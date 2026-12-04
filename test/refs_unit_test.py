@@ -778,6 +778,27 @@ def test_a_wrong_projects_fails_the_open(tmp_path: Path, projects: str, named: s
         _projects(tmp_path, projects, {})
 
 
+@pytest.mark.parametrize(
+    ("projects", "named"),
+    [
+        # A `projects:` that is present is checked, also when it is null.
+        ("null", "`projects:` must be a mapping"),
+        ("~", "`projects:` must be a mapping"),
+        ("", "`projects:` must be a mapping"),
+        ("x", "`projects:` must be a mapping"),
+        ("3", "`projects:` must be a mapping"),
+    ],
+)
+def test_projects_reject_malformed_url_and_null(tmp_path: Path, projects: str, named: str) -> None:
+    with pytest.raises(RefError, match=re.escape(named)):
+        _projects(tmp_path, projects, {})
+
+
+def test_an_absent_projects_is_an_empty_map(tmp_path: Path) -> None:
+    _files(tmp_path, {"config.yaml": "schema: 2\n"})
+    assert Loader.open(tmp_path / "config.yaml").projects == {}
+
+
 # --- A file km cannot read (F-180 D2, D5, D7) ---
 
 # A git-crypt file: the header, then bytes that are neither UTF-8 nor YAML.

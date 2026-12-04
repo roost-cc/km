@@ -141,9 +141,8 @@ def check_schema(data: Mapping, label: str) -> None:
 def _check_projects(raw: Any, label: str) -> dict[str, str]:
     """``projects:`` of a config file as written (F-180 D6.2): a mapping of
     absolute ``https://`` URL prefix, ending in ``/``, to a directory. The
-    values stay as written; :meth:`Loader._project` expands them."""
-    if raw is None:
-        return {}
+    values stay as written; :meth:`Loader._project` expands them. A
+    ``projects:`` that is present must be a mapping, also when it is null."""
     if is_ref(raw):
         raise RefError(
             f"`{label}#/projects` is a `$ref`; km reads `projects:` before it follows "
@@ -274,7 +273,8 @@ class Loader:
         if not isinstance(data, Mapping):
             raise RefError("top-level must be a mapping")
         check_schema(data, file.label)
-        loader.projects = _check_projects(data.get("projects"), file.label)
+        if "projects" in data:
+            loader.projects = _check_projects(data["projects"], file.label)
         if registry is not None:
             registry[loader.root] = loader
             loader._registry = registry
