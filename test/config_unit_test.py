@@ -534,6 +534,17 @@ def _two_targets(mapping: str) -> str:
         ("", None, "destinations[1]: `mapping:` is required"),
         ("        mapping: ''\n", None, "destinations[1]: `mapping:` is required"),
         (
+            "        mapping: {$ref: 'mappings/m.yaml'}\n",
+            None,
+            "destinations[1]: `mapping:` is the plain project-relative path of the mapping "
+            "file, not a `$ref` or another value",
+        ),
+        (
+            "        mapping: [mappings/m.yaml]\n",
+            None,
+            "destinations[1]: `mapping:` is the plain project-relative path of the mapping file",
+        ),
+        (
             "        mapping: mappings/nope.yaml\n",
             None,
             "destinations[1]: mapping `mappings/nope.yaml`: FileNotFoundError:",

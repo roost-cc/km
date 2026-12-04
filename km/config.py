@@ -216,6 +216,10 @@ class LoadedConfig:
     # read: name → what is wrong. Not parsed, and an error only when a
     # command names them.
     unresolved: dict[str, str] = field(default_factory=dict)
+    # For a target of ``unresolved`` that failed on a mapping file: name →
+    # mapping file → each ``$ref`` problem in the target's entries, for
+    # ``km validate`` to report (:func:`_ref_problems`).
+    mapping_problems: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     # The project's loader (F-177 D8): every reader of a manifest uses it.
     loader: refs.Loader | None = None
 
@@ -314,7 +318,7 @@ def load(config_path: str | Path) -> LoadedConfig:
         _fail(path, describe_error(e))
     project_dir = path.parent
 
-    raw_targets, unresolved = _read_targets(raw.get("targets"), file)
+    raw_targets, unresolved, mapping_problems = _read_targets(raw.get("targets"), file)
     directories = _parse_directories(raw.get("directories"), path)
     environments = _parse_environments(raw.get("environments"), path)
     targets, producers = _parse_targets(
@@ -333,6 +337,7 @@ def load(config_path: str | Path) -> LoadedConfig:
         targets=targets,
         producers=producers,
         unresolved=unresolved,
+        mapping_problems=mapping_problems,
         loader=loader,
     )
 
@@ -354,26 +359,31 @@ def _check_schema(raw: dict, path: Path) -> None:
         _fail(path, f"schema: {got!r} is not supported; km supports: {supported}")
 
 
-def _read_targets(raw: Any, file: refs.File) -> tuple[Any, dict[str, str]]:
+def _read_targets(
+    raw: Any, file: refs.File
+) -> tuple[Any, dict[str, str], dict[str, dict[str, list[str]]]]:
     """Expand each target's ``$VAR`` references, follow its ``$ref``
     references, then read its mapping files (:func:`_read_mappings`), on
     its own.
 
     A target that references an unset variable, a ``$ref`` that does not
     resolve, or a mapping file km cannot use is left out of the returned
-    mapping and listed, with what is wrong, in the second value. When
-    ``targets:`` itself is a ``$ref``, the targets are read through it as
-    written, and a failure to follow it fails the load.
+    mapping and listed, with what is wrong, in the second value. For a
+    target that failed on a mapping file, the third value holds the
+    ``$ref`` problems of its mapping files. When ``targets:`` itself is a
+    ``$ref``, the targets are read through it as written, and a failure
+    to follow it fails the load.
     """
     out: Any
     unresolved: dict[str, str] = {}
+    mapping_problems: dict[str, dict[str, list[str]]] = {}
     if refs.is_ref(raw):
         try:
             out = file.read("/targets")
         except refs.RefError as e:
             _fail(file.path, describe_error(e))
     elif not isinstance(raw, dict):
-        return raw, {}
+        return raw, {}, {}
     else:
         out = {}
         for tname, body in raw.items():
@@ -393,16 +403,42 @@ def _read_targets(raw: Any, file: refs.File) -> tuple[Any, dict[str, str]]:
             except _MappingError as e:
                 del out[tname]
                 unresolved[tname] = e.message
-    return out, unresolved
+                if e.problems:
+                    mapping_problems[tname] = e.problems
+    return out, unresolved, mapping_problems
 
 
 class _MappingError(Exception):
     """A destination's ``mapping:`` that km cannot use. ``message`` is km's
-    own text: it names the destination and the file, never a value."""
+    own text: it names the destination and the file, never a value.
+    ``problems`` holds the ``$ref`` problems of the target's mapping files
+    (:func:`_ref_problems`)."""
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, problems: dict[str, list[str]] | None = None) -> None:
         super().__init__(message)
         self.message = message
+        self.problems = problems or {}
+
+
+def _is_publisher_entry(entry: Any) -> bool:
+    return isinstance(entry, dict) and "publisher" in entry and "producer" not in entry
+
+
+def _ref_problems(loader: refs.Loader, name: str, listed: list[str]) -> dict[str, list[str]]:
+    """``{file: messages}``: one message for each ``$ref`` in the entries
+    of ``listed`` of the mapping file ``name`` that km refuses or cannot
+    read (:meth:`km.refs.File.problems`), as ``km validate`` reports a
+    ``$ref`` of ``config.yaml``. A file km cannot load gives none here:
+    the target's error names it."""
+    try:
+        file = loader.file(name)
+        data = file.unkeyed()
+        if not isinstance(data, dict):
+            return {}
+        found = file.problems(skip=[refs.join_pointer((str(k),)) for k in data if k not in listed])
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, refs.RefError):
+        return {}
+    return {file.label: found} if found else {}
 
 
 def _read_mappings(body: Any, loader: refs.Loader) -> Any:
@@ -420,11 +456,15 @@ def _read_mappings(body: Any, loader: refs.Loader) -> Any:
     listed = [m for m in listed if isinstance(m, str)] if isinstance(listed, list) else []
     entries = []
     for i, entry in enumerate(body["destinations"]):
-        if isinstance(entry, dict) and "publisher" in entry and "producer" not in entry:
+        if _is_publisher_entry(entry):
             try:
                 entry = {**entry, "mapping": _read_mapping(entry.get("mapping"), loader, listed)}
             except _MappingError as e:
-                raise _MappingError(f"destinations[{i}]: {e.message}") from None
+                problems: dict[str, list[str]] = {}
+                for other in body["destinations"]:
+                    if _is_publisher_entry(other) and isinstance(other.get("mapping"), str):
+                        problems |= _ref_problems(loader, other["mapping"], listed)
+                raise _MappingError(f"destinations[{i}]: {e.message}", problems) from None
         entries.append(entry)
     return {**body, "destinations": entries}
 
@@ -436,7 +476,13 @@ def _read_mapping(name: Any, loader: refs.Loader, listed: list[str]) -> MappingF
     ``$VAR`` expanded, then each ``$ref`` followed. Only the entries of
     ``listed`` are expanded and followed, so a variable or a file that
     only another target's entries need is not needed here."""
-    if not isinstance(name, str) or not name:
+    if name is not None and not isinstance(name, str):
+        raise _MappingError(
+            "`mapping:` is the plain project-relative path of the mapping file, not a "
+            "`$ref` or another value: km reads the file itself, so `$VAR` in it is "
+            "expanded (F-181 D3)"
+        )
+    if not name:
         raise _MappingError(
             "`mapping:` is required: the project-relative path of the file that maps "
             "each manifest slug to the publisher's section, for example "

@@ -957,3 +957,90 @@ def test_validate_reports_a_ref_at_or_above_a_key_under_credentials(
         for line in lines
     ), out
     assert "SHARED-SECRET" not in out
+
+
+@pytest.mark.parametrize(
+    ("mappings", "expected"),
+    [
+        (
+            {
+                "yaml_file": "x:\n  dev: {k: {$ref: 'nope1.yaml#/a'}, j: {$ref: 'nope2.yaml#/b'}}\n"
+                "other: {$ref: '#/nope'}\n"
+            },
+            {
+                "mappings/yaml_file.yaml": [
+                    "cannot read `mappings/yaml_file.yaml#/x/dev/k`",
+                    "cannot read `mappings/yaml_file.yaml#/x/dev/j`",
+                ]
+            },
+        ),
+        (
+            {"yaml_file": "x: {$ref: '#/nope'}\n", "template_file": "x: {$ref: '#/nope'}\n"},
+            {
+                "mappings/yaml_file.yaml": ["cannot read `mappings/yaml_file.yaml#/x`"],
+                "mappings/template_file.yaml": ["cannot read `mappings/template_file.yaml#/x`"],
+            },
+        ),
+        (
+            {"yaml_file": "? {$ref: 'a.yaml'}\n: 1\n"},
+            {
+                "mappings/yaml_file.yaml": [
+                    "`mappings/yaml_file.yaml#` has a `$ref` as a key; a `$ref` is a value"
+                ]
+            },
+        ),
+        (
+            {"yaml_file": "x:\n  ? {$ref: 'a.yaml'}\n  : 1\n"},
+            {
+                "mappings/yaml_file.yaml": [
+                    "`mappings/yaml_file.yaml#/x` has a `$ref` as a key; a `$ref` is a value"
+                ]
+            },
+        ),
+    ],
+    ids=["two-in-one-entry", "one-in-each-file", "key-at-the-top", "key-in-an-entry"],
+)
+def test_validate_reports_every_broken_ref_of_a_mapping_file(
+    tmp_path: Path, monkeypatch, capsys, mappings: dict[str, str], expected: dict[str, list[str]]
+) -> None:
+    """A `$ref` that does not resolve, or that is a key, in the target's
+    entries of a mapping file is reported in the report, each one, as a
+    `$ref` of `config.yaml` is: exit 1, not a usage error. The entry of a
+    slug that the target does not list is not read."""
+    import argparse
+    import json
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, x=_ROTATED_K)
+    for name, text in mappings.items():
+        (proj.dir / "mappings" / f"{name}.yaml").write_text(text)
+    (proj.dir / "config.yaml").write_text(
+        "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
+        "    destinations:\n"
+        "      - publisher: yaml_file\n        mapping: mappings/yaml_file.yaml\n"
+        f"        envs: [dev]\n        files:\n          s: {tmp_path}/s.{{env}}.yaml\n"
+        "      - publisher: template_file\n        mapping: mappings/template_file.yaml\n"
+        f"        envs: [dev]\n        root: {tmp_path}/out\n"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            json=True,
+            verbose=False,
+            schema_only=True,
+        )
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    reported = {e["manifest"]: e["errors"] for e in json.loads(out)["schema"]["errors"]}
+    assert sorted(reported) == sorted(expected), out
+    for file, messages in expected.items():
+        assert len(reported[file]) == len(messages), out
+        for message, line in zip(messages, reported[file], strict=True):
+            assert line.startswith(f"{file}: ") and message in line, out
+    assert "#/other" not in out
