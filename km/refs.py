@@ -131,7 +131,7 @@ def _malformed_url(name: str) -> Iterator[None]:
     try:
         yield
     except ValueError as err:
-        raise RefError(f"{name} is not a well-formed URL: {err}") from None
+        raise RefError(f"{name} is not a well-formed URL: {describe_error(err)}") from None
 
 
 def check_schema(data: Mapping, label: str) -> None:
@@ -306,7 +306,7 @@ class Loader:
         try:
             full = (self.root / path).resolve()
         except ValueError as err:  # a NUL character, for example from `%00`
-            raise RefError(f"{str(path)!r} is not a file name: {err}") from None
+            raise RefError(f"{str(path)!r} is not a file name: {describe_error(err)}") from None
         if not full.is_relative_to(self.root):
             raise RefError(f"`{path}` is outside the project directory {self.root}")
         if full not in self._files:

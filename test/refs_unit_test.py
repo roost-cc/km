@@ -817,7 +817,7 @@ def test_a_wrong_projects_fails_the_open(tmp_path: Path, projects: str, named: s
         # A key that urllib.parse cannot split names the key.
         (
             "{'https://[bad/': x}",
-            "`projects:` key `https://[bad/` is not a well-formed URL: Invalid IPv6 URL",
+            "`projects:` key `https://[bad/` is not a well-formed URL: ValueError: Invalid IPv6 URL",
         ),
         ("{'https://x＃y/': x}", "`projects:` key `https://x＃y/` is not a well-formed"),
     ],
