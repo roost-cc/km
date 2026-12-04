@@ -70,16 +70,23 @@ def stage_name(name: str, name_max: int | None) -> str:
     return f".{os.fsdecode(head)}{suffix}"
 
 
-def stage_beside(path: Path, text: str, *, mode: int | None) -> Path:
+def stage_beside(path: Path, text: str, *, mode: int | None, dir_fd: int | None = None) -> Path:
     """Create a staging file beside ``path`` holding ``text``; return it.
 
     Its name comes from :func:`stage_name`, cut to the file-name limit of
     ``path``'s directory. With ``mode`` None the file has a plain open's
     mode (0666 less the umask); otherwise it has exactly ``mode``. If
     writing fails, the staging file is removed and the error is raised.
+    With ``dir_fd`` (an open directory, as for :func:`os.open`), ``path``
+    is a file name in that directory, and so is the staging file.
     """
-    tmp = path.parent / stage_name(path.name, os.pathconf(path.parent, "PC_NAME_MAX"))
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
+    if dir_fd is None:
+        name_max = os.pathconf(path.parent, "PC_NAME_MAX")
+    else:
+        name_max = os.fpathconf(dir_fd, "PC_NAME_MAX")
+    tmp = path.parent / stage_name(path.name, name_max)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    fd = os.open(tmp, flags, 0o666 if mode is None else 0o600, dir_fd=dir_fd)
     closing = f"closing the staging file {tmp}"
     try:
         try:
@@ -94,7 +101,7 @@ def stage_beside(path: Path, text: str, *, mode: int | None) -> Path:
                 f.flush()
                 os.fchmod(f.fileno(), mode)
     except BaseException as err:
-        discard(tmp, err)
+        discard(tmp, err, dir_fd=dir_fd)
         raise
     return tmp
 
@@ -112,10 +119,21 @@ def write_replacing(path: Path, text: str, *, mode: int | None) -> None:
         raise
 
 
-def discard(tmp: Path, err: BaseException) -> None:
+def discard(tmp: Path, err: BaseException, *, dir_fd: int | None = None) -> None:
     """Remove ``tmp`` after ``err``. If the removal fails too, its error
-    becomes a note on ``err``, which stays the error the caller raises."""
-    _note_failure(err, f"removing the staging file {tmp}", lambda: tmp.unlink(missing_ok=True))
+    becomes a note on ``err``, which stays the error the caller raises.
+    ``dir_fd`` is as in :func:`stage_beside`."""
+    _note_failure(err, f"removing the staging file {tmp}", lambda: _remove(tmp, dir_fd))
+
+
+def _remove(path: Path, dir_fd: int | None) -> None:
+    """Remove the file ``path`` (a name in ``dir_fd``, when given). A
+    missing file is not an error."""
+    if dir_fd is None:
+        path.unlink(missing_ok=True)
+        return
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path, dir_fd=dir_fd)
 
 
 def _note_failure(err: BaseException, what: str, cleanup: Callable[[], object]) -> None:

@@ -47,9 +47,9 @@ def test_render_substitutes_and_writes_a_literal_ref() -> None:
 
 def test_write_new_refuses_an_existing_file(tmp_path: Path) -> None:
     path = tmp_path / "a" / "b.yaml"
-    _scaffold.write_new(path, "one\n")
+    _scaffold.write_new(path, "one\n", tmp_path)
     with pytest.raises(FileExistsError):
-        _scaffold.write_new(path, "two\n")
+        _scaffold.write_new(path, "two\n", tmp_path)
     assert path.read_text() == "one\n"
     assert list(path.parent.iterdir()) == [path]
 
@@ -96,10 +96,10 @@ def test_write_new_failure_leaves_no_final_file(
     path = tmp_path / "a" / "b.yaml"
     _fail_write(monkeypatch, where)
     with pytest.raises(OSError):
-        _scaffold.write_new(path, "complete yaml\n")
+        _scaffold.write_new(path, "complete yaml\n", tmp_path)
     assert list(path.parent.iterdir()) == []
     monkeypatch.undo()
-    _scaffold.write_new(path, "complete yaml\n")
+    _scaffold.write_new(path, "complete yaml\n", tmp_path)
     assert path.read_text() == "complete yaml\n"
     assert list(path.parent.iterdir()) == [path]
 
@@ -168,7 +168,7 @@ def test_init_config_arrives_before_write(
     link = os.link
 
     def config_arrives(src, dst, *a, **k) -> None:
-        Path(dst).write_text("schema: 2\n")
+        (tmp_path / "config.yaml").write_text("schema: 2\n")
         link(src, dst, *a, **k)
 
     monkeypatch.setattr(os, "link", config_arrives)
@@ -342,6 +342,36 @@ def test_init_reports_root_symlink_loop(tmp_path: Path, capsys: pytest.CaptureFi
     assert main(["init", str(tmp_path / "loop")]) == 1
     err = capsys.readouterr().err
     assert "cannot resolve" in err and "Too many levels of symbolic links" in err
+
+
+@pytest.mark.parametrize(
+    ("swapped", "slug"),
+    [("manifests", "x"), ("manifests/a", "a/x"), ("manifests/a", "a/b/x")],
+)
+def test_new_rejects_parent_swap_after_containment_check(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    swapped: str,
+    slug: str,
+) -> None:
+    """A manifest directory, or a directory of a nested slug, that becomes
+    a symlink to outside the project after the containment check stops
+    the write with one error line; nothing is written outside."""
+    outside = project.parent / f"{project.name}-outside"
+    outside.mkdir()
+    (project / swapped).mkdir(exist_ok=True)
+    render = _scaffold.render
+
+    def swap(*a, **k) -> str:
+        (project / swapped).rmdir()
+        (project / swapped).symlink_to(outside, target_is_directory=True)
+        return render(*a, **k)
+
+    monkeypatch.setattr(_scaffold, "render", swap)
+    assert main(["new", "login", slug]) == 1
+    assert "cannot write" in capsys.readouterr().err
+    assert list(outside.rglob("*")) == []
 
 
 def test_new_follows_a_symlink_that_stays_in_the_project(project: Path) -> None:

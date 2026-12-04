@@ -47,29 +47,59 @@ def render(schema: int, name: str, /, **values: str) -> str:
     return Template(text).substitute(values)
 
 
-def write_new(path: Path, text: str) -> None:
-    """Write ``text`` to ``path``, creating its parent directories. The
-    text goes to a staging file beside ``path`` first, and ``os.link``
+def write_new(path: Path, text: str, root: Path | None = None) -> None:
+    """Write ``text`` to ``path``, a file under the directory ``root``
+    (default: ``path``'s parent), creating the directories between them.
+    km opens each of those directories without following a symlink and
+    writes through the last one. So a directory that became a symlink
+    after the caller's containment check stops the write with an
+    :class:`OSError`, and nothing is written outside ``root``.
+
+    The text goes to a staging file beside ``path`` first, and ``os.link``
     gives it its name, so ``path`` exists only with the whole text. Raises
     :class:`FileExistsError`, and writes nothing, when ``path`` exists.
     After the link, nothing fails the write: a staging file km cannot
     remove is a warning, and a report that cannot be printed is dropped."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = fileio.stage_beside(path, text, mode=None)
+    root = path.parent if root is None else root
+    fd = _open_dirs(root, path.parent.relative_to(root).parts)
     try:
-        os.link(tmp, path)
-    except BaseException as err:
-        fileio.discard(tmp, err)
-        raise
-    try:
-        os.unlink(tmp)
-    except OSError as err:
-        _say(
-            sys.stderr,
-            f"warning: wrote {path}, but cannot remove the staging file {tmp}: "
-            f"{describe_error(err)}\n",
-        )
+        name = Path(path.name)
+        tmp = fileio.stage_beside(name, text, mode=None, dir_fd=fd)
+        try:
+            os.link(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        except BaseException as err:
+            fileio.discard(tmp, err, dir_fd=fd)
+            raise
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except OSError as err:
+            _say(
+                sys.stderr,
+                f"warning: wrote {path}, but cannot remove the staging file "
+                f"{path.parent / tmp}: {describe_error(err)}\n",
+            )
+    finally:
+        os.close(fd)
     _say(sys.stdout, f"wrote {path}\n")
+
+
+def _open_dirs(root: Path, parts: tuple[str, ...]) -> int:
+    """An open descriptor of the directory ``root``/``parts``. km creates
+    each part that is missing and opens it with ``O_NOFOLLOW``, so a part
+    that is a symlink raises :class:`OSError`."""
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    fd = os.open(root, flags)
+    try:
+        for part in parts:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(part, dir_fd=fd)
+            child = os.open(part, flags | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def _say(stream: TextIO, text: str) -> None:
@@ -139,7 +169,11 @@ def new(args: argparse.Namespace) -> int:
         runbook=_scalar(f"{cfg.directories.runbooks}/{args.slug}.md"),
     )
     try:
-        write_new(path, text)
+        # Through the project directory, no symlink followed: a directory
+        # swapped for a symlink after the check above stops the write.
+        write_new(path, text, cfg.loader.root)
     except FileExistsError:
         return _error(f"{path} exists; km new never overwrites a file")
+    except OSError as err:
+        return _error(f"cannot write {path}: {describe_error(err)}")
     return 0
