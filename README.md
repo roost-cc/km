@@ -164,11 +164,13 @@ A destination applies only the entries whose slug its target's
 `manifests:` lists, so targets whose instances serve the same
 application name the same file (`local` and `staging` above share
 `mappings/template_file.yaml`). km loads a mapping file as it loads a
-manifest: `$VAR` expands, and a `$ref` inside the file works. `mapping:`
-itself is a plain path, not a `$ref`. A destination whose `mapping:` is
-missing, names a missing file, or names a file that is not a mapping of
-slug to section fails like a target with an unresolved `$ref`. In
-`km validate`, an entry whose slug names no manifest is an error. A
+manifest: `$VAR` expands, and a `$ref` inside the file works, but a file
+that is one whole `$ref` does not. `mapping:` itself is a plain path, not
+a `$ref`. A destination whose `mapping:` is missing, names a missing
+file, names a file that is not a mapping of slug to section, or has a
+null entry for a listed slug fails like a target with an unresolved
+`$ref`. In `km validate`, an entry whose slug names no manifest, or names
+a manifest with no `secrets:`, is an error. A
 manifest that still has a `publishers:` key fails to load, naming
 `mappings/<publisher>.yaml`.
 
@@ -448,8 +450,8 @@ beside another key, a `$ref` whose value is not a string, and a
 reference outside the project. `km validate <target>` reports, as
 errors naming the file and pointer, every `$ref` of the target's
 manifests that does not resolve and each refused place; when the
-target's own `$ref`s in `config.yaml` do not resolve, it reports each of
-them. The loader is `km/refs.py`.
+target's own `$ref`s in `config.yaml` or in its entries of a mapping
+file do not resolve, it reports each of them. The loader is `km/refs.py`.
 
 ## Producers
 
