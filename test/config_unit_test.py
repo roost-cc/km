@@ -440,7 +440,7 @@ def test_projects_loads_with_an_unset_variable_and_the_loader_keeps_it_as_writte
         (
             "{'https://example.test/p/': 3}",
             "`projects:` entry `https://example.test/p/`: the value must be the directory of a "
-            "checkout of that project (a string)",
+            "checkout of that project (a string without a NUL character)",
         ),
         (
             "{$ref: 'manifests/app.yaml#/p'}",
