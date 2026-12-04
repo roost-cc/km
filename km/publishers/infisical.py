@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import sys
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -143,6 +143,7 @@ class TokenPlan:
     key: str  # where km records it under the credentials node
     identity: Identity
     old_ids: list[str]  # the identity's Token Auth tokens not yet revoked
+    recorded: str  # the token the credentials node held when km planned
 
 
 class InfisicalPublisher(Publisher):
@@ -505,30 +506,90 @@ class InfisicalPublisher(Publisher):
                 if role not in roles.get(ident.id, []):
                     admin.add_identity_to_project(project_id, ident.id, role)
                     created.append(f"identity {ident_name} project role {role}")
-                self._mint_recorded(admin, ident.id, key)
+                self._mint_recorded(admin, ident.id, key, "")
                 sys.stderr.write(f"  created identity {ident_name!r} ({role}) and its token\n")
                 created.append(f"identity {ident_name} token")
         return created
 
-    def _mint_recorded(self, admin: InfisicalAdmin, identity_id: str, key: str) -> None:
-        """Mint a token for the identity and record it as ``key``. If the
-        record fails, revoke the token, so no usable token stays unrecorded."""
-        token = admin.create_token(identity_id, self.token_name())
-        try:
-            self._set(_ENSURED, {key: token.access_token})
-        except Exception as err:
+    def _mint_recorded(
+        self, admin: InfisicalAdmin, identity_id: str, key: str, expected: str
+    ) -> bool:
+        """Mint a token for the identity and record it as ``key``, so that no
+        usable token stays outside the file. The lock of the file covers the
+        whole step, so another km run cannot mint or record in between.
+
+        - If Infisical's answer to the mint fails, km revokes each token
+          record that the identity got since km listed its records.
+        - If ``key`` no longer holds ``expected`` (the value this run
+          replaces), another run recorded a new token: km keeps that one,
+          revokes the token it minted, and returns False.
+        - If the write reports an error, km reads the file again. It keeps
+          the token when the file holds it, and revokes it when not.
+        """
+        with self._file.locked():
+            before = self._live_token_ids(admin, identity_id)
             try:
-                admin.revoke_token(token.id)
-            except Exception as revoke_err:  # noqa: BLE001
-                raise RuntimeError(
-                    f"target {self.target_name!r}: km minted a {key} but could not record it in "
-                    f"`{self.label()}` ({describe_error(err)}), and could not revoke it "
-                    f"({describe_error(revoke_err)}); revoke token record {token.id} by hand"
-                ) from err
+                token = admin.create_token(identity_id, self.token_name())
+            except Exception as err:
+                cause = f"Infisical's answer to a new {key} failed: {describe_error(err)}"
+                revoked = self._revoke_minted(
+                    admin,
+                    cause,
+                    lambda: sorted(self._live_token_ids(admin, identity_id) - before),
+                )
+                raise RuntimeError(f"{self._where()}: {cause}{revoked}") from err
+            if self._read_fresh(key) != expected:
+                self._revoke_minted(admin, f"another run recorded a new {key}", lambda: [token.id])
+                sys.stderr.write(
+                    f"  another run recorded a new {key}; km keeps it and revoked the token "
+                    "this run minted\n"
+                )
+                return False
+            try:
+                self._set(_ENSURED, {key: token.access_token})
+            except Exception as err:
+                if self._read_fresh(key) == token.access_token:
+                    raise RuntimeError(
+                        f"{self._where()}: the write of a new {key} to `{self.label()}` reported "
+                        f"an error ({describe_error(err)}), but the file records the token; km "
+                        "kept it"
+                    ) from err
+                cause = (
+                    f"km could not record a new {key} in `{self.label()}`: {describe_error(err)}"
+                )
+                revoked = self._revoke_minted(admin, cause, lambda: [token.id])
+                raise RuntimeError(f"{self._where()}: {cause}{revoked}") from err
+        return True
+
+    def _where(self) -> str:
+        return f"target {self.target_name!r}"
+
+    def _live_token_ids(self, admin: InfisicalAdmin, identity_id: str) -> set[str]:
+        return {t.id for t in admin.list_tokens(identity_id) if not t.revoked}
+
+    def _read_fresh(self, key: str) -> str:
+        """``key`` as the file holds it now, not as this run read it before."""
+        with self._file.locked():
+            return self._get(key)
+
+    def _revoke_minted(
+        self, admin: InfisicalAdmin, cause: str, find: Callable[[], list[str]]
+    ) -> str:
+        """Revoke the token records that ``find`` returns. Return
+        "; km revoked that token" when there was one, else "". If the revoke
+        fails, raise :class:`RuntimeError` with ``cause`` and what to revoke
+        by hand."""
+        try:
+            record_ids = find()
+            for record_id in record_ids:
+                admin.revoke_token(record_id)
+        except Exception as revoke_err:  # noqa: BLE001
             raise RuntimeError(
-                f"target {self.target_name!r}: km could not record a new {key} in "
-                f"`{self.label()}`: {describe_error(err)}; km revoked that token"
-            ) from err
+                f"{self._where()}: {cause}, and km could not revoke the new token "
+                f"({describe_error(revoke_err)}); revoke by hand each live token record named "
+                f"{self.token_name()!r} that `{self.label()}` does not record"
+            ) from revoke_err
+        return "; km revoked that token" if record_ids else ""
 
     def _plan_rest(
         self, need_project: bool, need_tokens: Iterable[tuple[str, str, str]]
@@ -678,14 +739,15 @@ class InfisicalPublisher(Publisher):
                     f"but the organisation has no identity {name!r} to mint it for"
                 )
             old = [t.id for t in admin.list_tokens(ident.id) if not t.revoked]
-            plan.append(TokenPlan(key=key, identity=ident, old_ids=old))
+            plan.append(TokenPlan(key=key, identity=ident, old_ids=old, recorded=self._get(key)))
         return plan
 
     def reissue_tokens(self, admin: InfisicalAdmin, plan: list[TokenPlan]) -> None:
         """Mint a token for each entry of ``plan``, each recorded the
         moment Infisical issues it."""
         for entry in plan:
-            self._mint_recorded(admin, entry.identity.id, entry.key)
+            if not self._mint_recorded(admin, entry.identity.id, entry.key, entry.recorded):
+                continue
             sys.stderr.write(
                 f"  minted and recorded {entry.key} (identity {entry.identity.name!r})\n"
             )
