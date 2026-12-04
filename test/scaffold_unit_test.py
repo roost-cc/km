@@ -243,6 +243,35 @@ def test_new_rejects_symlinked_manifest_parent(
     assert list(outside.iterdir()) == []
 
 
+def test_new_reports_symlink_loop_without_traceback(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (project / "manifests" / "loop").symlink_to(project / "manifests" / "loop")
+    assert main(["new", "login", "loop/x"]) == 1
+    assert "Too many levels of symbolic links" in capsys.readouterr().err
+
+
+def test_new_reports_a_config_symlink_loop_as_a_config_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    loop = tmp_path / "config.yaml"
+    loop.symlink_to(loop)
+    with pytest.raises(SystemExit) as ei:
+        main(["--config", str(loop), "new", "login", "x"])
+    assert ei.value.code == 2
+    assert (
+        f"Failed to read config from {loop}: OSError: [Errno 40] Too many levels of symbolic links"
+        in capsys.readouterr().err
+    )
+
+
+def test_init_reports_root_symlink_loop(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    assert main(["init", str(tmp_path / "loop")]) == 1
+    err = capsys.readouterr().err
+    assert "cannot resolve" in err and "Too many levels of symbolic links" in err
+
+
 def test_new_follows_a_symlink_that_stays_in_the_project(project: Path) -> None:
     (project / "shared").mkdir()
     (project / "manifests" / "link").symlink_to(project / "shared", target_is_directory=True)

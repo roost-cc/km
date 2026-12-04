@@ -902,6 +902,15 @@ def _unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> L
         (tmp_path / "other" / "config.yaml").write_bytes(CIPHERTEXT)
     elif case == "no-file":
         (tmp_path / "other" / "manifests" / "user.yaml").unlink()
+    elif case == "loop-checkout":
+        (tmp_path / "loop").symlink_to(tmp_path / "loop")
+        monkeypatch.setenv("KM_TEST_OTHER", str(tmp_path / "loop"))
+    elif case in ("loop", "loop-config"):
+        looped = (
+            tmp_path / "other" / ("config.yaml" if case == "loop-config" else "manifests/user.yaml")
+        )
+        looped.unlink()
+        looped.symlink_to(looped)
     elif case in ("denied", "denied-config"):
         _deny(
             monkeypatch,
@@ -934,6 +943,11 @@ _FIXES = {
     "no-file": "FileNotFoundError",
     "denied": "PermissionError",
     "denied-config": "PermissionError",
+    # A symlink loop is a path km cannot resolve: the file, the checkout
+    # directory, or the config file.
+    "loop": "Too many levels of symbolic links",
+    "loop-checkout": "Too many levels of symbolic links",
+    "loop-config": "Too many levels of symbolic links",
 }
 
 
@@ -951,9 +965,9 @@ def test_a_file_of_another_project_km_cannot_read_is_ref_unavailable(
         f"cannot read `m.yaml#/login` through `m.yaml#/login` ($ref: {REF_TEXT})"
     )
     assert f"`{OTHER}" in message and _FIXES[case] in message, message
-    if case in ("no-checkout", "no-config", "denied-config"):
+    if case in ("no-checkout", "no-config", "denied-config", "loop-checkout", "loop-config"):
         assert "put a checkout of that project at" in message
-    if case in ("no-file", "denied"):
+    if case in ("no-file", "denied", "loop"):
         assert f"update the checkout of `{OTHER}` at {tmp_path / 'other'}" in message
     assert "SECRET-VALUE" not in message and "YAML" not in message
 
@@ -973,11 +987,22 @@ def test_a_file_of_the_home_project_km_cannot_open_is_a_plain_ref_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     loader = _files(
-        tmp_path, {"m.yaml": "a: {$ref: 'gone.yaml#/v'}\nb: {$ref: 'denied.yaml#/v'}\n"}
+        tmp_path,
+        {
+            "m.yaml": (
+                "a: {$ref: 'gone.yaml#/v'}\nb: {$ref: 'denied.yaml#/v'}\n"
+                "c: {$ref: 'loop.yaml#/v'}\n"
+            )
+        },
     )
     (tmp_path / "denied.yaml").write_text("v: 1\n")
     _deny(monkeypatch, tmp_path / "denied.yaml")
-    for pointer, error in (("/a", "FileNotFoundError"), ("/b", "PermissionError")):
+    (tmp_path / "loop.yaml").symlink_to(tmp_path / "loop.yaml")
+    for pointer, error in (
+        ("/a", "FileNotFoundError"),
+        ("/b", "PermissionError"),
+        ("/c", "Too many levels of symbolic links"),
+    ):
         with pytest.raises(RefError) as ei:
             loader.file("m.yaml").read(pointer)
         assert type(ei.value) is RefError and error in str(ei.value)

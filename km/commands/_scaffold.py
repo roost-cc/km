@@ -65,7 +65,10 @@ def init(args: argparse.Namespace) -> int:
     """Create every directory that ``config.yaml`` names in ``args.dir``,
     then write ``config.yaml`` of the newest schema. ``config.yaml`` comes
     last, so a failed ``km init`` can run again."""
-    root = Path(args.dir).resolve()
+    try:
+        root = refs.resolve(Path(args.dir))
+    except OSError as err:
+        return _error(f"cannot resolve {args.dir}: {describe_error(err)}")
     schema = max(refs.SUPPORTED_SCHEMAS)
     directories = ", ".join(f"{key}: {name}" for key, name in DEFAULT_DIRECTORIES.items())
     directories = f"{{{directories}}}"

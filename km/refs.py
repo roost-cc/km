@@ -35,7 +35,9 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import io
+import os
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -249,6 +251,19 @@ def _child(node: Any, part: str) -> Any:
     return None
 
 
+def resolve(path: Path) -> Path:
+    """``path`` made absolute, with every symlink followed
+    (``Path.resolve``). A symlink loop raises :class:`OSError` (``ELOOP``),
+    as the other path errors do: ``Path.resolve`` raises ``RuntimeError``
+    for one before Python 3.13. :class:`Loader`, ``km init`` and the
+    config load resolve their paths through here, so each one handles a
+    loop with its other :class:`OSError` cases."""
+    try:
+        return Path(path).resolve()
+    except RuntimeError:
+        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path)) from None
+
+
 def _round_trip_yaml() -> YAML:
     rt = YAML()
     rt.preserve_quotes = True
@@ -285,7 +300,7 @@ class Loader:
         for a file that is not a mapping, an unsupported schema or a wrong
         ``projects:``; the file's own load errors propagate as in
         :meth:`File.written`."""
-        config = Path(config).resolve()
+        config = resolve(config)
         loader = cls(config.parent, url=url)
         file = loader.file(config)
         data = file.written()
@@ -310,14 +325,29 @@ class Loader:
         """The file object for ``path`` (relative to the project directory,
         or absolute). It opens nothing until a read or a write."""
         try:
-            full = (self.root / path).resolve()
+            full = resolve(self.root / path)
         except ValueError as err:  # a NUL character, for example from `%00`
             raise RefError(f"{str(path)!r} is not a file name: {describe_error(err)}") from None
+        except OSError as err:  # a symlink loop
+            raise self.unreadable(str(path), err) from None
         if not full.is_relative_to(self.root):
             raise RefError(f"`{path}` is outside the project directory {self.root}")
         if full not in self._files:
             self._files[full] = File(self, full)
         return self._files[full]
+
+    def unreadable(self, label: str, err: OSError) -> RefError:
+        """The error for the file ``label`` of this project that km cannot
+        resolve or open (``err``): a :class:`RefUnavailable` that names the
+        fix for a file of another project (F-180 D2, D7), and a plain
+        :class:`RefError` for a file of this project."""
+        message = f"cannot load `{label}`: {describe_error(err)}"
+        if not self.foreign:
+            return RefError(message)
+        return RefUnavailable(
+            f"{message}; update the checkout of `{self.url}` at {self.root}, or make the "
+            "file readable"
+        )
 
     def ref(self, text: str, base: Path) -> tuple[File, JsonPointer]:
         """The file and the pointer that the reference ``text``, written in
@@ -354,24 +384,24 @@ class Loader:
                 + ", ".join(f"${n}" for n in names)
                 + "; set it to the directory of a checkout of that project"
             )
-        root = (self.root / expand(written)).resolve()
-        loader = self._registry.get(root)
-        if loader is None:
+        root = self.root / expand(written)
+        config = root / CONFIG_FILENAME
+        try:
+            root = resolve(root)
             config = root / CONFIG_FILENAME
-            try:
+            loader = self._registry.get(root)
+            if loader is None:
                 loader = Loader.open(config, url=prefix, registry=self._registry)
-            except RefError as err:
-                raise type(err)(f"`{config}` of `{prefix}`: {err.message}") from None
-            except OSError as err:
-                raise RefUnavailable(
-                    f"cannot load `{config}` of `{prefix}`: {describe_error(err)}; "
-                    f"put a checkout of that project at {root} that km can read, or change "
-                    "its `projects:` entry"
-                ) from None
-            except (UnicodeDecodeError, yaml.YAMLError) as err:
-                raise RefError(
-                    f"cannot load `{config}` of `{prefix}`: {describe_error(err)}"
-                ) from None
+        except RefError as err:
+            raise type(err)(f"`{config}` of `{prefix}`: {err.message}") from None
+        except OSError as err:
+            raise RefUnavailable(
+                f"cannot load `{config}` of `{prefix}`: {describe_error(err)}; "
+                f"put a checkout of that project at {root} that km can read, or change "
+                "its `projects:` entry"
+            ) from None
+        except (UnicodeDecodeError, yaml.YAMLError) as err:
+            raise RefError(f"cannot load `{config}` of `{prefix}`: {describe_error(err)}") from None
         return loader, unquote(url[len(prefix) :])
 
 
@@ -762,13 +792,8 @@ class _Reader:
         except OSError as err:
             # A file of another project that km cannot open is a D2 warning in
             # `km validate`; a file of this project is an error.
-            if not file.loader.foreign:
-                self.fail(f"cannot load `{file.label}`: {describe_error(err)}")
-            self.fail(
-                f"cannot load `{file.label}`: {describe_error(err)}; update the checkout of "
-                f"`{file.loader.url}` at {file.loader.root}, or make the file readable",
-                RefUnavailable,
-            )
+            failure = file.loader.unreadable(file.label, err)
+            self.fail(failure.message, type(failure))
         except (UnicodeDecodeError, yaml.YAMLError) as err:
             self.fail(f"cannot load `{file.label}`: {describe_error(err)}")
         node = self.follow(_Node(file, (), data))

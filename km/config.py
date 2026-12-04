@@ -285,12 +285,12 @@ def _fail(path: Path, msg: str) -> None:
 
 
 def load(config_path: str | Path) -> LoadedConfig:
-    path = Path(config_path).resolve()
     try:
+        path = refs.resolve(Path(config_path))
         # The loader reads and checks `schema:` and `projects:` first (F-180 D6.1).
         loader = refs.Loader.open(path)
     except OSError as e:
-        sys.stderr.write(f"Failed to read config from {path}: {describe_error(e)}\n")
+        sys.stderr.write(f"Failed to read config from {config_path}: {describe_error(e)}\n")
         raise SystemExit(2) from e
     except yaml.YAMLError as e:
         sys.stderr.write(f"Failed to parse config {path}: {describe_error(e)}\n")
