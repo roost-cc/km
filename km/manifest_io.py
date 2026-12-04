@@ -58,15 +58,50 @@ def load_manifest(loader: refs.Loader, path: Path) -> dict | None:
 
     Returns ``None`` for empty files or non-mapping top levels. Yaml
     parse errors propagate as :class:`yaml.YAMLError`, and a ``$ref`` km
-    cannot follow as :class:`km.refs.RefError`. Undefined env vars exit
-    with status 2 (consistent with the config loader).
+    cannot follow as :class:`km.refs.RefError`. A ``publishers:`` key
+    raises :class:`ValueError` naming the mapping files that replace it
+    (F-181 D6). Undefined env vars exit with status 2 (consistent with
+    the config loader).
     """
     file = loader.file(path)
     parsed = file.written()
     if not isinstance(parsed, dict):
         return None
+    moved = publishers_error(file)
+    if moved:
+        raise ValueError(moved)
     data = file.resolve(_expand_env_vars(parsed, f"manifest {path}", skip_keys=_NO_EXPAND_KEYS))
     return data if isinstance(data, dict) else None
+
+
+def publishers_error(file: refs.File) -> str | None:
+    """The error for a ``publishers:`` key in the manifest ``file`` (F-181
+    D6), or None. A manifest that is a whole-file ``$ref`` is checked
+    through it. A ``$ref`` that km cannot follow gives None: the caller's
+    own read of the file reports it."""
+    data = file.written()
+    if refs.is_ref(data):
+        try:
+            data = file.read()
+        except refs.RefError:
+            return None
+    if not isinstance(data, Mapping) or "publishers" not in data:
+        return None
+    return _publishers_moved(data["publishers"])
+
+
+def _publishers_moved(block: Any) -> str:
+    """The error for a manifest's ``publishers:`` key: it names the
+    mapping file of each publisher in the block (F-181 D3). A block that
+    is a ``$ref`` names no publisher, so the error names the pattern."""
+    plain = isinstance(block, Mapping) and not refs.is_ref(block)
+    names = [n for n in block if isinstance(n, str) and n] if plain else []
+    files = ", ".join(f"`mappings/{n}.yaml`" for n in names) or "`mappings/<publisher>.yaml`"
+    return (
+        "`publishers:` is no longer read from a manifest: move each section to "
+        f"{files} under the manifest's slug, and name that file with `mapping:` "
+        "on the target's destination (F-181 D3)"
+    )
 
 
 def _through(written: Any, key: str | None = None) -> str:

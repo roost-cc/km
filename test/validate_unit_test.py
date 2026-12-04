@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from _malformed_yaml import FAILURES, PYYAML_FAILURES, SECRET, text_and_ending
+from _mappings import write_mapping
 
-from km.commands._validate import _validate_file
-from km.config import Directories, LoadedConfig
+from km.commands._validate import _validate_file, _validate_mapping
+from km.config import Destination, Directories, LoadedConfig, MappingFile
+from km.loader import load_publisher
 from km.project import Project
-from km.publishers.infisical import InfisicalPublisher
+from km.publishers._discovery import LoadedDestination
 
 
 def _cfg(project_dir: Path) -> LoadedConfig:
@@ -21,18 +24,24 @@ def _cfg(project_dir: Path) -> LoadedConfig:
     )
 
 
-# The schema gate checks sections with the target's publisher instances;
-# infisical needs a destination's `host` and `credentials` to construct.
-# validate() itself never opens an HTTP client.
-_TARGET_PUBLISHERS = {
-    "infisical": InfisicalPublisher({"host": "http://x", "credentials": "m.yaml#/secrets"})
+# A destination's configuration for each publisher a test checks a section
+# with. validate() itself never opens a client.
+_DESTINATIONS = {
+    "infisical": {"host": "http://x", "credentials": "m.yaml#/secrets"},
+    "template_file": {"root": "/nonexistent/out"},
+    "yaml_file": {"files": {"s": "/nonexistent/s.{env}.yaml"}},
+    "cloudflare_worker": {"account_id": "a", "api_token": "t"},
+    "postgresql": {"dev": {"host": "h", "database": "d", "user": "u"}},
 }
 
 
 def _project(tmp_path: Path) -> tuple[Project, LoadedConfig]:
     proj_dir = tmp_path / "proj"
     proj_dir.mkdir()
-    (proj_dir / "config.yaml").write_text("schema: 1\n")
+    (proj_dir / "config.yaml").write_text("schema: 2\n")
+    (proj_dir / "mappings").mkdir()
+    for name in _DESTINATIONS:
+        (proj_dir / "mappings" / f"{name}.yaml").write_text("{}\n")
     runbooks = proj_dir / "runbooks"
     runbooks.mkdir()
     (runbooks / "r.md").write_text("# stub\n")
@@ -46,8 +55,21 @@ def _write(proj: Project, name: str, body: str) -> Path:
     return p
 
 
-def _errs(p: Path, project: Project, cfg: LoadedConfig) -> list[str]:
-    return _validate_file(p, project, cfg=cfg, publishers=_TARGET_PUBLISHERS)[0]
+def _errs(
+    p: Path, project: Project, cfg: LoadedConfig, sections: dict[str, Any] | None = None
+) -> list[str]:
+    """The schema errors of manifest ``p`` and of its ``sections``
+    (publisher → section), each section in ``mappings/<publisher>.yaml``
+    and checked by a destination of that publisher, as `km validate`
+    checks them."""
+    errors, data = _validate_file(p, project, cfg=cfg)
+    parsed = {} if data is None else {p.stem: data}
+    for name, section in (sections or {}).items():
+        mapping = MappingFile(f"mappings/{name}.yaml", sections={p.stem: section}, slugs=(p.stem,))
+        dest = Destination(name, ("dev",), dict(_DESTINATIONS[name]), mapping)
+        ld = LoadedDestination(destination=dest, publisher=load_publisher(dest, project, cfg))
+        errors.extend(_validate_mapping(ld, {p.stem: p}, parsed)[0])
+    return errors
 
 
 def test_login_only_manifest_is_valid(tmp_path: Path) -> None:
@@ -167,7 +189,7 @@ _LISTED = (
         ("- a\n", "top-level must be a mapping"),
         # A `$ref` outside `login:` and `notes:` is for another target.
         ("secrets: {k: {$ref: 'missing.yaml#/k'}}\n", None),
-        ("publishers: {$ref: '#/nope'}\nother: {$ref: '#/nope'}\n", None),
+        ("rotation: {$ref: '#/nope'}\nother: {$ref: '#/nope'}\n", None),
         ("rotation: {path: $UNDEFINED_KM_VAR}\n", None),
         # A `$ref` used as a key is not reported as one, but `km login`
         # cannot load a file that has one (PyYAML refuses such a key).
@@ -196,8 +218,9 @@ def test_validate_checks_login_schema_for_every_manifest(
         unlisted=block if block.startswith("-") else "service: unlisted\n" + block,
     )
     (proj.dir / "config.yaml").write_text(
-        "schema: 1\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [published]\n"
-        "    destinations:\n      - publisher: template_file\n        envs: [dev]\n"
+        "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [published]\n"
+        "    destinations:\n      - publisher: template_file\n"
+        "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
         f"        root: {tmp_path / 'out'}\n"
     )
     monkeypatch.chdir(proj.dir)
@@ -223,7 +246,7 @@ def test_validate_checks_login_schema_for_every_manifest(
 
 
 _YAML_FILE_MANIFEST = (
-    "service: x\nsecrets:\n  k: v\npublishers:\n  yaml_file:\n    dev:\n      k: s:$.k\n"
+    "service: x\nsecrets:\n  k: v\n"
     "rotation:\n  runbook: r.md\n  groups:\n    g:\n      max_age_days: 0\n"
     "      producer: static\n      secrets:\n        - name: k\n"
 )
@@ -246,12 +269,14 @@ def _validate_yaml_file_target(
 
     proj, _cfg_ = _project(tmp_path)
     _manifests(proj, **manifests)
+    write_mapping(proj.dir, "x", {"yaml_file": {"dev": {"k": "s:$.k"}}})
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     (out_dir / "s.dev.yaml").write_text(target_file)
     (proj.dir / "config.yaml").write_text(
-        "schema: 1\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
-        "    destinations:\n      - publisher: yaml_file\n        envs: [dev]\n"
+        "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
+        "    destinations:\n      - publisher: yaml_file\n"
+        "        mapping: mappings/yaml_file.yaml\n        envs: [dev]\n"
         f"        files:\n          s: {out_dir}/s.{{env}}.yaml\n"
     )
     monkeypatch.chdir(proj.dir)
@@ -302,30 +327,40 @@ def test_validate_reports_a_yaml_file_target_file_that_does_not_parse_without_it
     assert ending in output
 
 
-def test_km_account_publisher_is_unknown(tmp_path: Path) -> None:
-    proj, cfg = _project(tmp_path)
-    p = _write(
-        proj,
-        "x.yaml",
-        "service: x\n"
-        "secrets:\n"
-        "  password: P\n"
-        "publishers:\n"
-        "  km_account:\n"
-        "    password: password\n"
-        "rotation:\n"
-        "  runbook: r.md\n"
-        "  groups:\n"
-        "    g:\n"
-        "      max_age_days: 0\n"
-        "      producer: static\n"
-        "      secrets:\n"
-        "        - name: password\n",
+@pytest.mark.parametrize("name", ["km_account", "vault", "not_a_publisher", "synapse"])
+def test_a_destination_naming_an_unknown_publisher_is_a_schema_error(
+    tmp_path: Path, monkeypatch, capsys, name: str
+) -> None:
+    """`km_account` is retired and `yaml_file` replaced `synapse` (S-963):
+    a destination naming one fails the schema gate too."""
+    import argparse
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, x="service: x\n")
+    (proj.dir / "mappings" / f"{name}.yaml").write_text("x: {dev: {k: /x/k}}\n")
+    (proj.dir / "config.yaml").write_text(
+        "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
+        f"    destinations:\n      - publisher: {name}\n        envs: [dev]\n"
+        f"        mapping: mappings/{name}.yaml\n"
     )
-    errs = _errs(p, proj, cfg)
-    assert any(
-        "publisher 'km_account'" in e and "no publisher 'km_account' found" in e for e in errs
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            schema_only=True,
+            json=False,
+            verbose=False,
+        )
     )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert (
+        f"config.yaml: target 'local' destination 0:{name}: RuntimeError: "
+        f"no publisher {name!r} found"
+    ) in out
 
 
 def test_login_only_with_secrets_and_no_rotation_is_invalid(tmp_path: Path) -> None:
@@ -339,73 +374,41 @@ def test_login_only_with_secrets_and_no_rotation_is_invalid(tmp_path: Path) -> N
     assert any("login-only manifests must omit" in e for e in errs)
 
 
+_ROTATED_K = (
+    "service: x\n"
+    "secrets:\n"
+    "  k: v\n"
+    "rotation:\n"
+    "  runbook: runbooks/r.md\n"
+    "  groups:\n"
+    "    g:\n"
+    "      max_age_days: 30\n"
+    "      last_rotated: null\n"
+    "      producer: interactive\n"
+    "      secrets:\n"
+    "        - name: k\n"
+)
+
+
 def test_uniform_rotation_with_known_producer_is_valid(tmp_path: Path) -> None:
     proj, cfg = _project(tmp_path)
-    p = _write(
-        proj,
-        "ok.yaml",
-        "service: ok\n"
-        "secrets:\n"
-        "  k: v\n"
-        "publishers:\n"
-        "  infisical:\n"
-        "    dev:\n"
-        "      k: /ok/k\n"
-        "rotation:\n"
-        "  runbook: runbooks/r.md\n"
-        "  groups:\n"
-        "    g:\n"
-        "      max_age_days: 30\n"
-        "      last_rotated: null\n"
-        "      producer: interactive\n"
-        "      secrets:\n"
-        "        - name: k\n",
-    )
-    assert _errs(p, proj, cfg) == []
+    p = _write(proj, "ok.yaml", _ROTATED_K)
+    assert _errs(p, proj, cfg, {"infisical": {"dev": {"k": "/ok/k"}}}) == []
 
 
 def test_unknown_producer_is_rejected(tmp_path: Path) -> None:
     proj, cfg = _project(tmp_path)
-    p = _write(
-        proj,
-        "x.yaml",
-        "service: x\n"
-        "secrets:\n"
-        "  k: v\n"
-        "publishers:\n"
-        "  infisical:\n"
-        "    dev:\n"
-        "      k: /x/k\n"
-        "rotation:\n"
-        "  runbook: runbooks/r.md\n"
-        "  groups:\n"
-        "    g:\n"
-        "      max_age_days: 30\n"
-        "      last_rotated: null\n"
-        "      producer: nope\n"
-        "      secrets:\n"
-        "        - name: k\n",
-    )
-    errs = _errs(p, proj, cfg)
+    p = _write(proj, "x.yaml", _ROTATED_K.replace("producer: interactive", "producer: nope"))
+    errs = _errs(p, proj, cfg, {"infisical": {"dev": {"k": "/x/k"}}})
     assert any("'nope'" in e for e in errs)
 
 
 def test_partial_rotation_block_no_groups_is_rejected(tmp_path: Path) -> None:
     proj, cfg = _project(tmp_path)
     p = _write(
-        proj,
-        "x.yaml",
-        "service: x\n"
-        "secrets:\n"
-        "  k: v\n"
-        "publishers:\n"
-        "  infisical:\n"
-        "    dev:\n"
-        "      k: /x/k\n"
-        "rotation:\n"
-        "  runbook: runbooks/r.md\n",
+        proj, "x.yaml", "service: x\nsecrets:\n  k: v\nrotation:\n  runbook: runbooks/r.md\n"
     )
-    errs = _errs(p, proj, cfg)
+    errs = _errs(p, proj, cfg, {"infisical": {"dev": {"k": "/x/k"}}})
     assert any("must be a non-empty mapping" in e for e in errs)
 
 
@@ -414,79 +417,80 @@ def test_partial_rotation_block_empty_group_is_rejected(tmp_path: Path) -> None:
     p = _write(
         proj,
         "x.yaml",
-        "service: x\n"
-        "secrets:\n"
-        "  k: v\n"
-        "publishers:\n"
-        "  infisical:\n"
-        "    dev:\n"
-        "      k: /x/k\n"
-        "rotation:\n"
-        "  runbook: runbooks/r.md\n"
-        "  groups:\n"
-        "    g:\n",
+        "service: x\nsecrets:\n  k: v\nrotation:\n  runbook: runbooks/r.md\n  groups:\n    g:\n",
     )
-    errs = _errs(p, proj, cfg)
+    errs = _errs(p, proj, cfg, {"infisical": {"dev": {"k": "/x/k"}}})
     assert any("non-empty mapping" in e for e in errs)
 
 
-def test_rotation_without_secrets_or_publishers_is_rejected(tmp_path: Path) -> None:
+def test_rotation_without_secrets_is_rejected(tmp_path: Path) -> None:
     proj, cfg = _project(tmp_path)
-    p = _write(
-        proj,
-        "x.yaml",
-        "service: x\n"
-        "rotation:\n"
-        "  runbook: runbooks/r.md\n"
-        "  groups:\n"
-        "    g:\n"
-        "      max_age_days: 30\n"
-        "      last_rotated: null\n"
-        "      producer: interactive\n"
-        "      secrets:\n"
-        "        - name: k\n",
-    )
+    p = _write(proj, "x.yaml", _ROTATED_K.replace("secrets:\n  k: v\n", "", 1))
     errs = _errs(p, proj, cfg)
     assert any("interactive rotation has nothing to rotate" in e for e in errs)
 
 
-# --- S-372: --drift flag removal ---
-
-
-def test_unknown_publisher_is_rejected(tmp_path: Path) -> None:
+def test_a_group_secret_not_in_secrets_is_rejected(tmp_path: Path) -> None:
+    """F-181 D6: a section names where a secret goes, never a secret, so a
+    group's secret must be in `secrets:`."""
     proj, cfg = _project(tmp_path)
-    p = _write(
-        proj,
-        "x.yaml",
-        "service: x\npublishers:\n  vault:\n    dev:\n      k: /x/k\n",
-    )
-    errs = _errs(p, proj, cfg)
-    assert any("'vault'" in e for e in errs)
+    p = _write(proj, "x.yaml", _ROTATED_K.replace("  k: v\n", "  other: v\n", 1))
+    errs = _errs(p, proj, cfg, {"infisical": {"dev": {"other": "/x/other"}}})
+    assert errs == ["x.yaml: group 'g' references 'k', not in `secrets:`"]
 
 
 def test_publisher_validate_catches_bad_path(tmp_path: Path) -> None:
     proj, cfg = _project(tmp_path)
-    p = _write(
-        proj,
-        "x.yaml",
-        "service: x\n"
-        "secrets:\n"
-        "  k: v\n"
-        "publishers:\n"
-        "  infisical:\n"
-        "    dev:\n"
-        "      k: not-an-absolute-path\n"
-        "rotation:\n"
-        "  runbook: runbooks/r.md\n"
-        "  groups:\n"
-        "    g:\n"
-        "      max_age_days: 30\n"
-        "      producer: interactive\n"
-        "      secrets:\n"
-        "        - name: k\n",
+    p = _write(proj, "x.yaml", _ROTATED_K)
+    errs = _errs(p, proj, cfg, {"infisical": {"dev": {"k": "not-an-absolute-path"}}})
+    assert errs == [
+        "mappings/infisical.yaml: x: ['dev']['k']: "
+        "path must be a string starting with '/' (got 'not-an-absolute-path')"
+    ]
+
+
+def test_infisical_entry_for_a_secret_the_manifest_lacks_is_rejected(tmp_path: Path) -> None:
+    """F-181 D6: the check moved from the manifest into the publisher."""
+    proj, cfg = _project(tmp_path)
+    p = _write(proj, "x.yaml", _ROTATED_K)
+    errs = _errs(p, proj, cfg, {"infisical": {"dev": {"k": "/x/k", "gone": "/x/gone"}}})
+    assert errs == ["mappings/infisical.yaml: x: ['dev']['gone']: names no secret in `secrets:`"]
+
+
+# A well-formed section of each publisher for the secret `k`.
+_K_SECTIONS: dict[str, Any] = {
+    "infisical": {"dev": {"k": "/x/k"}},
+    "template_file": [{"template": "t.tmpl", "output": "o.{env}", "envs": {"dev": {"k": "K"}}}],
+    "yaml_file": {"dev": {"k": "s:$.k"}},
+    "cloudflare_worker": {"dev": {"k": "w/K"}},
+    "postgresql": {"dev": {"k": "role"}},
+}
+
+
+@pytest.mark.parametrize("publisher", sorted(_K_SECTIONS))
+@pytest.mark.parametrize(
+    "manifest",
+    ["service: x\nlogin: {id: a}\n", "service: x\nsecrets: {}\n", "service: x\nsecret: {k: v}\n"],
+    ids=["login-only", "empty-secrets", "misspelt-secrets-key"],
+)
+def test_validate_reports_a_mapping_entry_for_a_manifest_with_no_secrets(
+    tmp_path: Path, publisher: str, manifest: str
+) -> None:
+    """A section says where secrets go: an entry for a manifest that has
+    none is an error, for every publisher."""
+    proj, cfg = _project(tmp_path)
+    (proj.dir / "templates").mkdir()
+    (proj.dir / "templates" / "t.tmpl").write_text("K=${K}\n")
+    p = _write(proj, "x.yaml", manifest)
+    assert _errs(p, proj, cfg) == []
+    errs = _errs(p, proj, cfg, {publisher: _K_SECTIONS[publisher]})
+    assert (
+        f"mappings/{publisher}.yaml: x: the manifest has no `secrets:`, so it has no section"
+        in (errs)
     )
-    errs = _errs(p, proj, cfg)
-    assert any("must be a string starting with '/'" in e for e in errs)
+    # The same section of a manifest that has the secret passes.
+    p.write_text(_ROTATED_K)
+    assert _errs(p, proj, cfg, {publisher: _K_SECTIONS[publisher]}) == []
 
 
 # --- S-378: template_file publisher validation ---
@@ -504,157 +508,51 @@ def _setup_env_template(tmp_path: Path) -> tuple[Project, LoadedConfig]:
     return proj, cfg
 
 
+_PASSWORD = _ROTATED_K.replace("k: v", "infisical_password: pw").replace(
+    "name: k", "name: infisical_password"
+)
+
+
+def _template_spec(template: str, var: str) -> dict[str, Any]:
+    return {
+        "template_file": [
+            {
+                "template": template,
+                "output": "infisical.{env}.env",
+                "envs": {"dev": {"infisical_password": var}},
+            }
+        ]
+    }
+
+
 def test_template_file_publisher_validate_accepts_well_formed_section(tmp_path: Path) -> None:
     proj, cfg = _setup_env_template(tmp_path)
-    p = _write(
-        proj,
-        "postgresql.yaml",
-        "service: postgresql\n"
-        "secrets:\n"
-        "  infisical_password: pw\n"
-        "publishers:\n"
-        "  template_file:\n"
-        "    - template: infisical.tmpl.env\n"
-        "      output: infisical.{env}.env\n"
-        "      envs:\n"
-        "        dev:\n"
-        "          infisical_password: password\n"
-        "rotation:\n"
-        "  runbook: runbooks/r.md\n"
-        "  groups:\n"
-        "    g:\n"
-        "      max_age_days: 30\n"
-        "      producer: interactive\n"
-        "      secrets:\n"
-        "        - name: infisical_password\n",
-    )
-    assert _errs(p, proj, cfg) == []
+    p = _write(proj, "postgresql.yaml", _PASSWORD)
+    assert _errs(p, proj, cfg, _template_spec("infisical.tmpl.env", "password")) == []
 
 
 def test_template_file_publisher_validate_rejects_missing_template(tmp_path: Path) -> None:
     proj, cfg = _setup_env_template(tmp_path)
-    p = _write(
-        proj,
-        "postgresql.yaml",
-        "service: postgresql\n"
-        "secrets:\n"
-        "  k: v\n"
-        "publishers:\n"
-        "  template_file:\n"
-        "    - template: missing.tmpl.env\n"
-        "      output: missing.{env}.env\n"
-        "      envs:\n"
-        "        dev:\n"
-        "          k: foo\n"
-        "rotation:\n"
-        "  runbook: runbooks/r.md\n"
-        "  groups:\n"
-        "    g:\n"
-        "      max_age_days: 30\n"
-        "      producer: interactive\n"
-        "      secrets:\n"
-        "        - name: k\n",
-    )
-    errs = _errs(p, proj, cfg)
+    p = _write(proj, "postgresql.yaml", _PASSWORD)
+    errs = _errs(p, proj, cfg, _template_spec("missing.tmpl.env", "foo"))
     assert any("file does not exist" in e for e in errs)
 
 
 def test_template_file_publisher_validate_rejects_template_var_mismatch(tmp_path: Path) -> None:
     proj, cfg = _setup_env_template(tmp_path)
-    p = _write(
-        proj,
-        "postgresql.yaml",
-        "service: postgresql\n"
-        "secrets:\n"
-        "  infisical_password: pw\n"
-        "publishers:\n"
-        "  template_file:\n"
-        "    - template: infisical.tmpl.env\n"
-        "      output: infisical.{env}.env\n"
-        "      envs:\n"
-        "        dev:\n"
-        "          infisical_password: not_password\n"
-        "rotation:\n"
-        "  runbook: runbooks/r.md\n"
-        "  groups:\n"
-        "    g:\n"
-        "      max_age_days: 30\n"
-        "      producer: interactive\n"
-        "      secrets:\n"
-        "        - name: infisical_password\n",
-    )
-    errs = _errs(p, proj, cfg)
+    p = _write(proj, "postgresql.yaml", _PASSWORD)
+    errs = _errs(p, proj, cfg, _template_spec("infisical.tmpl.env", "not_password"))
     assert any("${password}" in e for e in errs)
-
-
-def test_template_file_unknown_publisher_in_publishers_block(tmp_path: Path) -> None:
-    proj, cfg = _setup_env_template(tmp_path)
-    p = _write(
-        proj,
-        "x.yaml",
-        "service: x\npublishers:\n  not_a_publisher:\n    dev:\n      k: /x/k\n",
-    )
-    errs = _errs(p, proj, cfg)
-    assert any("'not_a_publisher'" in e for e in errs)
-
-
-def test_synapse_is_an_unknown_publisher(tmp_path: Path) -> None:
-    """`yaml_file` replaced `synapse` (S-963)."""
-    proj, cfg = _project(tmp_path)
-    p = _write(
-        proj,
-        "x.yaml",
-        "service: x\npublishers:\n  synapse:\n    dev:\n      k: homeserver:k\n",
-    )
-    errs = _errs(p, proj, cfg)
-    assert any("publisher 'synapse': RuntimeError: no publisher 'synapse' found" in e for e in errs)
 
 
 def test_yaml_file_query_parse_error_is_a_schema_error(tmp_path: Path) -> None:
     proj, cfg = _project(tmp_path)
-    p = _write(
-        proj,
-        "x.yaml",
-        "service: x\n"
-        "secrets: {k: v}\n"
-        "publishers:\n"
-        "  yaml_file:\n"
-        "    dev:\n"
-        '      k: "config:$.targets[?@.x=="\n',
-    )
-    errs = [e for e in _errs(p, proj, cfg) if "does not parse" in e]
+    p = _write(proj, "x.yaml", "service: x\nsecrets: {k: v}\n")
+    errs = _errs(p, proj, cfg, {"yaml_file": {"dev": {"k": "config:$.targets[?@.x=="}}})
+    errs = [e for e in errs if "does not parse" in e]
     assert len(errs) == 1, errs
-    assert "x.yaml" in errs[0] and "['k']" in errs[0] and "config:" not in errs[0]
-
-
-def test_rotation_cross_reference_resolves_via_template_file(tmp_path: Path) -> None:
-    """System-style manifest declares secrets used by template_file's per-env body —
-    cross-reference should accept it without a "neither in secrets nor publishers" error."""
-    proj, cfg = _setup_env_template(tmp_path)
-    p = _write(
-        proj,
-        "system.yaml",
-        "service: system\n"
-        "secrets:\n"
-        "  infisical_password: pw\n"
-        "publishers:\n"
-        "  template_file:\n"
-        "    - template: infisical.tmpl.env\n"
-        "      output: infisical.{env}.env\n"
-        "      envs:\n"
-        "        dev:\n"
-        "          infisical_password: password\n"
-        "rotation:\n"
-        "  runbook: runbooks/r.md\n"
-        "  groups:\n"
-        "    g:\n"
-        "      max_age_days: 30\n"
-        "      producer: interactive\n"
-        "      secrets:\n"
-        "        - name: infisical_password\n",
-    )
-    errs = _errs(p, proj, cfg)
-    assert not any("is in neither secrets nor publishers" in e for e in errs), errs
+    assert errs[0].startswith("mappings/yaml_file.yaml: x: ")
+    assert "['k']" in errs[0] and "config:" not in errs[0]
 
 
 def test_drift_flag_rejected_at_argparse(capsys) -> None:
@@ -694,19 +592,13 @@ def test_validate_file_returns_none_for_non_mapping_top_level(tmp_path: Path) ->
     assert parsed is None
 
 
-def test_cloudflare_worker_section_checked_without_a_destination(tmp_path: Path) -> None:
-    # S-1752: the section is checked also when the target has no
-    # cloudflare_worker destination (no target publishers at all).
+def test_cloudflare_worker_section_is_checked(tmp_path: Path) -> None:
     proj, cfg = _project(tmp_path)
     p = _write(
         proj,
         "tsa.yaml",
         "secrets:\n"
         "  signing_key: K\n"
-        "publishers:\n"
-        "  cloudflare_worker:\n"
-        "    prod:\n"
-        "      signing_key: TSA_SIGNING_KEY\n"
         "rotation:\n"
         "  runbook: r.md\n"
         "  groups:\n"
@@ -715,9 +607,9 @@ def test_cloudflare_worker_section_checked_without_a_destination(tmp_path: Path)
         "      producer: static\n"
         "      secrets: [signing_key]\n",
     )
-    errs, _parsed = _validate_file(p, proj, cfg=cfg)
+    errs = _errs(p, proj, cfg, {"cloudflare_worker": {"prod": {"signing_key": "TSA_SIGNING_KEY"}}})
     assert len(errs) == 1, errs
-    assert "cloudflare_worker" in errs[0]
+    assert errs[0].startswith("mappings/cloudflare_worker.yaml: tsa: ")
     assert "<worker>/<VARIABLE>" in errs[0]
 
 
@@ -728,10 +620,10 @@ _SHARED = "secrets:\n  s: SHARED-SECRET\n"
 _REF_MANIFEST = (
     "service: x\n"
     "secrets:\n  k: {k}\n  shared: {{$ref: '../shared/values.yaml#/secrets/s'}}\n"
-    "publishers:\n  yaml_file:\n    dev:\n      k: s:$.k\n      shared: s:$.shared\n"
     "rotation:\n  runbook: r.md\n  groups:\n    g:\n      max_age_days: 0\n"
     "      producer: static\n      secrets:\n        - name: k\n"
 )
+_REF_SECTION = {"dev": {"k": "s:$.k", "shared": "s:$.shared"}}
 
 
 def _validate_refs(
@@ -742,9 +634,11 @@ def _validate_refs(
     *,
     extra_destination: str = "",
     other_target: str = "",
+    section: Any = None,
 ) -> tuple[int, str]:
     """`km validate local` on a project whose `local` target lists
-    manifest ``x`` (text ``manifest``) and writes ``s`` through yaml_file;
+    manifest ``x`` (text ``manifest``) and writes ``s`` through yaml_file
+    (``x``'s section ``section``, by default :data:`_REF_SECTION`);
     ``shared/values.yaml`` holds `SHARED-SECRET`. Gives the rc and the
     output."""
     import argparse
@@ -753,14 +647,16 @@ def _validate_refs(
 
     proj, _cfg_ = _project(tmp_path)
     _manifests(proj, x=manifest)
+    write_mapping(proj.dir, "x", {"yaml_file": section or _REF_SECTION})
     (proj.dir / "shared").mkdir()
     (proj.dir / "shared" / "values.yaml").write_text(_SHARED)
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     (out_dir / "s.dev.yaml").write_text("k: v\nshared: SHARED-SECRET\n")
     (proj.dir / "config.yaml").write_text(
-        "schema: 1\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
-        "    destinations:\n      - publisher: yaml_file\n        envs: [dev]\n"
+        "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
+        "    destinations:\n      - publisher: yaml_file\n"
+        "        mapping: mappings/yaml_file.yaml\n        envs: [dev]\n"
         f"        files:\n          s: {out_dir}/s.{{env}}.yaml\n{extra_destination}{other_target}"
     )
     monkeypatch.chdir(proj.dir)
@@ -778,18 +674,21 @@ def _validate_refs(
     return rc, captured.out + captured.err
 
 
-def test_validate_reads_a_ref_in_secrets_and_publishers_as_plain_data(
+def test_validate_reads_a_ref_in_secrets_and_in_a_mapping_file_as_plain_data(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     """The ref'd secret is compared with the store as plain data, and a
-    `publishers:` block that is a `$ref` is checked like a written one."""
-    manifest = _REF_MANIFEST.format(k="v").replace(
-        "publishers:\n  yaml_file:\n    dev:\n      k: s:$.k\n      shared: s:$.shared\n",
-        "publishers: {$ref: '#/notes/publishers'}\n"
-        "notes:\n  publishers:\n    yaml_file:\n      dev:\n"
-        "        k: s:$.k\n        shared: s:$.shared\n",
+    mapping entry that is a `$ref` is checked like a written one."""
+    manifest = _REF_MANIFEST.format(k="v") + (
+        "notes:\n  yaml_file:\n    dev:\n        k: s:$.k\n        shared: s:$.shared\n"
     )
-    rc, out = _validate_refs(tmp_path, monkeypatch, capsys, manifest)
+    rc, out = _validate_refs(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        manifest,
+        section={"$ref": "../manifests/x.yaml#/notes/yaml_file"},
+    )
     assert rc == 0, out
     assert "SHARED-SECRET" not in out
 
@@ -924,8 +823,9 @@ def test_validate_reports_each_broken_ref_in_unlisted_login(
     )
     manifests = "[published, unlisted]" if listed else "[published]"
     (proj.dir / "config.yaml").write_text(
-        f"schema: 1\nenvironments: [dev]\ntargets:\n  local:\n    manifests: {manifests}\n"
-        "    destinations:\n      - publisher: template_file\n        envs: [dev]\n"
+        f"schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: {manifests}\n"
+        "    destinations:\n      - publisher: template_file\n"
+        "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
         f"        root: {tmp_path / 'out'}\n"
     )
     monkeypatch.chdir(proj.dir)
@@ -949,6 +849,65 @@ def test_validate_reports_each_broken_ref_in_unlisted_login(
         ), out
 
 
+@pytest.mark.parametrize(
+    ("body", "files"),
+    [
+        (
+            "service: z\nlogin: {url: x}\npublishers:\n  template_file: []\n",
+            "`mappings/template_file.yaml`",
+        ),
+        ("{$ref: '../shared/z.yaml'}\n", "`mappings/template_file.yaml`"),
+        (
+            "service: z\nlogin: {url: x}\npublishers: {$ref: '../shared/z.yaml#/publishers'}\n",
+            "`mappings/<publisher>.yaml`",
+        ),
+    ],
+    ids=["as-written", "through-a-whole-file-ref", "block-is-a-ref"],
+)
+@pytest.mark.parametrize("listed", [False, True], ids=["unlisted", "listed"])
+def test_validate_reports_publishers_in_a_manifest_no_target_lists(
+    tmp_path: Path, monkeypatch, capsys, body: str, files: str, listed: bool
+) -> None:
+    """F-181 D6: a `publishers:` key is an error in every manifest, with
+    one message, whether the validated target lists the manifest or not."""
+    import argparse
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, published=_LISTED, other_z=body)
+    (proj.dir / "shared").mkdir()
+    (proj.dir / "shared" / "z.yaml").write_text(
+        "service: z\nlogin: {url: x}\npublishers:\n  template_file: []\n"
+    )
+    manifests = "[published, other-z]" if listed else "[published]"
+    (proj.dir / "config.yaml").write_text(
+        f"schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: {manifests}\n"
+        "    destinations:\n      - publisher: template_file\n"
+        "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
+        f"        root: {tmp_path / 'out'}\n"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            schema_only=True,
+            json=False,
+            verbose=False,
+        )
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    lines = [line.strip() for line in out.splitlines()]
+    assert (
+        "manifests/other-z.yaml: ValueError: `publishers:` is no longer read from a manifest: "
+        f"move each section to {files} under the manifest's slug, and "
+        "name that file with `mapping:` on the target's destination (F-181 D3)"
+    ) in lines, out
+
+
 def test_validate_refuses_a_ref_at_schema(tmp_path: Path, monkeypatch, capsys) -> None:
     import argparse
 
@@ -968,13 +927,15 @@ def test_validate_reports_every_ref_of_the_target_in_the_config(
     """The target's own references that do not resolve are reported, each
     naming the file and pointer; another target's are not checked."""
     extra = (
-        "      - publisher: cloudflare_worker\n        envs: [dev]\n"
+        "      - publisher: cloudflare_worker\n"
+        "        mapping: mappings/cloudflare_worker.yaml\n        envs: [dev]\n"
         "        account_id: {$ref: 'shared/values.yaml#/nope'}\n"
         "        api_token: {$ref: 'shared/values.yaml#/secrets/absent'}\n"
     )
     other = (
         "  other:\n    manifests: [x]\n    destinations:\n"
-        "      - publisher: yaml_file\n        envs: [dev]\n"
+        "      - publisher: yaml_file\n"
+        "        mapping: mappings/yaml_file.yaml\n        envs: [dev]\n"
         "        files: {$ref: 'shared/missing.yaml#/files'}\n"
     )
     rc, out = _validate_refs(
@@ -1026,8 +987,9 @@ def test_validate_reports_a_ref_at_or_above_a_key_under_credentials(
         "service: infisical\n" + secrets
     )
     (proj.dir / "config.yaml").write_text(
-        "schema: 1\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
-        "    destinations:\n      - publisher: infisical\n        envs: [dev]\n"
+        "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
+        "    destinations:\n      - publisher: infisical\n"
+        "        mapping: mappings/infisical.yaml\n        envs: [dev]\n"
         "        host: http://x\n"
         "        credentials: manifests/infisical/local.yaml#/secrets\n"
     )
@@ -1054,3 +1016,223 @@ def test_validate_reports_a_ref_at_or_above_a_key_under_credentials(
         for line in lines
     ), out
     assert "SHARED-SECRET" not in out
+
+
+# The reason that the `local` target of the tests below failed, when its
+# first destination (yaml_file) fails on its mapping file.
+_WHY_YAML_FILE = "target 'local': destinations[0]: mapping `mappings/yaml_file.yaml`"
+
+
+@pytest.mark.parametrize(
+    ("mappings", "expected"),
+    [
+        (
+            {
+                "yaml_file": "x:\n  dev: {k: {$ref: 'nope1.yaml#/a'}, j: {$ref: 'nope2.yaml#/b'}}\n"
+                "other: {$ref: '#/nope'}\n"
+            },
+            {
+                "config.yaml": [_WHY_YAML_FILE],
+                "mappings/yaml_file.yaml": [
+                    "cannot read `mappings/yaml_file.yaml#/x/dev/k`",
+                    "cannot read `mappings/yaml_file.yaml#/x/dev/j`",
+                ],
+            },
+        ),
+        (
+            {"yaml_file": "x: {$ref: '#/nope'}\n", "template_file": "x: {$ref: '#/nope'}\n"},
+            {
+                "config.yaml": [_WHY_YAML_FILE],
+                "mappings/yaml_file.yaml": ["cannot read `mappings/yaml_file.yaml#/x`"],
+                "mappings/template_file.yaml": ["cannot read `mappings/template_file.yaml#/x`"],
+            },
+        ),
+        (
+            {"yaml_file": "? {$ref: 'a.yaml'}\n: 1\n"},
+            {
+                "config.yaml": [_WHY_YAML_FILE],
+                "mappings/yaml_file.yaml": [
+                    "`mappings/yaml_file.yaml#` has a `$ref` as a key; a `$ref` is a value"
+                ],
+            },
+        ),
+        (
+            {"yaml_file": "x:\n  ? {$ref: 'a.yaml'}\n  : 1\n"},
+            {
+                "config.yaml": [_WHY_YAML_FILE],
+                "mappings/yaml_file.yaml": [
+                    "`mappings/yaml_file.yaml#/x` has a `$ref` as a key; a `$ref` is a value"
+                ],
+            },
+        ),
+    ],
+    ids=["two-in-one-entry", "one-in-each-file", "key-at-the-top", "key-in-an-entry"],
+)
+def test_validate_reports_every_broken_ref_of_a_mapping_file(
+    tmp_path: Path, monkeypatch, capsys, mappings: dict[str, str], expected: dict[str, list[str]]
+) -> None:
+    """A `$ref` that does not resolve, or that is a key, in the target's
+    entries of a mapping file is reported in the report, each one, as a
+    `$ref` of `config.yaml` is: exit 1, not a usage error. The entry of a
+    slug that the target does not list is not read."""
+    import argparse
+    import json
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, x=_ROTATED_K)
+    for name, text in mappings.items():
+        (proj.dir / "mappings" / f"{name}.yaml").write_text(text)
+    (proj.dir / "config.yaml").write_text(
+        "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
+        "    destinations:\n"
+        "      - publisher: yaml_file\n        mapping: mappings/yaml_file.yaml\n"
+        f"        envs: [dev]\n        files:\n          s: {tmp_path}/s.{{env}}.yaml\n"
+        "      - publisher: template_file\n        mapping: mappings/template_file.yaml\n"
+        f"        envs: [dev]\n        root: {tmp_path}/out\n"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            json=True,
+            verbose=False,
+            schema_only=True,
+        )
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    reported = {e["manifest"]: e["errors"] for e in json.loads(out)["schema"]["errors"]}
+    assert sorted(reported) == sorted(expected), out
+    for file, messages in expected.items():
+        assert len(reported[file]) == len(messages), out
+        for message, line in zip(messages, reported[file], strict=True):
+            assert line.startswith(f"{file}: ") and message in line, out
+    assert "#/other" not in out
+
+
+_BROKEN_W = "w: {$ref: '#/nope'}\n"  # a broken `$ref` in the entry of listed slug `w`
+_WHOLE_FILE = "km does not follow a `$ref` that is the whole mapping file"
+_Y = "mappings/yaml_file.yaml"
+_T = "mappings/template_file.yaml"
+
+
+@pytest.mark.parametrize(
+    ("mapping", "files", "config_extra", "why", "config_lines", "reported"),
+    [
+        (None, {}, "", "`mapping:` is required", 1, [_T]),
+        ("../outside.yaml", {}, "", "mapping `../outside.yaml`", 1, [_T]),
+        (_Y, {_Y: "x:\n" + _BROKEN_W}, "", "x: the section is null", 1, [_Y, _T]),
+        (
+            _Y,
+            {_Y: "x: {dev: {k: $KM_F181_UNSET}}\n" + _BROKEN_W},
+            "",
+            "x: undefined env var(s): $KM_F181_UNSET",
+            1,
+            [_Y, _T],
+        ),
+        (_Y, {_Y: "1: {dev: {}}\n" + _BROKEN_W}, "", "manifest slug → section", 1, [_Y, _T]),
+        (_Y, {_Y: "{$ref: 'nope.yaml'}\n"}, "", _WHOLE_FILE, 1, [_T]),
+        (_Y, {_Y: "$ref: real.yaml\nx: {dev: {}}\n"}, "", _WHOLE_FILE, 1, [_T]),
+        (
+            _Y,
+            {_Y: "$ref: real.yaml\n", "mappings/real.yaml": "x: {dev: {}}\no: {$ref: '#/nope'}\n"},
+            "",
+            _WHOLE_FILE,
+            1,
+            [_T],
+        ),
+        (
+            _Y,
+            {_Y: "x: {dev: {}}\n"},
+            "        note: $KM_F181_UNSET\n        other: {$ref: '#/nope'}\n",
+            "undefined env var(s): $KM_F181_UNSET",
+            2,
+            [],
+        ),
+        (
+            _Y,
+            {_Y: "x: {dev: {}}\n"},
+            "        other: {$ref: '#/nope'}\n",
+            "cannot read `config.yaml#/targets/local/destinations/1/other`",
+            1,
+            [],
+        ),
+    ],
+    ids=[
+        "destination-without-mapping",
+        "mapping-outside-the-project",
+        "null-section",
+        "unset-variable-in-a-listed-entry",
+        "slug-key-not-a-string",
+        "whole-file-ref-that-does-not-resolve",
+        "whole-file-ref-beside-a-key",
+        "whole-file-ref-to-a-broken-ref-in-an-unlisted-entry",
+        "config-unset-variable-beside-a-broken-ref",
+        "config-broken-ref-is-the-reason",
+    ],
+)
+def test_validate_reports_why_a_target_failed_beside_its_broken_refs(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    mapping: str | None,
+    files: dict[str, str],
+    config_extra: str,
+    why: str,
+    config_lines: int,
+    reported: list[str],
+) -> None:
+    """When `km validate` stops on a target that failed to load and
+    reports a broken `$ref` of the target, the report also says why the
+    target failed: the first `config.yaml` line, unless a `$ref` line
+    already says it. A mapping file that is a whole-file `$ref` gives no
+    `$ref` problem: km does not follow it. Here every case also has a
+    broken `$ref` in the `w` entry of `template_file.yaml`, read when the
+    target fails on a mapping file."""
+    import argparse
+    import json
+
+    from km.commands import _validate
+
+    monkeypatch.delenv("KM_F181_UNSET", raising=False)
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, x=_ROTATED_K, w=_ROTATED_K)
+    (proj.dir / _T).write_text(_BROKEN_W)
+    for name, text in files.items():
+        (proj.dir / name).write_text(text)
+    mapping_line = f"        mapping: {mapping}\n" if mapping else ""
+    (proj.dir / "config.yaml").write_text(
+        "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x, w]\n"
+        f"    destinations:\n      - publisher: yaml_file\n{mapping_line}"
+        f"        envs: [dev]\n        files:\n          s: {tmp_path}/s.{{env}}.yaml\n"
+        f"      - publisher: template_file\n        mapping: {_T}\n"
+        f"        envs: [dev]\n        root: {tmp_path}/out\n{config_extra}"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            json=True,
+            verbose=False,
+            schema_only=True,
+        )
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    errors = {e["manifest"]: e["errors"] for e in json.loads(out)["schema"]["errors"]}
+    assert sorted(errors) == sorted(["config.yaml", *reported]), out
+    assert len(errors["config.yaml"]) == config_lines, out
+    assert errors["config.yaml"][0].startswith("config.yaml: "), out
+    assert why in errors["config.yaml"][0], out
+    if config_lines == 2:  # the reason, then the `$ref`
+        assert errors["config.yaml"][0].startswith("config.yaml: target 'local': "), out
+    for file in reported:
+        assert all(line.startswith(f"{file}: ") for line in errors[file]), out
+        assert any(f"cannot read `{file}#/w`" in line for line in errors[file]), out
+    assert "#/o`" not in out

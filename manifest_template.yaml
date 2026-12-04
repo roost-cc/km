@@ -9,14 +9,17 @@
 #
 # Two manifest shapes:
 #
-#   1. Rotation-bearing (this template) — `secrets:` + `infisical:` +
-#      `rotation:`, with each group declaring a `producer:` (typically
+#   1. Rotation-bearing (this template) — `secrets:` + `rotation:`, with
+#      each group declaring a `producer:` (typically
 #      `interactive` for vendor dashboards, or a registered minting
 #      producer like `ed25519`/`uuid`/`passphrase`/`base64-32`).
 #   2. Login-only — one console or vendor login: `login:` (url, id,
 #      password, mfa), `notes:`, the password secret that
-#      `login.password` names and its rotation group. No `publishers:`,
-#      and no target lists it.
+#      `login.password` names and its rotation group. No target lists it.
+#
+# Where a secret goes in a store is not in the manifest: each publisher
+# destination's mapping file (mappings/<publisher>.yaml, named by its
+# `mapping:` in config.yaml) has an entry under this manifest's slug.
 
 service: example
 
@@ -40,26 +43,13 @@ notes: {}
 # Every secret this vendor owns, by local name. Values are scalars.
 # If a secret needs different VALUES per env, give each env its own
 # locally-unique name (e.g. `client_id_dev`, `client_id_prod`) and map
-# each to the appropriate env in `infisical:` below.
+# each to the appropriate env in mappings/infisical.yaml.
 # Multi-line scalars (PEM, JWT) use YAML block scalar syntax:
 #   key: |
 #     -----BEGIN PRIVATE KEY-----
 #     ...
 #     -----END PRIVATE KEY-----
 secrets: {}
-publishers:
-  infisical:
-    dev: {}
-    test: {}
-    staging: {}
-    prod: {}
-  # A Cloudflare Worker's secrets, set through Cloudflare's API by a
-  # target's `cloudflare_worker` destination. Each env maps a local
-  # secret name to `<worker>/<VARIABLE>`:
-  # cloudflare_worker:
-  #   prod:
-  #     <local_name>: <worker>/<VARIABLE>
-
 rotation:
   runbook: runbooks/rotate-vendor-api-key.md#example
   # Secrets rotate together in groups. Typical groups:

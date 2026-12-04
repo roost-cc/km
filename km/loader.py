@@ -141,23 +141,6 @@ def load_publisher(
     return inst
 
 
-def schema_publisher(name: str, project: Project, cfg: LoadedConfig) -> Publisher | None:
-    """A publisher instance good enough for :meth:`Publisher.validate`.
-
-    Schema checks are destination-independent, so the instance is built
-    from no configuration. Returns ``None`` when the class needs
-    configuration to construct (the name still resolved); raises when
-    the name does not resolve.
-    """
-    cls = publisher_class(name, project, cfg)
-    try:
-        inst = cls.schema_instance()
-    except (ValueError, TypeError):
-        return None
-    _set_roots(inst, project, cfg)
-    return inst
-
-
 def _set_roots(inst: Publisher, project: Project, cfg: LoadedConfig) -> None:
     # The project's template root, for publishers that render templates
     # (template_file). Set after construction so it doesn't show up as an
@@ -172,5 +155,4 @@ __all__ = [
     "load_publisher",
     "producer_class",
     "publisher_class",
-    "schema_publisher",
 ]

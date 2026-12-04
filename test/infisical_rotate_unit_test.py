@@ -25,7 +25,7 @@ KEY_SLOT = "infisical/t:encryption_key"
 SECRET_SLOT = "infisical/t:auth_secret"
 SERVICES_SLOT = "infisical/t:services_token"
 
-CONFIG = """schema: 1
+CONFIG = """schema: 2
 project: demo
 environments: [dev, test]
 targets:
@@ -33,6 +33,7 @@ targets:
     manifests: {manifests}
     destinations:
       - publisher: infisical
+        mapping: mappings/infisical.yaml
         host: http://x
         envs: [dev, test]
 {admin_email}        credentials: {credentials}
@@ -88,8 +89,9 @@ def rig(tmp_path: Path, monkeypatch):
     """A project whose target `t` is one infisical destination over a fake
     instance that ensure set up, with its master keys recorded."""
     proj = tmp_path / "proj"
-    for d in ("manifests", "runbooks"):
+    for d in ("manifests", "mappings", "runbooks"):
         (proj / d).mkdir(parents=True)
+    (proj / "mappings" / "infisical.yaml").write_text("{}\n")
     (proj / "config.yaml").write_text(_config())
     (proj / "runbooks" / "r.md").write_text("# r\n")
     (proj / "manifests" / "m.yaml").write_text(
@@ -458,6 +460,7 @@ def test_a_target_with_two_infisical_destinations_is_refused(rig, capsys, comman
     proj, admin, recorder = rig
     second = (
         "      - publisher: infisical\n        host: http://y\n        envs: [dev]\n"
+        "        mapping: mappings/infisical.yaml\n"
         "        credentials: manifests/infisical/t.yaml#/other\n"
     )
     (proj / "config.yaml").write_text(_config() + second)

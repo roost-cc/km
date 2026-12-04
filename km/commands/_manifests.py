@@ -8,11 +8,11 @@ names a manifest by it (F-177 D14, :func:`km.manifest.manifest_files`).
 from __future__ import annotations
 
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from km.config import LoadedConfig
+from km.config import Destination, LoadedConfig
 from km.manifest import manifest_files
 from km.project import Project
 from km.publishers import ManifestRef
@@ -44,23 +44,29 @@ def manifest_secrets(parsed: Mapping[str, Any]) -> dict[str, str]:
 
 
 def manifest_refs(
-    publisher_name: str,
-    manifests: list[tuple[Path, Mapping[str, Any], Mapping[str, str]]],
+    destination: Destination,
+    manifests: Iterable[tuple[str, Mapping[str, str]]],
 ) -> list[ManifestRef]:
-    """One :class:`ManifestRef` per manifest with a section for ``publisher_name``."""
-    refs: list[ManifestRef] = []
-    for path, parsed, secrets in manifests:
-        block = parsed.get("publishers")
-        if not isinstance(block, Mapping):
-            continue
-        section = block.get(publisher_name)
-        if section is None:
-            continue
-        refs.append(ManifestRef(path=path, secrets=secrets, section=section))
-    return refs
+    """One :class:`ManifestRef` per ``(slug, secrets)`` that has a section
+    in ``destination``'s mapping file (F-181 D3). This is the one place
+    km reads a section."""
+    sections = destination.mapping.sections
+    return [
+        ManifestRef(slug=slug, secrets=secrets, section=sections[slug])
+        for slug, secrets in manifests
+        if slug in sections
+    ]
+
+
+def located(file: str, where: str, messages: Iterable[str]) -> list[str]:
+    """``messages`` of a publisher, each with its location in front:
+    ``<file>: <where>: <message>``, for example ``<mapping file>: <slug>:``.
+    A publisher's messages carry none (F-181 D4)."""
+    return [f"{file}: {where}: {m}" for m in messages]
 
 
 __all__ = [
+    "located",
     "manifest_refs",
     "manifest_secrets",
     "project_manifests",

@@ -90,7 +90,7 @@ def test_infisical_publish_with_a_token_ending_in_a_newline_prints_no_token(
     pub = InfisicalPublisher({"host": H, "credentials": CREDENTIALS})
     bind(pub, tmp_path)
     result = pub.publish(
-        manifest_path=Path("manifests/x.yaml"),
+        slug="manifests/x",
         env="dev",
         secrets={"k": "v"},
         section={"dev": {"k": "/folder"}},

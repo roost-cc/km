@@ -33,11 +33,12 @@ and, for the other commands:
 - :meth:`Publisher.unpublish` — remove named secrets from the store
   (kept for a later prune verb; nothing calls it today; default no-op).
 
-Manifests carry the per-publisher section under
-``publishers.<name>:`` (plural ``publishers``). Each section's shape
-is opaque to km — the publisher interprets it. Most publishers use an
-env-keyed mapping (``dev:``, ``prod:``, …); ``template_file`` uses a
-list of per-spec entries instead. The base class's
+A destination's mapping file (``mapping:``, for example
+``mappings/<name>.yaml``) maps each manifest's slug to its section for
+the publisher (F-181 D3). Each section's shape is opaque to km — the
+publisher interprets it. Most publishers use an env-keyed mapping
+(``dev:``, ``prod:``, …); ``template_file`` uses a list of per-spec
+entries instead. The base class's
 :meth:`Publisher.declared_envs` covers the env-keyed-mapping case;
 publishers with other shapes (template_file) override it.
 Underscore-prefixed keys in env-keyed mappings are reserved for
@@ -67,7 +68,7 @@ class CollectedEntry:
     """
 
     state: str
-    manifest_path: Path | None
+    slug: str | None  # the manifest's slug; None for ``store_only``
     local_name: str | None
     store_address: str
     value: str
@@ -104,11 +105,12 @@ class EnsureResult:
 class ManifestRef:
     """Per-manifest payload handed to :meth:`Publisher.collect`.
 
-    ``section`` is opaque to km — typically a Mapping for env-keyed
-    publishers (infisical, postgresql) and a list for template_file.
+    ``slug`` names the manifest (F-177 D14). ``section`` is opaque to
+    km — typically a Mapping for env-keyed publishers (infisical,
+    postgresql) and a list for template_file.
     """
 
-    path: Path
+    slug: str
     secrets: Mapping[str, str]
     section: Any
 
@@ -145,14 +147,6 @@ class Publisher(ABC):
         # Subclasses that need typed config override this and demarshal.
         return
 
-    @classmethod
-    def schema_instance(cls) -> Publisher:
-        """An instance good enough for :meth:`validate`, built from no
-        destination. Raises :class:`ValueError` (or :class:`TypeError`)
-        when the class cannot check a section without one. Default:
-        construct from ``{}``."""
-        return cls({})
-
     def bind_config(self, cfg: Any) -> None:
         """Called by the loader after construction with the project's
         :class:`km.config.LoadedConfig`, for a publisher whose checks
@@ -173,21 +167,22 @@ class Publisher(ABC):
     def validate(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         section: Any,
         secrets: Mapping[str, Any] | None = None,
     ) -> list[str]:
-        """Schema-check the per-manifest section.
+        """Schema-check the section of the manifest ``slug``.
 
         Returns a list of human-readable error strings; empty list means
-        the section is well-formed.
+        the section is well-formed. A message carries no location: km
+        puts the file and the section in front of each one (F-181 D4).
         """
 
     @abstractmethod
     def publish(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         env: str,
         secrets: Mapping[str, str],
         section: Any,
@@ -257,7 +252,7 @@ class Publisher(ABC):
     def unpublish(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         section: Any,
         names: list[str],
         envs: list[str] | None = None,
@@ -277,9 +272,10 @@ class Publisher(ABC):
     def declared_envs(self, section: Any) -> set[str]:
         """Return the set of envs this publisher's section declares.
 
-        Within the envs a destination accepts, the manifest says which
-        of them a secret goes to: orchestration uses this to enumerate
-        the per-destination per-env work units (publish, validate).
+        Within the envs a destination accepts, the manifest's section in
+        the mapping file says which of them a secret goes to: orchestration
+        uses this to enumerate the per-destination per-env work units
+        (publish, validate).
 
         Default: top-level keys whose values are mappings, skipping
         underscore-prefixed meta keys. Publishers whose section is not

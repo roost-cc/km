@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from _mappings import write_mapping
 
 from km import fileio
 from km.commands import _publish as publish_cmd
@@ -53,14 +54,12 @@ def _section(var: str = "a", out: str = "svc/a.{env}.env") -> list[dict]:
 
 
 def _publish(pub: TemplateFilePublisher, secrets: dict, section: list, dry_run: bool = False):
-    return pub.publish(
-        manifest_path=Path("m.yaml"), env="dev", secrets=secrets, section=section, dry_run=dry_run
-    )
+    return pub.publish(slug="m", env="dev", secrets=secrets, section=section, dry_run=dry_run)
 
 
 def _collect(pub: TemplateFilePublisher, secrets: dict, section: list) -> list[str]:
     result = pub.collect(
-        env="dev", manifests=[ManifestRef(path=Path("m.yaml"), secrets=secrets, section=section)]
+        env="dev", manifests=[ManifestRef(slug="m", secrets=secrets, section=section)]
     )
     return [e.state for e in result.entries]
 
@@ -118,7 +117,7 @@ def test_publish_writes_through_the_transport_and_nothing_locally(
 
 def test_remote_ensure_creates_nothing_locally(repo: Path, tmp_path: Path) -> None:
     pub = _remote_pub(repo, tmp_path / "remote")
-    refs = [ManifestRef(path=Path("m.yaml"), secrets={"a": "1"}, section=_section())]
+    refs = [ManifestRef(slug="m", secrets={"a": "1"}, section=_section())]
     before = _tree(tmp_path)
     assert pub.ensure(env="dev", manifests=refs, dry_run=False).created == ()
     assert _tree(tmp_path) == before
@@ -297,7 +296,7 @@ def test_remote_destination_rejects_an_output_outside_remote_dir(
     repo: Path, tmp_path: Path, out: str
 ) -> None:
     pub = _remote_pub(repo, tmp_path / "remote")
-    errs = pub.validate(manifest_path=Path("m.yaml"), section=_section(out=out))
+    errs = pub.validate(slug="m", section=_section(out=out))
     assert any("destination's root" in e for e in errs)
 
 
@@ -352,13 +351,6 @@ def _manifest(var: str) -> str:
     return f"""service: {var}
 secrets:
   {var}: "1"
-publishers:
-  template_file:
-    - template: {var}.tmpl.env
-      output: svc/{var}.{{env}}.env
-      envs:
-        dev:
-          {var}: {var}
 rotation:
   runbook: r.md
   groups:
@@ -375,7 +367,7 @@ rotation:
 def project(repo: Path, tmp_path: Path, log: Path) -> Path:
     remote = tmp_path / "remote"
     (repo / "config.yaml").write_text(
-        f"""schema: 1
+        f"""schema: 2
 environments: [dev]
 targets:
   guest:
@@ -383,6 +375,7 @@ targets:
     destinations:
       - publisher: template_file
         envs: [dev]
+        mapping: mappings/template_file.yaml
         transport: [sh, {FAKE_TRANSPORT}]
         remote_dir: {remote}
         apply: [sh, -c, 'echo apply >> "$FAKE_TRANSPORT_LOG"']
@@ -393,6 +386,9 @@ targets:
     (repo / "runbooks" / "r.md").write_text("# stub\n")
     (repo / "manifests" / "a.yaml").write_text(_manifest("a"))
     (repo / "manifests" / "b.yaml").write_text(_manifest("b"))
+    for var in ("a", "b"):
+        spec = {"template": f"{var}.tmpl.env", "output": f"svc/{var}.{{env}}.env"}
+        write_mapping(repo, var, {"template_file": [{**spec, "envs": {"dev": {var: var}}}]})
     return repo
 
 

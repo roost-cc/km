@@ -15,7 +15,7 @@ def test_find_config_walks_up_to_nearest(tmp_path: Path) -> None:
     inner = outer / "mid" / "inner"
     inner.mkdir(parents=True)
     outer_cfg = outer / "config.yaml"
-    outer_cfg.write_text("schema: 1\n")
+    outer_cfg.write_text("schema: 2\n")
 
     assert find_config(inner) == outer_cfg
 
@@ -24,9 +24,9 @@ def test_find_config_prefers_closest_match(tmp_path: Path) -> None:
     outer = tmp_path / "outer"
     inner = outer / "mid" / "inner"
     inner.mkdir(parents=True)
-    (outer / "config.yaml").write_text("schema: 1\n")
+    (outer / "config.yaml").write_text("schema: 2\n")
     inner_cfg = inner / "config.yaml"
-    inner_cfg.write_text("schema: 1\n")
+    inner_cfg.write_text("schema: 2\n")
 
     assert find_config(inner) == inner_cfg
 
@@ -108,7 +108,7 @@ def test_validate_parses_target_and_envs(capsys) -> None:
 
 def _project(tmp_path: Path) -> Path:
     (tmp_path / "config.yaml").write_text(
-        "schema: 1\n"
+        "schema: 2\n"
         "environments: [dev, test]\n"
         "targets:\n"
         "  local:\n"
@@ -116,10 +116,13 @@ def _project(tmp_path: Path) -> Path:
         "    destinations:\n"
         "      - publisher: template_file\n"
         "        envs: [dev]\n"
+        "        mapping: mappings/template_file.yaml\n"
         "        root: ./secrets\n"
     )
     (tmp_path / "manifests").mkdir()
     (tmp_path / "manifests" / "app.yaml").write_text("service: app\n")
+    (tmp_path / "mappings").mkdir()
+    (tmp_path / "mappings" / "template_file.yaml").write_text("{}\n")
     return tmp_path
 
 

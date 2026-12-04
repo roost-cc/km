@@ -6,13 +6,18 @@ to no target). Three gates, run in order:
 
 1. **Schema**: every listed manifest parses; every ``$ref`` in it
    resolves, none is a mapping key and none is at a secret of a rotation
-   group (F-177 D3, D10); required keys present; producer/publisher
-   names resolve via the loader; per-publisher ``validate()`` checks
-   pass; no destination of the target has a ``$ref`` where its
-   publisher writes, for example under the infisical destination's
-   ``credentials:`` node (F-177 D3, :meth:`Publisher.destination_problems`).
-   When a ``$ref`` of the target in ``config.yaml`` does not resolve,
-   every such ``$ref`` is reported and nothing else is checked.
+   group (F-177 D3, D10); required keys present; producer names resolve
+   via the loader; every destination's publisher loads; in each
+   destination's mapping file every slug names a manifest, and the
+   publisher's ``validate()`` passes for the section of each manifest the
+   target lists (F-181 D3, D6); no destination of the target has a
+   ``$ref`` where its publisher writes, for example under the infisical
+   destination's ``credentials:`` node (F-177 D3,
+   :meth:`Publisher.destination_problems`).
+   When a ``$ref`` of the target in ``config.yaml`` or in the target's
+   entries of a mapping file does not resolve, every such ``$ref`` and
+   the reason the target failed are reported, and nothing else is
+   checked.
 2. **Freshness**: every rotation group's ``last_rotated`` is
    non-null and within ``max_age_days``.
 3. **Publication**: read back through every destination of the target
@@ -47,15 +52,13 @@ from typing import Any
 import yaml
 
 from km import refs
-from km.commands._manifests import manifest_refs, manifest_secrets, project_manifests
+from km.commands._manifests import located, manifest_refs, manifest_secrets, project_manifests
 from km.config import RETIRED_DIRECTORIES, LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
-from km.loader import producer_class, schema_publisher
-from km.manifest import enumerate_secret_addresses
-from km.manifest_io import load_manifest, login_errors
+from km.loader import producer_class
+from km.manifest_io import load_manifest, login_errors, publishers_error
 from km.project import Project, load_project
-from km.publishers import Publisher
 from km.publishers._discovery import (
     LoadedDestination,
     build_destinations,
@@ -81,9 +84,9 @@ class StaleRow:
 
 @dataclass
 class MissingRow:
-    """Publisher has no entry at the address the manifest declares."""
+    """Publisher has no entry at the address the mapping file declares."""
 
-    manifest_path: str  # project-relative
+    slug: str  # the manifest's slug
     local_name: str | None
     env: str
     publisher: str
@@ -94,7 +97,7 @@ class MissingRow:
 class DiffersRow:
     """Publisher has an entry but the value diverges from the manifest."""
 
-    manifest_path: str
+    slug: str  # the manifest's slug
     local_name: str | None
     env: str
     publisher: str
@@ -142,20 +145,6 @@ class ValidateResult:
 # ---------- schema gate ----------
 
 
-def _schema_publisher(
-    name: str,
-    project: Project,
-    cfg: LoadedConfig,
-    publishers: Mapping[str, Publisher] | None,
-) -> Publisher | None:
-    """The target's instance for ``name`` if it has one, else a
-    configuration-less instance (None if the class needs configuration).
-    Raises when the name does not resolve."""
-    if publishers and name in publishers:
-        return publishers[name]
-    return schema_publisher(name, project, cfg)
-
-
 def _rotated_ref_errors(file: refs.File, loc: str) -> list[str]:
     """F-177 D3: one error for each secret of a rotation group that has a
     ``$ref`` at it or on its path, because `km rotate` writes the secret
@@ -189,15 +178,13 @@ def _validate_file(
     path: Path,
     project: Project,
     cfg: LoadedConfig,
-    publishers: Mapping[str, Publisher] | None = None,
 ) -> tuple[list[str], dict | None]:
-    """Schema-check one manifest. Returns (errors, parsed_or_None).
+    """Schema-check the manifest at ``path``. Returns (errors, parsed_or_None).
 
     ``parsed`` is None when the file failed to parse as a yaml mapping;
-    callers skip freshness/publication for those files. ``publishers``
-    (by name) are the target's instances used for section checks; a
-    publisher the target lacks is checked when it constructs without
-    configuration, and otherwise only for resolving.
+    callers skip freshness/publication for those files. The sections
+    that say where its secrets go are in the mapping files, which
+    :func:`_validate_mapping` checks.
     """
     errors: list[str] = []
     loc = path.relative_to(project.dir).as_posix()
@@ -211,7 +198,7 @@ def _validate_file(
     except yaml.YAMLError as e:
         return [f"{path.name}: YAML parse error: {describe_error(e)}"], None
     except (FileNotFoundError, ValueError) as e:
-        return [f"{path.name}: {describe_error(e)}"], None
+        return [f"{loc}: {describe_error(e)}"], None
     if data is None:
         return [f"{path.name}: top-level must be a mapping"], None
 
@@ -223,56 +210,25 @@ def _validate_file(
         errors.append(f"{loc}: `secrets:` must be a mapping")
         secrets = {}
 
-    publishers_block = data.get("publishers")
-    if publishers_block is not None and not isinstance(publishers_block, dict):
-        errors.append(f"{loc}: `publishers:` must be a mapping")
-        publishers_block = {}
-    publishers_block = publishers_block or {}
-
     for k, v in secrets.items():
         if v is not None and not isinstance(v, (str, int, float, bool)):
             errors.append(f"{loc}: secrets['{k}']: value must be a scalar (got {type(v).__name__})")
 
-    for pub_name, section in publishers_block.items():
-        if not isinstance(pub_name, str) or not pub_name:
-            errors.append(f"{loc}: publishers key must be a non-empty string (got {pub_name!r})")
-            continue
-        try:
-            publisher = _schema_publisher(pub_name, project, cfg, publishers)
-        except Exception as err:  # noqa: BLE001
-            errors.append(f"{loc}: publisher {pub_name!r}: {describe_error(err)}")
-            continue
-        if publisher is None:
-            continue
-        errors.extend(publisher.validate(manifest_path=path, section=section, secrets=secrets))
-
-    try:
-        addresses = enumerate_secret_addresses(data, file_label=loc)
-    except ValueError as e:
-        errors.append(describe_error(e))
-        addresses = []
-
-    if secrets:
-        for local_name, _ipath, _env in addresses:
-            if local_name not in secrets:
-                errors.append(f"{loc}: infisical entry for '{local_name}' has no matching secret")
-
     rotation = data.get("rotation")
     if rotation is None:
-        if data.get("secrets") or data.get("publishers"):
+        if data.get("secrets"):
             errors.append(
-                f"{loc}: login-only manifests must omit `secrets:` and "
-                "`publishers:` (no `rotation:` block declared)"
+                f"{loc}: login-only manifests must omit `secrets:` (no `rotation:` block declared)"
             )
         return errors, data
     if not isinstance(rotation, dict):
         errors.append(f"{loc}: `rotation:` must be a mapping")
         return errors, data
 
-    if not data.get("publishers") and not data.get("secrets"):
+    if not data.get("secrets"):
         errors.append(
-            f"{loc}: `rotation:` declared but neither `secrets:` nor "
-            "`publishers:` — interactive rotation has nothing to rotate"
+            f"{loc}: `rotation:` declared but no `secrets:` — interactive rotation "
+            "has nothing to rotate"
         )
 
     runbook = rotation.get("runbook")
@@ -294,34 +250,6 @@ def _validate_file(
         groups = groups_raw
 
     grouped_names: set[str] = set()
-    declared_in_publisher: set[str] = set()
-    for section in (publishers_block or {}).values():
-        # template_file shape: list of {template, output, envs} specs.
-        if isinstance(section, list):
-            for spec in section:
-                if not isinstance(spec, dict):
-                    continue
-                spec_envs = spec.get("envs")
-                if not isinstance(spec_envs, dict):
-                    continue
-                for body in spec_envs.values():
-                    if not isinstance(body, dict):
-                        continue
-                    for name in body.keys():
-                        if isinstance(name, str):
-                            declared_in_publisher.add(name)
-            continue
-        if not isinstance(section, dict):
-            continue
-        for sub_key, env_map in section.items():
-            if isinstance(sub_key, str) and sub_key.startswith("_"):
-                continue
-            if not isinstance(env_map, dict):
-                continue
-            for name in env_map.keys():
-                if isinstance(name, str):
-                    declared_in_publisher.add(name)
-
     for gname, g in groups.items():
         if not isinstance(g, dict) or not g:
             errors.append(f"{loc}: group '{gname}' is not a non-empty mapping")
@@ -374,13 +302,48 @@ def _validate_file(
             if sname in grouped_names:
                 errors.append(f"{loc}: secret '{sname}' appears in multiple groups")
             grouped_names.add(sname)
-            if secrets and sname not in secrets and sname not in declared_in_publisher:
-                errors.append(
-                    f"{loc}: group '{gname}' references '{sname}' which is in neither "
-                    "secrets nor publishers"
-                )
+            if secrets and sname not in secrets:
+                errors.append(f"{loc}: group '{gname}' references '{sname}', not in `secrets:`")
 
     return errors, data
+
+
+def _validate_mapping(
+    ld: LoadedDestination, manifests: Mapping[str, Path], parsed: Mapping[str, dict]
+) -> tuple[list[str], set[str]]:
+    """Schema-check the entries of a destination's mapping file (F-181 D3,
+    D6). Returns ``(errors, slugs)``: an entry whose slug names no
+    manifest of the project (``manifests``) is an error, so is an entry
+    for a manifest of the target with no ``secrets:``, and the publisher's
+    :meth:`Publisher.validate` checks the section of each manifest of the
+    target that parsed (``parsed``, slug → data), with that manifest's
+    ``secrets:``. ``slugs`` names the manifests whose
+    section has an error. Each message starts ``<mapping file>: <slug>:``
+    (:func:`located`)."""
+    mapping = ld.destination.mapping
+    errors = [
+        f"{mapping.file}: {s}: names no manifest" for s in mapping.slugs if s not in manifests
+    ]
+    bad: set[str] = set()
+    if ld.publisher is None:
+        return errors, bad
+    pairs = ((slug, manifest_secrets(data)) for slug, data in parsed.items())
+    for ref in manifest_refs(ld.destination, pairs):
+        # A section says where secrets go, so a manifest with none has no
+        # section; a publisher reads empty `secrets` as not known.
+        none = [] if ref.secrets else ["the manifest has no `secrets:`, so it has no section"]
+        found = located(
+            mapping.file,
+            ref.slug,
+            [
+                *none,
+                *ld.publisher.validate(slug=ref.slug, section=ref.section, secrets=ref.secrets),
+            ],
+        )
+        if found:
+            errors.extend(found)
+            bad.add(ref.slug)
+    return errors, bad
 
 
 # ---------- freshness gate ----------
@@ -440,7 +403,6 @@ def _check_freshness(parsed: dict, manifest_path: Path, project_dir: Path) -> li
 
 def _check_publication(
     parsed_per_file: dict[str, tuple[Path, dict]],
-    project: Project,
     loaded: list[LoadedDestination],
     envs: list[str],
 ) -> tuple[list[MissingRow], list[DiffersRow], list[StoreOnlyRow], list[str]]:
@@ -458,7 +420,7 @@ def _check_publication(
     store_only: list[StoreOnlyRow] = []
     reach_errors: list[str] = []
 
-    triples = [(fp, parsed, manifest_secrets(parsed)) for fp, parsed in parsed_per_file.values()]
+    pairs = [(slug, manifest_secrets(parsed)) for slug, (_fp, parsed) in parsed_per_file.items()]
 
     for ld in loaded:
         dest, publisher = ld.destination, ld.publisher
@@ -468,7 +430,7 @@ def _check_publication(
                 f"{ld.error}"
             )
             continue
-        refs = manifest_refs(dest.publisher, triples)
+        refs = manifest_refs(dest, pairs)
         # Read every accepted env back, claimed by a manifest or not: a
         # store can hold strays in an env no manifest publishes to.
         dest_envs = [e for e in envs if e in dest.envs]
@@ -492,16 +454,11 @@ def _check_publication(
                         )
                     )
                     continue
-                rel = ""
-                if row.manifest_path is not None:
-                    try:
-                        rel = row.manifest_path.relative_to(project.dir).as_posix()
-                    except ValueError:
-                        rel = str(row.manifest_path)
+                slug = row.slug or ""
                 if row.state == "differs":
                     differs.append(
                         DiffersRow(
-                            manifest_path=rel,
+                            slug=slug,
                             local_name=row.local_name,
                             env=env,
                             publisher=dest.publisher,
@@ -513,7 +470,7 @@ def _check_publication(
                 else:
                     missing.append(
                         MissingRow(
-                            manifest_path=rel,
+                            slug=slug,
                             local_name=row.local_name,
                             env=env,
                             publisher=dest.publisher,
@@ -566,7 +523,7 @@ def _render_human(result: ValidateResult, *, verbose: bool) -> str:
 
     # publication — one line per issue, sorted by (manifest, secret, env).
     def _sort_key(row: Any) -> tuple[str, str, str]:
-        return (row.manifest_path, row.local_name or "", row.env)
+        return (row.slug, row.local_name or "", row.env)
 
     if result.publication_errors or result.missing or result.differs or result.store_only:
         if result.publication_errors:
@@ -577,14 +534,14 @@ def _render_human(result: ValidateResult, *, verbose: bool) -> str:
             lines.append(f"publication  {len(result.missing)} missing")
             for m in sorted(result.missing, key=_sort_key):
                 lines.append(
-                    f"  {m.manifest_path}  secrets[{m.local_name!r}]  env={m.env}  "
+                    f"  {m.slug}  secrets[{m.local_name!r}]  env={m.env}  "
                     f"publisher={m.publisher}  {m.store_address}"
                 )
         if result.differs:
             lines.append(f"publication  {len(result.differs)} differs")
             for d in sorted(result.differs, key=_sort_key):
                 base = (
-                    f"  {d.manifest_path}  secrets[{d.local_name!r}]  env={d.env}  "
+                    f"  {d.slug}  secrets[{d.local_name!r}]  env={d.env}  "
                     f"publisher={d.publisher}  {d.store_address}"
                 )
                 if verbose:
@@ -656,7 +613,7 @@ def _render_json(result: ValidateResult) -> str:
             ),
             "missing": [
                 {
-                    "manifest": m.manifest_path,
+                    "manifest": m.slug,
                     "local_name": m.local_name,
                     "env": m.env,
                     "publisher": m.publisher,
@@ -666,7 +623,7 @@ def _render_json(result: ValidateResult) -> str:
             ],
             "differs": [
                 {
-                    "manifest": d.manifest_path,
+                    "manifest": d.slug,
                     "local_name": d.local_name,
                     "env": d.env,
                     "publisher": d.publisher,
@@ -720,6 +677,17 @@ def run(args: argparse.Namespace) -> int:
         )
         if config_errors:
             result.schema_errors[cfg.path.name] = [f"{cfg.path.name}: {e}" for e in config_errors]
+        # And every `$ref` problem of the target's mapping files.
+        for file, found in cfg.mapping_problems.get(target_name, {}).items():
+            result.schema_errors[file] = [f"{file}: {e}" for e in found]
+        if result.schema_errors:
+            # The reason the target failed, unless a line above says it.
+            reason = cfg.unresolved[target_name]
+            if reason not in config_errors:
+                result.schema_errors[cfg.path.name] = [
+                    f"{cfg.path.name}: target {target_name!r}: {reason}",
+                    *result.schema_errors.get(cfg.path.name, []),
+                ]
             return _report(result, args)
     target_cfg = cfg.target(target_name)
     result.envs = cfg.select_envs(target_name, list(getattr(args, "envs", None) or []))
@@ -734,16 +702,13 @@ def run(args: argparse.Namespace) -> int:
     # schema gate can use the target's instances for section checks.
     loaded = build_destinations(cfg, project, target_name)
     try:
-        by_name: dict[str, Publisher] = {}
         destination_errors: list[str] = []
         for ld in loaded:
-            if ld.publisher is not None:
-                by_name.setdefault(ld.destination.publisher, ld.publisher)
-                destination_errors.extend(
-                    f"{cfg.path.name}: target {target_name!r} destination "
-                    f"{ld.destination.label}: {e}"
-                    for e in ld.publisher.destination_problems()
-                )
+            problems = [ld.error] if ld.publisher is None else ld.publisher.destination_problems()
+            destination_errors.extend(
+                f"{cfg.path.name}: target {target_name!r} destination {ld.destination.label}: {e}"
+                for e in problems
+            )
         if destination_errors:
             result.schema_errors[cfg.path.name] = destination_errors
 
@@ -756,18 +721,31 @@ def run(args: argparse.Namespace) -> int:
                     f"{move.format(manifests=cfg.directories.manifests)} and delete {name}/"
                 ]
 
-        parsed_per_file: dict[str, tuple[Path, dict]] = {}
+        by_slug: dict[str, dict] = {}  # each listed manifest that parsed
+        bad: set[str] = set()  # slugs with a schema error, in the manifest or its sections
         for slug, fp in files.items():
             rel = fp.relative_to(project.dir).as_posix()
-            errors, parsed = _validate_file(fp, project, cfg=cfg, publishers=by_name)
+            errors, data = _validate_file(fp, project, cfg=cfg)
             if errors:
                 result.schema_errors[rel] = errors
-            if parsed is not None and not errors:
-                parsed_per_file[slug] = (fp, parsed)
+                bad.add(slug)
+            if data is not None:
+                by_slug[slug] = data
+        # The sections, by mapping file: a file that two destinations name
+        # reports each message once.
+        for ld in loaded:
+            errors, bad_sections = _validate_mapping(ld, all_files, by_slug)
+            bad |= bad_sections
+            reported = result.schema_errors.get(ld.destination.mapping.file, [])
+            new = [e for e in dict.fromkeys(errors) if e not in reported]
+            if new:
+                result.schema_errors[ld.destination.mapping.file] = [*reported, *new]
+        parsed_per_file = {s: (files[s], d) for s, d in by_slug.items() if s not in bad}
         # A manifest no target lists (a login-only one) is still read by
         # `km login`, `km mfa` and a `$ref` to its `login:`: its `login:`
-        # and `notes:` are checked whichever target is validated. Only
-        # they are read: a `$ref` elsewhere in it is for another target.
+        # and `notes:` are checked whichever target is validated, and so
+        # is a `publishers:` key (F-181 D6). Only they are read: a `$ref`
+        # elsewhere in it is for another target.
         for slug, fp in all_files.items():
             if slug not in unlisted:
                 continue
@@ -776,8 +754,8 @@ def run(args: argparse.Namespace) -> int:
             try:
                 data = file.written()
                 if isinstance(data, dict):
-                    skip = [refs.join_pointer((str(k),)) for k in data if k != "notes"]
-                    problems = file.problems(skip=skip)
+                    problems = file.problems(only=["notes"])
+                    moved = publishers_error(file)
             except yaml.YAMLError as e:
                 result.schema_errors[rel] = [f"{rel}: YAML parse error: {describe_error(e)}"]
                 continue
@@ -788,6 +766,8 @@ def run(args: argparse.Namespace) -> int:
                 result.schema_errors[rel] = [f"{rel}: top-level must be a mapping"]
                 continue
             errors = [f"{rel}: {e}" for e in [*problems, *login_errors(file)]]
+            if moved:  # as `load_manifest` reports it for a listed manifest
+                errors.append(f"{rel}: {describe_error(ValueError(moved))}")
             if errors:
                 result.schema_errors[rel] = errors
 
@@ -796,9 +776,7 @@ def run(args: argparse.Namespace) -> int:
             for fp, parsed in parsed_per_file.values():
                 result.stale.extend(_check_freshness(parsed, fp, project.dir))
 
-            missing, differs, store_only, reach = _check_publication(
-                parsed_per_file, project, loaded, envs
-            )
+            missing, differs, store_only, reach = _check_publication(parsed_per_file, loaded, envs)
             result.missing.extend(missing)
             result.differs.extend(differs)
             result.store_only.extend(store_only)

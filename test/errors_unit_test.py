@@ -17,7 +17,7 @@ from _malformed_yaml import SECRET as _YAML_SECRET
 from _malformed_yaml import SHAPES as _SHAPES
 
 import km
-from km import config, logins, manifest, manifest_io, refs
+from km import config, logins, manifest_io, refs
 from km.errors import YAMLLoadError, describe_error, load_yaml
 from km.publishers import postgresql, yaml_file
 
@@ -105,7 +105,6 @@ def test_load_yaml_passes_a_yaml_error_unchanged(lib):
 _LOAD_SITES = {
     "config.load": config.load,
     "logins.load": lambda path: logins.load(refs.Loader(path.parent), path.parent, path.stem),
-    "manifest.read_manifest": lambda path: manifest.read_manifest(refs.Loader(path.parent), path),
     "manifest_io.load_manifest": lambda path: manifest_io.load_manifest(
         refs.Loader(path.parent), path
     ),

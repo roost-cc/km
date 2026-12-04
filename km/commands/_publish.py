@@ -52,7 +52,7 @@ import yaml
 
 from km import refs
 from km.commands._manifests import manifest_refs, manifest_secrets, project_manifests
-from km.config import LoadedConfig, resolve_config_path
+from km.config import Destination, LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
 from km.loader import load_producer
@@ -108,7 +108,7 @@ def _group_of(parsed: Mapping[str, Any]) -> dict[str, tuple[str, dict]]:
     return out
 
 
-def _load_manifests(
+def _read_target_manifests(
     project: Project,
     cfg: LoadedConfig,
     slugs: tuple[str, ...],
@@ -141,16 +141,14 @@ def _load_manifests(
     return out, errors
 
 
-def _published_by_target(m: _Manifest, publisher_names: set[str]) -> bool:
-    block = m.parsed.get("publishers")
-    if not isinstance(block, dict):
-        return False
-    return any(name in publisher_names and section is not None for name, section in block.items())
+def _published_by_target(m: _Manifest, destinations: list[Destination]) -> bool:
+    """Whether a destination's mapping file has a section for ``m``."""
+    return any(manifest_refs(d, [(m.slug, m.secrets)]) for d in destinations)
 
 
 def _plan_mints(
     manifests: list[_Manifest],
-    publisher_names: set[str],
+    destinations: list[Destination],
     selection: Selection | None = None,
     provided: set[tuple[Path, str]] | frozenset = frozenset(),
 ) -> tuple[list[_Mint], list[str]]:
@@ -163,7 +161,7 @@ def _plan_mints(
     mints: list[_Mint] = []
     errors: list[str] = []
     for m in manifests:
-        if not _published_by_target(m, publisher_names):
+        if not _published_by_target(m, destinations):
             continue
         if selection is not None and m.slug not in selection:
             continue
@@ -247,12 +245,12 @@ def _mint(mint: _Mint, project: Project, cfg: LoadedConfig, *, dry_run: bool) ->
     return None
 
 
-def _reload(manifests: list[_Manifest], cfg: LoadedConfig) -> dict[Path, set[str]]:
+def _reload(manifests: list[_Manifest], cfg: LoadedConfig) -> dict[str, set[str]]:
     """Read the run's manifests again through the project's loader and
-    take their new secrets; return manifest path → the names that
+    take their new secrets; return manifest slug → the names that
     changed. A file that an ensure wrote through the loader is read
     again; a ``$ref`` into it is followed again."""
-    out: dict[Path, set[str]] = {}
+    out: dict[str, set[str]] = {}
     for m in manifests:
         secrets = manifest_secrets(load_manifest(cfg.loader, m.path) or {})
         changed = {
@@ -262,7 +260,7 @@ def _reload(manifests: list[_Manifest], cfg: LoadedConfig) -> dict[Path, set[str
             # In place: the run's ManifestRefs hold this dict.
             m.secrets.clear()
             m.secrets.update(secrets)
-            out[m.path] = changed
+            out[m.slug] = changed
     return out
 
 
@@ -275,7 +273,7 @@ def run(args: argparse.Namespace) -> int:
     envs = cfg.select_envs(target_name, list(args.envs or []))
     dry_run = not args.execute
 
-    manifests, errors = _load_manifests(project, cfg, target_cfg.manifests)
+    manifests, errors = _read_target_manifests(project, cfg, target_cfg.manifests)
     unlisted = set(project_manifests(project, cfg)) - set(target_cfg.manifests)
     if errors:
         for e in errors:
@@ -309,9 +307,8 @@ def run(args: argparse.Namespace) -> int:
                 sys.stderr.write(f"error: {e}\n")
             return 2
 
-        publisher_names = {d.publisher for d in destinations}
         provided = {p for ld in loaded if ld.publisher for p in ld.publisher.provides()}
-        mints, errors = _plan_mints(manifests, publisher_names, selection, provided)
+        mints, errors = _plan_mints(manifests, destinations, selection, provided)
         if errors:
             for e in errors:
                 sys.stderr.write(f"error: {e}\n")
@@ -326,20 +323,20 @@ def run(args: argparse.Namespace) -> int:
                 return 1
 
         totals = {"written": 0, "skipped": 0, "failed": 0, "created": 0}
-        triples = [(m.path, m.parsed, m.secrets) for m in manifests]
-        selected_names: dict[Path, set[str] | None] = {
-            m.path: (None if selection is None else selection[m.slug]) for m in manifests
+        pairs = [(m.slug, m.secrets) for m in manifests]
+        selected_names: dict[str, set[str] | None] = {
+            m.slug: (None if selection is None else selection[m.slug]) for m in manifests
         }
         # (destination position, names) for each set of secrets that changed
         # with an ensure: the destinations before it published without them.
-        recorded: list[tuple[int, dict[Path, set[str]]]] = []
+        recorded: list[tuple[int, dict[str, set[str]]]] = []
 
         def drive(
-            ld: LoadedDestination, names_for: Mapping[Path, set[str] | None], *, ensure: bool
+            ld: LoadedDestination, names_for: Mapping[str, set[str] | None], *, ensure: bool
         ) -> None:
             dest, pub = ld.destination, ld.publisher
             assert pub is not None
-            refs = [r for r in manifest_refs(dest.publisher, triples) if r.path in names_for]
+            refs = [r for r in manifest_refs(dest, pairs) if r.slug in names_for]
             dest_envs: list[str] = []
             for ref in refs:
                 for e in destination_envs(pub, dest, envs, ref.section):
@@ -374,17 +371,16 @@ def run(args: argparse.Namespace) -> int:
                 for ref in env_refs:
                     try:
                         result = pub.publish(
-                            manifest_path=ref.path,
+                            slug=ref.slug,
                             env=env,
                             secrets=ref.secrets,
                             section=ref.section,
                             dry_run=dry_run,
-                            names=names_for[ref.path],
+                            names=names_for[ref.slug],
                         )
                     except Exception as err:  # noqa: BLE001
-                        rel = ref.path.relative_to(project.dir).as_posix()
                         sys.stderr.write(
-                            f"  ERROR publish failed for {rel}: {describe_error(err)}\n"
+                            f"  ERROR publish failed for {ref.slug}: {describe_error(err)}\n"
                         )
                         failed += 1
                         continue

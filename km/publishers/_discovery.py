@@ -69,8 +69,8 @@ def destination_envs(
     """The envs to drive ``publisher`` with for one manifest section.
 
     The selected envs the destination accepts, narrowed to those the
-    manifest declares for the publisher. A publisher with no notion of
-    an environment runs once, with the first accepted env.
+    manifest's section in the mapping file declares. A publisher with no
+    notion of an environment runs once, with the first accepted env.
     """
     accepted = [e for e in selected if e in destination.envs]
     if not publisher.env_partitioned:

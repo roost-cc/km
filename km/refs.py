@@ -258,20 +258,24 @@ class File:
             return keys, self.written()
         return keys, load_yaml(yaml.SafeLoader("").construct_document, root)
 
-    def problems(self, skip: Iterable[str] = ()) -> list[str]:
+    def problems(self, skip: Iterable[str] = (), only: Iterable[str] | None = None) -> list[str]:
         """One message for each ``$ref`` of the file that km refuses or
         cannot read, each naming the file and the pointer; the
         ``km validate`` check of F-177 D3 and D10. Each ``$ref`` that a
         reference reads through, also in another file, is checked on its
         own (:meth:`read_each`). A ``$ref`` used as a
         mapping key is refused: a ``$ref`` is a value. Nodes at or under a
-        pointer in ``skip`` are not checked. The file's own load errors
-        propagate as in :meth:`written`.
+        pointer in ``skip`` are not checked, and when ``only`` is given,
+        nor are the nodes under a top-level key not in ``only``. The file's
+        own load errors propagate as in :meth:`written`.
 
         PyYAML cannot load a mapping used as a key. So the other references
         are checked on :meth:`unkeyed`."""
         keys, data = self._unkeyed()
         skipped = {tuple(JsonPointer(p).parts) for p in skip}
+        if only is not None and isinstance(data, Mapping):
+            kept = set(only)
+            skipped |= {(str(k),) for k in data if k not in kept}
         out = [
             f"`{self.label}#{join_pointer(parts)}` has a `$ref` as a key; a `$ref` is a value"
             for parts in keys

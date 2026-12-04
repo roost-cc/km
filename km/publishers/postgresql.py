@@ -1,7 +1,7 @@
 """PostgreSQL publisher — sets database user passwords via ``ALTER USER``.
 
 For each ``(env, local_name, pg_user)`` declared in a manifest's
-``publishers.postgresql:`` section, the publisher connects with the
+section of the destination's mapping file, the publisher connects with the
 env's admin credentials and executes::
 
     ALTER USER "<pg_user>" WITH PASSWORD '<secret_value>';
@@ -10,14 +10,14 @@ via ``psycopg.sql.Identifier`` / ``psycopg.sql.Literal`` so identifiers
 and values are escaped by the driver — no string interpolation into
 SQL.
 
-Manifest section shape (env-parent)::
+Section shape (env-parent), under the manifest's slug::
 
-    publishers:
-      postgresql:
-        dev:
-          synapse_password: synapse           # local_name: pg_user
-          infisical_password: infisical
-          assistant_password: assistant
+    # mappings/postgresql.yaml
+    postgres-roles:
+      dev:
+        synapse_password: synapse           # local_name: pg_user
+        infisical_password: infisical
+        assistant_password: assistant
 
 Destination configuration (env-keyed admin connection params)::
 
@@ -208,39 +208,33 @@ class PostgresqlPublisher(Publisher):
     def validate(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         section: Mapping[str, Any],
         secrets: Mapping[str, Any] | None = None,
     ) -> list[str]:
-        loc = str(manifest_path)
         errors: list[str] = []
         if not isinstance(section, Mapping):
-            return [f"{loc}: `publishers.postgresql` must be a mapping"]
+            return ["must be a mapping"]
         for key, value in section.items():
             if isinstance(key, str) and key.startswith("_"):
                 continue  # reserved meta keys (none today)
             if not isinstance(key, str) or not key:
-                errors.append(
-                    f"{loc}: publishers.postgresql key must be a non-empty env name (got {key!r})"
-                )
+                errors.append(f"key must be a non-empty env name (got {key!r})")
                 continue
             env_name = key
             if not isinstance(value, Mapping):
-                errors.append(
-                    f"{loc}: publishers.postgresql[{env_name!r}] must be a "
-                    f"mapping of local_name → postgres_username"
-                )
+                errors.append(f"[{env_name!r}] must be a mapping of local_name → postgres_username")
                 continue
             for local_name, pg_user in value.items():
                 if not isinstance(local_name, str) or not local_name:
                     errors.append(
-                        f"{loc}: publishers.postgresql[{env_name!r}] key must "
+                        f"[{env_name!r}] key must "
                         f"be a non-empty local secret name (got {local_name!r})"
                     )
                     continue
                 if not isinstance(pg_user, str) or not pg_user:
                     errors.append(
-                        f"{loc}: publishers.postgresql[{env_name!r}][{local_name!r}]: "
+                        f"[{env_name!r}][{local_name!r}]: "
                         f"postgres username must be a non-empty string "
                         f"(got {pg_user!r})"
                     )
@@ -305,7 +299,7 @@ class PostgresqlPublisher(Publisher):
     def publish(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         env: str,
         secrets: Mapping[str, str],
         section: Mapping[str, Any],
@@ -319,7 +313,6 @@ class PostgresqlPublisher(Publisher):
         ok = 0
         skipped = 0
         fail = 0
-        manifest_label = manifest_path.name
 
         for local_name, pg_user in env_map.items():
             if not isinstance(local_name, str) or not isinstance(pg_user, str):
@@ -328,14 +321,14 @@ class PostgresqlPublisher(Publisher):
                 continue
             if local_name not in secrets:
                 sys.stderr.write(
-                    f"  {manifest_label}: postgresql entry for {local_name!r} "
+                    f"  {slug}: postgresql entry for {local_name!r} "
                     "has no matching secret; skipped\n"
                 )
                 skipped += 1
                 continue
             value = secrets[local_name]
             if value is None or value == "":
-                sys.stderr.write(f"  {manifest_label}: secret {local_name!r} is empty; skipped\n")
+                sys.stderr.write(f"  {slug}: secret {local_name!r} is empty; skipped\n")
                 skipped += 1
                 continue
             value_str = str(value)
@@ -404,7 +397,7 @@ class PostgresqlPublisher(Publisher):
                     entries.append(
                         CollectedEntry(
                             state="manifest_only",
-                            manifest_path=ref.path,
+                            slug=ref.slug,
                             local_name=local_name,
                             store_address=address,
                             value=manifest_value_str,
@@ -418,7 +411,7 @@ class PostgresqlPublisher(Publisher):
                     entries.append(
                         CollectedEntry(
                             state="manifest_only",
-                            manifest_path=ref.path,
+                            slug=ref.slug,
                             local_name=local_name,
                             store_address=address,
                             value=manifest_value_str,
@@ -439,7 +432,7 @@ class PostgresqlPublisher(Publisher):
                     entries.append(
                         CollectedEntry(
                             state="same",
-                            manifest_path=ref.path,
+                            slug=ref.slug,
                             local_name=local_name,
                             store_address=address,
                             value=manifest_value_str,
@@ -451,7 +444,7 @@ class PostgresqlPublisher(Publisher):
                         entries.append(
                             CollectedEntry(
                                 state="differs",
-                                manifest_path=ref.path,
+                                slug=ref.slug,
                                 local_name=local_name,
                                 store_address=address,
                                 value="(unknown — postgres can't read passwords)",

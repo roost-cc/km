@@ -710,27 +710,24 @@ class InfisicalPublisher(Publisher):
     def validate(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         section: Mapping[str, Any],
         secrets: Mapping[str, Any] | None = None,
     ) -> list[str]:
-        loc = str(manifest_path)
         errors: list[str] = []
         if not isinstance(section, Mapping):
-            return [f"{loc}: `publishers.infisical` must be a mapping"]
+            return ["must be a mapping"]
         for key, value in section.items():
             if isinstance(key, str) and key.startswith("_"):
                 # Reserved meta keys (none defined today). Silently skip.
                 continue
             if not isinstance(key, str) or not key:
-                errors.append(
-                    f"{loc}: publishers.infisical key must be a non-empty env name (got {key!r})"
-                )
+                errors.append(f"key must be a non-empty env name (got {key!r})")
                 continue
             env_name = key
             if not isinstance(value, Mapping):
                 errors.append(
-                    f"{loc}: publishers.infisical[{env_name!r}] must be a mapping of "
+                    f"[{env_name!r}] must be a mapping of "
                     f"local_name → infisical_path (got {type(value).__name__}). "
                     "The supported shape is env-parent — list every secret "
                     "under every env it should exist in, repeating as needed."
@@ -739,15 +736,18 @@ class InfisicalPublisher(Publisher):
             for local_name, ipath in value.items():
                 if not isinstance(local_name, str) or not local_name:
                     errors.append(
-                        f"{loc}: publishers.infisical[{env_name!r}] key must be a "
+                        f"[{env_name!r}] key must be a "
                         f"non-empty local secret name (got {local_name!r})"
                     )
                     continue
                 if not isinstance(ipath, str) or not ipath.startswith("/"):
                     errors.append(
-                        f"{loc}: publishers.infisical[{env_name!r}][{local_name!r}]: "
+                        f"[{env_name!r}][{local_name!r}]: "
                         f"path must be a string starting with '/' (got {ipath!r})"
                     )
+                # A glob key names the secrets it matches, possibly none.
+                if secrets and "*" not in local_name and local_name not in secrets:
+                    errors.append(f"[{env_name!r}][{local_name!r}]: names no secret in `secrets:`")
         return errors
 
     # --- publish ---
@@ -755,7 +755,7 @@ class InfisicalPublisher(Publisher):
     def publish(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         env: str,
         secrets: Mapping[str, str],
         section: Mapping[str, Any],
@@ -769,21 +769,20 @@ class InfisicalPublisher(Publisher):
         ok = 0
         skipped = 0
         fail = 0
-        manifest_label = manifest_path.name
 
         for local_name, full_path in _resolve_addresses(env_map, secrets.keys()):
             if names is not None and local_name not in names:
                 continue
             if local_name not in secrets:
                 sys.stderr.write(
-                    f"  {manifest_label}: infisical entry for '{local_name}' "
+                    f"  {slug}: infisical entry for '{local_name}' "
                     "has no matching secret; skipped\n"
                 )
                 skipped += 1
                 continue
             value = secrets[local_name]
             if value is None or value == "":
-                sys.stderr.write(f"  {manifest_label}: secret '{local_name}' is empty; skipped\n")
+                sys.stderr.write(f"  {slug}: secret '{local_name}' is empty; skipped\n")
                 skipped += 1
                 continue
             secret_name, folder = _split_full_path(full_path)
@@ -809,7 +808,7 @@ class InfisicalPublisher(Publisher):
     def unpublish(
         self,
         *,
-        manifest_path: Path,
+        slug: str,
         section: Mapping[str, Any],
         names: list[str],
         envs: list[str] | None = None,
@@ -881,7 +880,7 @@ class InfisicalPublisher(Publisher):
                         entries.append(
                             CollectedEntry(
                                 state="same",
-                                manifest_path=ref.path,
+                                slug=ref.slug,
                                 local_name=local_name,
                                 store_address=full_path,
                                 value=runtime_value,
@@ -891,7 +890,7 @@ class InfisicalPublisher(Publisher):
                         entries.append(
                             CollectedEntry(
                                 state="same",
-                                manifest_path=ref.path,
+                                slug=ref.slug,
                                 local_name=local_name,
                                 store_address=full_path,
                                 value=runtime_value,
@@ -901,7 +900,7 @@ class InfisicalPublisher(Publisher):
                         entries.append(
                             CollectedEntry(
                                 state="differs",
-                                manifest_path=ref.path,
+                                slug=ref.slug,
                                 local_name=local_name,
                                 store_address=full_path,
                                 value=runtime_value,
@@ -912,7 +911,7 @@ class InfisicalPublisher(Publisher):
                     entries.append(
                         CollectedEntry(
                             state="manifest_only",
-                            manifest_path=ref.path,
+                            slug=ref.slug,
                             local_name=local_name,
                             store_address=full_path,
                             value=manifest_value_str or "",
@@ -927,7 +926,7 @@ class InfisicalPublisher(Publisher):
             entries.append(
                 CollectedEntry(
                     state="store_only",
-                    manifest_path=None,
+                    slug=None,
                     local_name=None,
                     store_address=store_address,
                     value=runtime_value,
