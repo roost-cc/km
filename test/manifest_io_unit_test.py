@@ -208,6 +208,8 @@ def test_load_manifest_expands_its_own_values_and_not_those_read_through_a_ref(
         ),
         ("publishers: {}\n", "`mappings/<publisher>.yaml`"),
         ("publishers: [infisical]\n", "`mappings/<publisher>.yaml`"),
+        # The block is a `$ref`: its keys are not publisher names.
+        ("publishers: {$ref: '../shared.yaml#/publishers'}\n", "`mappings/<publisher>.yaml`"),
     ],
 )
 def test_load_manifest_refuses_a_publishers_key_naming_its_mapping_files(

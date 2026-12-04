@@ -850,16 +850,23 @@ def test_validate_reports_each_broken_ref_in_unlisted_login(
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "files"),
     [
-        "service: z\nlogin: {url: x}\npublishers:\n  template_file: []\n",
-        "{$ref: '../shared/z.yaml'}\n",
+        (
+            "service: z\nlogin: {url: x}\npublishers:\n  template_file: []\n",
+            "`mappings/template_file.yaml`",
+        ),
+        ("{$ref: '../shared/z.yaml'}\n", "`mappings/template_file.yaml`"),
+        (
+            "service: z\nlogin: {url: x}\npublishers: {$ref: '../shared/z.yaml#/publishers'}\n",
+            "`mappings/<publisher>.yaml`",
+        ),
     ],
-    ids=["as-written", "through-a-whole-file-ref"],
+    ids=["as-written", "through-a-whole-file-ref", "block-is-a-ref"],
 )
 @pytest.mark.parametrize("listed", [False, True], ids=["unlisted", "listed"])
 def test_validate_reports_publishers_in_a_manifest_no_target_lists(
-    tmp_path: Path, monkeypatch, capsys, body: str, listed: bool
+    tmp_path: Path, monkeypatch, capsys, body: str, files: str, listed: bool
 ) -> None:
     """F-181 D6: a `publishers:` key is an error in every manifest, with
     one message, whether the validated target lists the manifest or not."""
@@ -896,7 +903,7 @@ def test_validate_reports_publishers_in_a_manifest_no_target_lists(
     lines = [line.strip() for line in out.splitlines()]
     assert (
         "manifests/other-z.yaml: ValueError: `publishers:` is no longer read from a manifest: "
-        "move each section to `mappings/template_file.yaml` under the manifest's slug, and "
+        f"move each section to {files} under the manifest's slug, and "
         "name that file with `mapping:` on the target's destination (F-181 D3)"
     ) in lines, out
 

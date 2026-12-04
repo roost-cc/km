@@ -92,8 +92,10 @@ def publishers_error(file: refs.File) -> str | None:
 
 def _publishers_moved(block: Any) -> str:
     """The error for a manifest's ``publishers:`` key: it names the
-    mapping file of each publisher in the block (F-181 D3)."""
-    names = [n for n in block if isinstance(n, str) and n] if isinstance(block, Mapping) else []
+    mapping file of each publisher in the block (F-181 D3). A block that
+    is a ``$ref`` names no publisher, so the error names the pattern."""
+    plain = isinstance(block, Mapping) and not refs.is_ref(block)
+    names = [n for n in block if isinstance(n, str) and n] if plain else []
     files = ", ".join(f"`mappings/{n}.yaml`" for n in names) or "`mappings/<publisher>.yaml`"
     return (
         "`publishers:` is no longer read from a manifest: move each section to "
