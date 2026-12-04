@@ -1011,6 +1011,11 @@ def test_validate_reports_a_ref_at_or_above_a_key_under_credentials(
     assert "SHARED-SECRET" not in out
 
 
+# The reason that the `local` target of the tests below failed, when its
+# first destination (yaml_file) fails on its mapping file.
+_WHY_YAML_FILE = "target 'local': destinations[0]: mapping `mappings/yaml_file.yaml`"
+
+
 @pytest.mark.parametrize(
     ("mappings", "expected"),
     [
@@ -1020,15 +1025,17 @@ def test_validate_reports_a_ref_at_or_above_a_key_under_credentials(
                 "other: {$ref: '#/nope'}\n"
             },
             {
+                "config.yaml": [_WHY_YAML_FILE],
                 "mappings/yaml_file.yaml": [
                     "cannot read `mappings/yaml_file.yaml#/x/dev/k`",
                     "cannot read `mappings/yaml_file.yaml#/x/dev/j`",
-                ]
+                ],
             },
         ),
         (
             {"yaml_file": "x: {$ref: '#/nope'}\n", "template_file": "x: {$ref: '#/nope'}\n"},
             {
+                "config.yaml": [_WHY_YAML_FILE],
                 "mappings/yaml_file.yaml": ["cannot read `mappings/yaml_file.yaml#/x`"],
                 "mappings/template_file.yaml": ["cannot read `mappings/template_file.yaml#/x`"],
             },
@@ -1036,17 +1043,19 @@ def test_validate_reports_a_ref_at_or_above_a_key_under_credentials(
         (
             {"yaml_file": "? {$ref: 'a.yaml'}\n: 1\n"},
             {
+                "config.yaml": [_WHY_YAML_FILE],
                 "mappings/yaml_file.yaml": [
                     "`mappings/yaml_file.yaml#` has a `$ref` as a key; a `$ref` is a value"
-                ]
+                ],
             },
         ),
         (
             {"yaml_file": "x:\n  ? {$ref: 'a.yaml'}\n  : 1\n"},
             {
+                "config.yaml": [_WHY_YAML_FILE],
                 "mappings/yaml_file.yaml": [
                     "`mappings/yaml_file.yaml#/x` has a `$ref` as a key; a `$ref` is a value"
-                ]
+                ],
             },
         ),
     ],
@@ -1096,3 +1105,127 @@ def test_validate_reports_every_broken_ref_of_a_mapping_file(
         for message, line in zip(messages, reported[file], strict=True):
             assert line.startswith(f"{file}: ") and message in line, out
     assert "#/other" not in out
+
+
+_BROKEN_W = "w: {$ref: '#/nope'}\n"  # a broken `$ref` in the entry of listed slug `w`
+_WHOLE_FILE = "km does not follow a `$ref` that is the whole mapping file"
+_Y = "mappings/yaml_file.yaml"
+_T = "mappings/template_file.yaml"
+
+
+@pytest.mark.parametrize(
+    ("mapping", "files", "config_extra", "why", "config_lines", "reported"),
+    [
+        (None, {}, "", "`mapping:` is required", 1, [_T]),
+        ("../outside.yaml", {}, "", "mapping `../outside.yaml`", 1, [_T]),
+        (_Y, {_Y: "x:\n" + _BROKEN_W}, "", "x: the section is null", 1, [_Y, _T]),
+        (
+            _Y,
+            {_Y: "x: {dev: {k: $KM_F181_UNSET}}\n" + _BROKEN_W},
+            "",
+            "x: undefined env var(s): $KM_F181_UNSET",
+            1,
+            [_Y, _T],
+        ),
+        (_Y, {_Y: "1: {dev: {}}\n" + _BROKEN_W}, "", "manifest slug → section", 1, [_Y, _T]),
+        (_Y, {_Y: "{$ref: 'nope.yaml'}\n"}, "", _WHOLE_FILE, 1, [_T]),
+        (_Y, {_Y: "$ref: real.yaml\nx: {dev: {}}\n"}, "", _WHOLE_FILE, 1, [_T]),
+        (
+            _Y,
+            {_Y: "$ref: real.yaml\n", "mappings/real.yaml": "x: {dev: {}}\no: {$ref: '#/nope'}\n"},
+            "",
+            _WHOLE_FILE,
+            1,
+            [_T],
+        ),
+        (
+            _Y,
+            {_Y: "x: {dev: {}}\n"},
+            "        note: $KM_F181_UNSET\n        other: {$ref: '#/nope'}\n",
+            "undefined env var(s): $KM_F181_UNSET",
+            2,
+            [],
+        ),
+        (
+            _Y,
+            {_Y: "x: {dev: {}}\n"},
+            "        other: {$ref: '#/nope'}\n",
+            "cannot read `config.yaml#/targets/local/destinations/1/other`",
+            1,
+            [],
+        ),
+    ],
+    ids=[
+        "destination-without-mapping",
+        "mapping-outside-the-project",
+        "null-section",
+        "unset-variable-in-a-listed-entry",
+        "slug-key-not-a-string",
+        "whole-file-ref-that-does-not-resolve",
+        "whole-file-ref-beside-a-key",
+        "whole-file-ref-to-a-broken-ref-in-an-unlisted-entry",
+        "config-unset-variable-beside-a-broken-ref",
+        "config-broken-ref-is-the-reason",
+    ],
+)
+def test_validate_reports_why_a_target_failed_beside_its_broken_refs(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    mapping: str | None,
+    files: dict[str, str],
+    config_extra: str,
+    why: str,
+    config_lines: int,
+    reported: list[str],
+) -> None:
+    """When `km validate` stops on a target that failed to load and
+    reports a broken `$ref` of the target, the report also says why the
+    target failed: the first `config.yaml` line, unless a `$ref` line
+    already says it. A mapping file that is a whole-file `$ref` gives no
+    `$ref` problem: km does not follow it. Here every case also has a
+    broken `$ref` in the `w` entry of `template_file.yaml`, read when the
+    target fails on a mapping file."""
+    import argparse
+    import json
+
+    from km.commands import _validate
+
+    monkeypatch.delenv("KM_F181_UNSET", raising=False)
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, x=_ROTATED_K, w=_ROTATED_K)
+    (proj.dir / _T).write_text(_BROKEN_W)
+    for name, text in files.items():
+        (proj.dir / name).write_text(text)
+    mapping_line = f"        mapping: {mapping}\n" if mapping else ""
+    (proj.dir / "config.yaml").write_text(
+        "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x, w]\n"
+        f"    destinations:\n      - publisher: yaml_file\n{mapping_line}"
+        f"        envs: [dev]\n        files:\n          s: {tmp_path}/s.{{env}}.yaml\n"
+        f"      - publisher: template_file\n        mapping: {_T}\n"
+        f"        envs: [dev]\n        root: {tmp_path}/out\n{config_extra}"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            json=True,
+            verbose=False,
+            schema_only=True,
+        )
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    errors = {e["manifest"]: e["errors"] for e in json.loads(out)["schema"]["errors"]}
+    assert sorted(errors) == sorted(["config.yaml", *reported]), out
+    assert len(errors["config.yaml"]) == config_lines, out
+    assert errors["config.yaml"][0].startswith("config.yaml: "), out
+    assert why in errors["config.yaml"][0], out
+    if config_lines == 2:  # the reason, then the `$ref`
+        assert errors["config.yaml"][0].startswith("config.yaml: target 'local': "), out
+    for file in reported:
+        assert all(line.startswith(f"{file}: ") for line in errors[file]), out
+        assert any(f"cannot read `{file}#/w`" in line for line in errors[file]), out
+    assert "#/o`" not in out

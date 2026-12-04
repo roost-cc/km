@@ -218,7 +218,8 @@ class LoadedConfig:
     unresolved: dict[str, str] = field(default_factory=dict)
     # For a target of ``unresolved`` that failed on a mapping file: name →
     # mapping file → each ``$ref`` problem in the target's entries, for
-    # ``km validate`` to report (:func:`_ref_problems`).
+    # ``km validate`` to report beside the reason in ``unresolved``
+    # (:func:`_ref_problems`).
     mapping_problems: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     # The project's loader (F-177 D8): every reader of a manifest uses it.
     loader: refs.Loader | None = None
@@ -428,12 +429,13 @@ def _ref_problems(loader: refs.Loader, name: str, listed: list[str]) -> dict[str
     """``{file: messages}``: one message for each ``$ref`` in the entries
     of ``listed`` of the mapping file ``name`` that km refuses or cannot
     read (:meth:`km.refs.File.problems`), as ``km validate`` reports a
-    ``$ref`` of ``config.yaml``. A file km cannot load gives none here:
-    the target's error names it."""
+    ``$ref`` of ``config.yaml``. A file km cannot load, or that is a
+    whole-file ``$ref`` (km does not follow it), gives none here: the
+    target's error names it."""
     try:
         file = loader.file(name)
         data = file.unkeyed()
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or refs.is_ref(data):
             return {}
         found = file.problems(skip=[refs.join_pointer((str(k),)) for k in data if k not in listed])
     except (OSError, UnicodeDecodeError, yaml.YAMLError, refs.RefError):

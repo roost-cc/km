@@ -15,8 +15,9 @@ to no target). Three gates, run in order:
    destination's ``credentials:`` node (F-177 D3,
    :meth:`Publisher.destination_problems`).
    When a ``$ref`` of the target in ``config.yaml`` or in the target's
-   entries of a mapping file does not resolve, every such ``$ref`` is
-   reported and nothing else is checked.
+   entries of a mapping file does not resolve, every such ``$ref`` and
+   the reason the target failed are reported, and nothing else is
+   checked.
 2. **Freshness**: every rotation group's ``last_rotated`` is
    non-null and within ``max_age_days``.
 3. **Publication**: read back through every destination of the target
@@ -680,6 +681,13 @@ def run(args: argparse.Namespace) -> int:
         for file, found in cfg.mapping_problems.get(target_name, {}).items():
             result.schema_errors[file] = [f"{file}: {e}" for e in found]
         if result.schema_errors:
+            # The reason the target failed, unless a line above says it.
+            reason = cfg.unresolved[target_name]
+            if reason not in config_errors:
+                result.schema_errors[cfg.path.name] = [
+                    f"{cfg.path.name}: target {target_name!r}: {reason}",
+                    *result.schema_errors.get(cfg.path.name, []),
+                ]
             return _report(result, args)
     target_cfg = cfg.target(target_name)
     result.envs = cfg.select_envs(target_name, list(getattr(args, "envs", None) or []))

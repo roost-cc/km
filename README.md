@@ -451,7 +451,8 @@ reference outside the project. `km validate <target>` reports, as
 errors naming the file and pointer, every `$ref` of the target's
 manifests that does not resolve and each refused place; when the
 target's own `$ref`s in `config.yaml` or in its entries of a mapping
-file do not resolve, it reports each of them. The loader is `km/refs.py`.
+file do not resolve, it reports each of them and the reason the target
+failed. The loader is `km/refs.py`.
 
 ## Producers
 
