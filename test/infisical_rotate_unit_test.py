@@ -683,6 +683,20 @@ def test_auth_secret_rerun_after_the_publish_fails(rig, capsys) -> None:
     _assert_reissued(proj, admin)
 
 
+def test_auth_secret_finishes_when_services_fail_to_start_on_the_old_token(rig, capsys) -> None:
+    """The new secret invalidates the services' token, so a service that
+    reads Infisical at start fails in the first `apply` after Infisical
+    restarted. The run goes on: the services' token publish restarts them."""
+    proj, admin, recorder = rig
+    recorder.fail_after_restart.add(SECRET_SLOT)
+
+    assert _run(proj, "rotate-auth-secret", execute=True) == 0, capsys.readouterr().err
+
+    assert "the services restart with the new token below" in capsys.readouterr().err
+    _assert_reissued(proj, admin)
+    assert recorder.calls[-1] == (SERVICES_SLOT, True)
+
+
 def test_auth_secret_rerun_after_a_mint_fails(rig, monkeypatch, capsys) -> None:
     proj, admin, _ = rig
     real = admin.create_token
