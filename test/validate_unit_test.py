@@ -1273,6 +1273,18 @@ def _other_project(
         monkeypatch.setenv("KM_TEST_OTHER", str(tmp_path / "absent"))
     elif case == "locked":
         (other / "manifests" / "user.yaml").write_bytes(refs.GIT_CRYPT_HEADER + b"\x8f\xff")
+    elif case == "no-file":
+        (other / "manifests" / "user.yaml").unlink()
+    elif case in ("denied", "denied-config"):
+        denied = other / ("config.yaml" if case == "denied-config" else "manifests/user.yaml")
+        read_bytes = Path.read_bytes
+
+        def blocked(self: Path) -> bytes:
+            if self == denied:
+                raise PermissionError(13, "Permission denied", str(self))
+            return read_bytes(self)
+
+        monkeypatch.setattr(Path, "read_bytes", blocked)
     proj, _cfg_ = _project(tmp_path)
     _manifests(proj, workers=manifest, **({"user": unlisted} if unlisted else {}))
     (proj.dir / "config.yaml").write_text(
@@ -1310,6 +1322,34 @@ def test_validate_warns_for_a_login_in_a_project_it_cannot_read(
     assert warns[0].startswith("warn: manifests/workers.yaml: RefUnavailable: "), err
     assert f"($ref: {_LOGIN_REF})" in warns[0] and f"`{_OTHER}" in warns[0], err
     assert "valid: 1 manifest(s) checked" in out
+
+
+@pytest.mark.parametrize("case", ["no-file", "denied"])
+def test_foreign_manifest_io_warns_but_missing_pointer_errors(
+    tmp_path: Path, monkeypatch, capsys, case: str
+) -> None:
+    """A file of another project that km cannot open is a warning; a
+    pointer missing from a file km can read stays an error."""
+    rc = _other_project(tmp_path, monkeypatch, case, _WORKERS)
+    out, err = capsys.readouterr()
+    assert rc == 0, out + err
+    warns = [line for line in err.splitlines() if line.startswith("warn: ")]
+    assert len(warns) == 1, err
+    assert warns[0].startswith("warn: manifests/workers.yaml: RefUnavailable: "), err
+    assert f"update the checkout of `{_OTHER}`" in warns[0], err
+    (tmp_path / "2").mkdir()
+    rc = _other_project(tmp_path / "2", monkeypatch, "ok", _WORKERS.replace("#/login", "#/nope"))
+    out, err = capsys.readouterr()
+    assert rc == 1 and "has no `nope`" in out and "warn:" not in err, out + err
+
+
+def test_foreign_config_permission_warns(tmp_path: Path, monkeypatch, capsys) -> None:
+    rc = _other_project(tmp_path, monkeypatch, "denied-config", _WORKERS)
+    out, err = capsys.readouterr()
+    assert rc == 0, out + err
+    warns = [line for line in err.splitlines() if line.startswith("warn: ")]
+    assert len(warns) == 1, err
+    assert "PermissionError" in warns[0] and "put a checkout of that project at" in warns[0], err
 
 
 def test_validate_still_reports_the_other_errors_of_that_manifest(

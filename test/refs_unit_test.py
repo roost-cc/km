@@ -859,7 +859,29 @@ def _unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> L
         (tmp_path / "other" / "manifests" / "user.yaml").write_bytes(CIPHERTEXT)
     elif case == "locked-config":
         (tmp_path / "other" / "config.yaml").write_bytes(CIPHERTEXT)
+    elif case == "no-file":
+        (tmp_path / "other" / "manifests" / "user.yaml").unlink()
+    elif case in ("denied", "denied-config"):
+        _deny(
+            monkeypatch,
+            tmp_path
+            / "other"
+            / ("config.yaml" if case == "denied-config" else "manifests/user.yaml"),
+        )
     return home
+
+
+def _deny(monkeypatch: pytest.MonkeyPatch, denied: Path) -> None:
+    """Make every read of the file ``denied`` fail as a file without read
+    permission does (a test that runs as root ignores a chmod)."""
+    read_bytes = Path.read_bytes
+
+    def blocked(self: Path) -> bytes:
+        if self == denied:
+            raise PermissionError(13, "Permission denied", str(self))
+        return read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", blocked)
 
 
 _FIXES = {
@@ -868,6 +890,9 @@ _FIXES = {
     "no-config": "FileNotFoundError",
     "locked": "is git-crypt ciphertext; run `git-crypt unlock` in",
     "locked-config": "is git-crypt ciphertext; run `git-crypt unlock` in",
+    "no-file": "FileNotFoundError",
+    "denied": "PermissionError",
+    "denied-config": "PermissionError",
 }
 
 
@@ -885,9 +910,36 @@ def test_a_file_of_another_project_km_cannot_read_is_ref_unavailable(
         f"cannot read `m.yaml#/login` through `m.yaml#/login` ($ref: {REF_TEXT})"
     )
     assert f"`{OTHER}" in message and _FIXES[case] in message, message
-    if case in ("no-checkout", "no-config"):
+    if case in ("no-checkout", "no-config", "denied-config"):
         assert "put a checkout of that project at" in message
+    if case in ("no-file", "denied"):
+        assert f"update the checkout of `{OTHER}` at {tmp_path / 'other'}" in message
     assert "SECRET-VALUE" not in message and "YAML" not in message
+
+
+def test_a_missing_pointer_in_a_readable_file_of_another_project_is_a_plain_ref_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _unreadable(tmp_path, monkeypatch, "ok")
+    (home.root / "m.yaml").write_text(f"login: {{$ref: '{OTHER}manifests/user.yaml#/nope'}}\n")
+    with pytest.raises(RefError) as ei:
+        home.file("m.yaml").read("/login")
+    assert type(ei.value) is RefError
+    assert "has no `nope`" in str(ei.value)
+
+
+def test_a_file_of_the_home_project_km_cannot_open_is_a_plain_ref_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loader = _files(
+        tmp_path, {"m.yaml": "a: {$ref: 'gone.yaml#/v'}\nb: {$ref: 'denied.yaml#/v'}\n"}
+    )
+    (tmp_path / "denied.yaml").write_text("v: 1\n")
+    _deny(monkeypatch, tmp_path / "denied.yaml")
+    for pointer, error in (("/a", "FileNotFoundError"), ("/b", "PermissionError")):
+        with pytest.raises(RefError) as ei:
+            loader.file("m.yaml").read(pointer)
+        assert type(ei.value) is RefError and error in str(ei.value)
 
 
 def test_a_ciphertext_file_of_the_home_project_is_a_plain_ref_error(tmp_path: Path) -> None:

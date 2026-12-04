@@ -25,7 +25,8 @@ of another project.
 Every error is a :class:`RefError`. Its message names files, pointers
 and references, never a value: km cannot tell whether a node that a
 reference names is a secret. A file of another project that km cannot
-read (no checkout, an unset variable, git-crypt ciphertext) is a
+read (no checkout, an unset variable, a file it cannot open, git-crypt
+ciphertext) is a
 :class:`RefUnavailable`, which ``km validate`` reports as a warning
 (F-180 D2, D7).
 """
@@ -82,7 +83,8 @@ class RefError(ValueError):
 class RefUnavailable(RefError):
     """A file of another project that km cannot read (F-180 D2, D7): the
     checkout directory or its config file is missing, the ``projects:``
-    entry names an unset variable, or the file is git-crypt ciphertext.
+    entry names an unset variable, km cannot open the file (it is missing
+    or not readable), or the file is git-crypt ciphertext.
     The message names the fix."""
 
 
@@ -327,8 +329,9 @@ class Loader:
         file's path inside it (F-180 D6.3): the longest ``projects:`` key
         that ``url`` starts with, its directory with ``$VAR`` expanded and
         resolved against this project's directory. Raises
-        :class:`RefUnavailable` for an unset variable, a missing checkout or
-        config file, and a config file that is ciphertext (F-180 D7)."""
+        :class:`RefUnavailable` for an unset variable, a missing checkout, a
+        config file km cannot open, and a config file that is ciphertext
+        (F-180 D7)."""
         from km._envexpand import expand, undefined  # it imports this module
 
         prefix = max((k for k in self.projects if url.startswith(k)), key=len, default=None)
@@ -353,12 +356,13 @@ class Loader:
                 loader = Loader.open(config, url=prefix, registry=self._registry)
             except RefError as err:
                 raise type(err)(f"`{config}` of `{prefix}`: {err.message}") from None
-            except FileNotFoundError as err:
+            except OSError as err:
                 raise RefUnavailable(
                     f"cannot load `{config}` of `{prefix}`: {describe_error(err)}; "
-                    f"put a checkout of that project at {root}, or change its `projects:` entry"
+                    f"put a checkout of that project at {root} that km can read, or change "
+                    "its `projects:` entry"
                 ) from None
-            except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
+            except (UnicodeDecodeError, yaml.YAMLError) as err:
                 raise RefError(
                     f"cannot load `{config}` of `{prefix}`: {describe_error(err)}"
                 ) from None
@@ -749,7 +753,17 @@ class _Reader:
             data = self.data[file] if file in self.data else file._parsed()
         except RefError as err:  # git-crypt ciphertext (File._text)
             self.fail(err.message, type(err))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
+        except OSError as err:
+            # A file of another project that km cannot open is a D2 warning in
+            # `km validate`; a file of this project is an error.
+            if not file.loader.foreign:
+                self.fail(f"cannot load `{file.label}`: {describe_error(err)}")
+            self.fail(
+                f"cannot load `{file.label}`: {describe_error(err)}; update the checkout of "
+                f"`{file.loader.url}` at {file.loader.root}, or make the file readable",
+                RefUnavailable,
+            )
+        except (UnicodeDecodeError, yaml.YAMLError) as err:
             self.fail(f"cannot load `{file.label}`: {describe_error(err)}")
         node = self.follow(_Node(file, (), data))
         for part in parts:
