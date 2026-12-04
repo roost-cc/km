@@ -232,19 +232,29 @@ def _rotate_auth_secret(run: _Run) -> int:
         # Recorded before Infisical takes it, as ensure records the admin password.
         pub.record_auth_secret(generate_base64_32())
         sys.stderr.write(f"recorded a new AUTH_SECRET as {run.pub.label('auth_secret')}\n")
-        if _publish_value(args, where, execute=True) != 0:
+        # A failed publish does not stop the run. The new secret makes the
+        # services' token invalid, so a service that reads Infisical at
+        # start fails in this `apply` even when Infisical restarted on the
+        # new secret. The check below decides; the services' token publish
+        # restarts the services.
+        published = _publish_value(args, where, execute=True) == 0
+        if not published:
             sys.stderr.write(
-                "error: the new secret is recorded, but rendering or restarting failed; rerun "
-                "this command (it logs in with the password, whichever secret Infisical runs)\n"
+                "the publish of the new secret failed; if Infisical runs on it, the services "
+                "restart with the new token below\n"
             )
-            return 1
         pub.wait_ready()
     with pub.admin_login() as admin:  # the earlier login token is now invalid
         if not pub.runs_recorded_auth_secret(admin):
+            check = (
+                "check that `apply` restarts it with the rendered file"
+                if published
+                else "fix the publish error above"
+            )
             sys.stderr.write(
                 "error: Infisical signs a new login token with another secret, so it does not "
-                "run on the recorded AUTH_SECRET; check that `apply` restarts it with the "
-                "rendered file, then rerun this command; nothing minted or revoked\n"
+                f"run on the recorded AUTH_SECRET; {check}, then rerun this command (it logs in "
+                "with the password, whichever secret Infisical runs); nothing minted or revoked\n"
             )
             return 1
         pub.reissue_tokens(admin, plan)
