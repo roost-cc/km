@@ -179,10 +179,10 @@ def _check_projects(raw: Any, label: str) -> dict[str, str]:
                 f"`projects:` key `{key}` is not an absolute `https://` URL that ends in `/` "
                 "and has no query or fragment"
             )
-        if not isinstance(value, str) or not value:
+        if not isinstance(value, str) or not value or "\0" in value:
             raise RefError(
                 f"`projects:` entry `{key}`: the value must be the directory of a checkout "
-                "of that project (a string)"
+                "of that project (a string without a NUL character)"
             )
     return dict(raw)
 

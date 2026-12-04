@@ -792,6 +792,7 @@ def test_an_unset_variable_fails_only_the_refs_through_its_entry(
         ("{'/local/': x}", "`projects:` key `/local/`"),
         ("{1: x}", "`projects:` key `1`"),
         ("{'https://example.test/p/': 3}", "`projects:` entry `https://example.test/p/`"),
+        ('{"https://example.test/p/": "a\\0b"}', "`projects:` entry `https://example.test/p/`"),
         (
             "{'https://example.test/p/': {$ref: 'm.yaml#/d'}}",
             "`projects:` entry `https://example.test/p/`",
