@@ -447,9 +447,8 @@ def _read_mappings(body: Any, loader: refs.Loader) -> Any:
     a target's is returned as it is, for :func:`_parse_targets` to report.
     Raises :class:`_MappingError` for a missing ``mapping:``, a file km
     cannot read, a file that is a ``$ref`` or is not a mapping of slug →
-    section, and an
-    entry of a listed slug that is null, or that references an unset
-    variable or a ``$ref`` that does not resolve."""
+    section, and an entry of a listed slug that is null, or that
+    references an unset variable or a ``$ref`` that does not resolve."""
     if not isinstance(body, dict) or not isinstance(body.get("destinations"), list):
         return body
     listed = body.get("manifests")

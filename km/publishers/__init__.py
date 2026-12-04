@@ -273,8 +273,9 @@ class Publisher(ABC):
         """Return the set of envs this publisher's section declares.
 
         Within the envs a destination accepts, the manifest's section in
-        the mapping file says which of them a secret goes to: orchestration uses this to enumerate
-        the per-destination per-env work units (publish, validate).
+        the mapping file says which of them a secret goes to: orchestration
+        uses this to enumerate the per-destination per-env work units
+        (publish, validate).
 
         Default: top-level keys whose values are mappings, skipping
         underscore-prefixed meta keys. Publishers whose section is not
