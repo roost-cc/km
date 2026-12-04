@@ -178,30 +178,33 @@ def test_init_config_arrives_before_write(
     assert (tmp_path / "config.yaml").read_text() == "schema: 2\n"
 
 
+@pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("fail", [*DEFAULT_DIRECTORIES.values(), "config.yaml"])
 def test_init_directory_failure_can_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str, nested: bool
 ) -> None:
     """A failed `km init` reports one error and leaves the directory as it
-    was: no `config.yaml` and no directory it created. So it can run again."""
+    was: no `config.yaml` and no directory it created, also the missing
+    parents of a nested `DIR`. So it can run again."""
+    root = tmp_path / "a" / "b" if nested else tmp_path
     if fail == "config.yaml":
         _fail_write(monkeypatch, "link")
     else:
         mkdir = Path.mkdir
 
         def failing(self: Path, *a, **k) -> None:
-            if self == tmp_path / fail:
+            if self == root / fail:
                 raise PermissionError(13, "Permission denied", str(self))
             mkdir(self, *a, **k)
 
         monkeypatch.setattr(Path, "mkdir", failing)
-    assert main(["init", str(tmp_path)]) == 1
+    assert main(["init", str(root)]) == 1
     assert list(tmp_path.iterdir()) == []
     monkeypatch.undo()
-    assert main(["init", str(tmp_path)]) == 0
-    assert (tmp_path / "config.yaml").is_file()
+    assert main(["init", str(root)]) == 0
+    assert (root / "config.yaml").is_file()
     for name in DEFAULT_DIRECTORIES.values():
-        assert (tmp_path / name).is_dir()
+        assert (root / name).is_dir()
 
 
 def test_init_writes_config_and_every_directory(project: Path) -> None:

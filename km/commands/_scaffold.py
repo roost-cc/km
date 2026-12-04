@@ -130,9 +130,10 @@ def init(args: argparse.Namespace) -> int:
     text = render(schema, "project", schema=str(schema), directories=directories)
     created: list[Path] = []
     try:
-        for d in (root, *(root / name for name in DEFAULT_DIRECTORIES.values())):
+        # One level at a time, so `created` holds the missing parents too.
+        for d in (*reversed(root.parents), root, *(root / n for n in DEFAULT_DIRECTORIES.values())):
             if not d.is_dir():
-                d.mkdir(parents=True, exist_ok=True)
+                d.mkdir(exist_ok=True)
                 created.append(d)
         write_new(path, text)
     except OSError as err:
