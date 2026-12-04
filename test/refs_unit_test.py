@@ -82,6 +82,34 @@ def test_parse_ref_reports_malformed_authority(tmp_path: Path, text: str) -> Non
         parse_ref(text, tmp_path / "base.yaml")
 
 
+_AUTHORITIES = [
+    ("https://@/", "names no file"),
+    ("https://user@/", "names no file"),
+    ("https://:443/", "names no file"),
+    ("https://example.test:abc/", "is not a well-formed URL: ValueError: Port could not be cast"),
+    ("https://example.test:99999/", "is not a well-formed URL: ValueError: Port out of range"),
+    ("https://example.test:-1/", "is not a well-formed URL: ValueError: Port"),
+]
+
+
+@pytest.mark.parametrize(("authority", "problem"), _AUTHORITIES)
+def test_parse_ref_rejects_missing_host_and_invalid_ports(
+    tmp_path: Path, authority: str, problem: str
+) -> None:
+    """A `$ref` follows the authority rule of a `projects:` key."""
+    text = f"{authority}m.yaml#/a"
+    with pytest.raises(RefError, match=re.escape(f"`{text}` {problem}")):
+        parse_ref(text, tmp_path / "base.yaml")
+
+
+@pytest.mark.parametrize(
+    "authority", ["https://example.test/", "https://example.test:8443/", "https://u@[::1]:0/"]
+)
+def test_a_host_and_a_valid_port_pass_both_url_inputs(tmp_path: Path, authority: str) -> None:
+    assert parse_ref(f"{authority}m.yaml", tmp_path / "base.yaml")[0] == f"{authority}m.yaml"
+    assert refs._check_projects({authority: "x"}, "config.yaml") == {authority: "x"}
+
+
 @pytest.mark.parametrize(
     "text", ["a%00b.yaml#/v", "file:///a%00b.yaml#/v", "https://example.test/other/a%00b.yaml#/v"]
 )
@@ -826,6 +854,18 @@ def test_a_wrong_projects_fails_the_open(tmp_path: Path, projects: str, named: s
 def test_projects_reject_malformed_url_and_null(tmp_path: Path, projects: str, named: str) -> None:
     with pytest.raises(RefError, match=re.escape(named)):
         _projects(tmp_path, projects, {})
+
+
+@pytest.mark.parametrize(("authority", "problem"), _AUTHORITIES)
+def test_projects_reject_missing_host_and_invalid_ports(
+    tmp_path: Path, authority: str, problem: str
+) -> None:
+    """A `projects:` key follows the authority rule of a `$ref`."""
+    named = f"`projects:` key `{authority}` " + (
+        "is not an absolute `https://` URL" if problem == "names no file" else problem
+    )
+    with pytest.raises(RefError, match=re.escape(named)):
+        _projects(tmp_path, f"{{'{authority}': x}}", {})
 
 
 def test_an_absent_projects_is_an_empty_map(tmp_path: Path) -> None:

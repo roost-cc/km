@@ -40,7 +40,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
-from urllib.parse import quote, unquote, urldefrag, urljoin, urlsplit
+from urllib.parse import SplitResult, quote, unquote, urldefrag, urljoin, urlsplit
 from urllib.request import url2pathname
 
 import yaml
@@ -104,13 +104,15 @@ def parse_ref(text: str, base: Path) -> tuple[Path | str, JsonPointer]:
     is written in. The target is an absolute file path, or, for an
     ``https`` URL, the URL without its fragment: a file of another project
     (:meth:`Loader.ref`). A reference without a fragment names the whole
-    file. Raises :class:`RefError` for a malformed URL, another scheme, a ``file`` URL with
-    a host, an ``https`` URL with a query, or a fragment that is not a
+    file. Raises :class:`RefError` for a malformed URL (also a port that is
+    not valid), another scheme, a ``file`` URL with a host, an ``https``
+    URL with a query or without a host name, or a fragment that is not a
     JSON Pointer."""
     with _malformed_url(f"`{text}`"):
         url, fragment = urldefrag(urljoin(base.as_uri(), text))
         parts = urlsplit(url)
-    if parts.scheme == "https" and parts.netloc and "?" not in url:
+        https = _https_with_host(parts)
+    if https and "?" not in url:
         target: Path | str = url
     elif parts.scheme == "file" and not parts.netloc:
         target = Path(url2pathname(parts.path))
@@ -132,6 +134,17 @@ def _malformed_url(name: str) -> Iterator[None]:
         yield
     except ValueError as err:
         raise RefError(f"{name} is not a well-formed URL: {describe_error(err)}") from None
+
+
+def _https_with_host(parts: SplitResult) -> bool:
+    """True when ``parts`` is an ``https`` URL with a host name. A port
+    that is not a number from 0 to 65535 raises ``ValueError``
+    (``SplitResult.port``). The one authority rule of a ``$ref`` and a
+    ``projects:`` key; call it inside :func:`_malformed_url`."""
+    if parts.scheme != "https":
+        return False
+    parts.port  # noqa: B018 -- it raises ValueError for a port that is not valid
+    return bool(parts.hostname)
 
 
 def check_schema(data: Mapping, label: str) -> None:
@@ -166,15 +179,8 @@ def _check_projects(raw: Any, label: str) -> dict[str, str]:
         raise RefError("`projects:` must be a mapping of `https://…/` URL prefix → directory")
     for key, value in raw.items():
         with _malformed_url(f"`projects:` key `{key}`"):
-            parts = urlsplit(key) if isinstance(key, str) else None
-        if (
-            parts is None
-            or parts.scheme != "https"
-            or not parts.netloc
-            or not key.endswith("/")
-            or "?" in key
-            or "#" in key
-        ):
+            https = isinstance(key, str) and _https_with_host(urlsplit(key))
+        if not https or not key.endswith("/") or "?" in key or "#" in key:
             raise RefError(
                 f"`projects:` key `{key}` is not an absolute `https://` URL that ends in `/` "
                 "and has no query or fragment"
