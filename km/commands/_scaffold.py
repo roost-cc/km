@@ -11,12 +11,14 @@ ignores every ``config.yaml``, so that no project's config is committed here.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
 from importlib.resources import files
 from pathlib import Path
 from string import Template
+from typing import TextIO
 
 from km import fileio, refs
 from km.config import DEFAULT_DIRECTORIES, resolve_config_path
@@ -49,7 +51,9 @@ def write_new(path: Path, text: str) -> None:
     """Write ``text`` to ``path``, creating its parent directories. The
     text goes to a staging file beside ``path`` first, and ``os.link``
     gives it its name, so ``path`` exists only with the whole text. Raises
-    :class:`FileExistsError`, and writes nothing, when ``path`` exists."""
+    :class:`FileExistsError`, and writes nothing, when ``path`` exists.
+    After the link, nothing fails the write: a staging file km cannot
+    remove is a warning, and a report that cannot be printed is dropped."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = fileio.stage_beside(path, text, mode=None)
     try:
@@ -57,14 +61,30 @@ def write_new(path: Path, text: str) -> None:
     except BaseException as err:
         fileio.discard(tmp, err)
         raise
-    tmp.unlink()
-    sys.stdout.write(f"wrote {path}\n")
+    try:
+        os.unlink(tmp)
+    except OSError as err:
+        _say(
+            sys.stderr,
+            f"warning: wrote {path}, but cannot remove the staging file {tmp}: "
+            f"{describe_error(err)}\n",
+        )
+    _say(sys.stdout, f"wrote {path}\n")
+
+
+def _say(stream: TextIO, text: str) -> None:
+    """Write ``text`` to ``stream`` after a file is written; a failed
+    write (a closed pipe, for example) is ignored."""
+    with contextlib.suppress(OSError):
+        stream.write(text)
 
 
 def init(args: argparse.Namespace) -> int:
     """Create every directory that ``config.yaml`` names in ``args.dir``,
     then write ``config.yaml`` of the newest schema. ``config.yaml`` comes
-    last, so a failed ``km init`` can run again."""
+    last, so a failed ``km init`` can run again. A ``km init`` that does
+    not write ``config.yaml`` (it fails, or a ``config.yaml`` exists or
+    arrives first) removes each empty directory it created."""
     try:
         root = refs.resolve(Path(args.dir))
     except OSError as err:
@@ -74,17 +94,24 @@ def init(args: argparse.Namespace) -> int:
     directories = f"{{{directories}}}"
     path = root / refs.CONFIG_FILENAME
     exists = f"{path} exists; km init writes a new project only"
-    if path.exists():
+    # `lexists`: a symlink named config.yaml is a config, also when it dangles.
+    if os.path.lexists(path):
         return _error(exists)
-    for name in DEFAULT_DIRECTORIES.values():
-        try:
-            (root / name).mkdir(parents=True, exist_ok=True)
-        except OSError as err:
-            return _error(f"cannot create {root / name}: {describe_error(err)}")
+    text = render(schema, "project", schema=str(schema), directories=directories)
+    created: list[Path] = []
     try:
-        write_new(path, render(schema, "project", schema=str(schema), directories=directories))
-    except FileExistsError:
-        return _error(exists)
+        for d in (root, *(root / name for name in DEFAULT_DIRECTORIES.values())):
+            if not d.is_dir():
+                d.mkdir(parents=True, exist_ok=True)
+                created.append(d)
+        write_new(path, text)
+    except OSError as err:
+        for d in reversed(created):
+            with contextlib.suppress(OSError):
+                d.rmdir()
+        if isinstance(err, FileExistsError) and os.path.lexists(path):
+            return _error(exists)
+        return _error(f"cannot write a project in {root}: {describe_error(err)}")
     return 0
 
 

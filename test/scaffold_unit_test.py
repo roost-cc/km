@@ -104,15 +104,88 @@ def test_write_new_failure_leaves_no_final_file(
     assert list(path.parent.iterdir()) == [path]
 
 
+@pytest.mark.parametrize("after", ["unlink", "stdout", "both"])
+def test_write_new_post_publish_failure_has_success_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    after: str,
+) -> None:
+    """After the link, the file is written: a staging file km cannot
+    remove is a warning, and a closed stdout is ignored. A retry is
+    refused as for any existing file."""
+    path = tmp_path / "x.yaml"
+    unlink = os.unlink
+    if after in ("unlink", "both"):
+
+        def failing(name, *a, **k) -> None:
+            if str(name).endswith(".tmp"):
+                raise PermissionError(13, "Permission denied", str(name))
+            unlink(name, *a, **k)
+
+        monkeypatch.setattr(os, "unlink", failing)
+    if after in ("stdout", "both"):
+
+        def closed(_text: str) -> int:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        monkeypatch.setattr(_scaffold.sys.stdout, "write", closed)
+    _scaffold.write_new(path, "complete\n")
+    monkeypatch.undo()
+    assert path.read_text() == "complete\n"
+    err = capsys.readouterr().err
+    assert ("cannot remove the staging file" in err) == (after != "stdout")
+    with pytest.raises(FileExistsError):
+        _scaffold.write_new(path, "retry\n")
+    assert path.read_text() == "complete\n"
+
+
+@pytest.mark.parametrize("existing", ["file", "dangling", "loop", "directory"])
+def test_init_existing_dangling_config_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], existing: str
+) -> None:
+    """Any entry named `config.yaml` (also a dangling or looping symlink)
+    makes `km init` refuse before it creates a directory."""
+    config = tmp_path / "config.yaml"
+    if existing == "file":
+        config.write_text("schema: 2\n")
+    elif existing == "dangling":
+        config.symlink_to(tmp_path / "absent.yaml")
+    elif existing == "loop":
+        config.symlink_to(config)
+    else:
+        config.mkdir()
+    assert main(["init", str(tmp_path)]) == 1
+    assert "config.yaml exists" in capsys.readouterr().err
+    assert [p.name for p in tmp_path.iterdir()] == ["config.yaml"]
+
+
+def test_init_config_arrives_before_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A `config.yaml` made after the first test and before the link is
+    kept, and `km init` removes the directories it created."""
+    link = os.link
+
+    def config_arrives(src, dst, *a, **k) -> None:
+        Path(dst).write_text("schema: 2\n")
+        link(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "link", config_arrives)
+    assert main(["init", str(tmp_path)]) == 1
+    assert "config.yaml exists" in capsys.readouterr().err
+    assert [p.name for p in tmp_path.iterdir()] == ["config.yaml"]
+    assert (tmp_path / "config.yaml").read_text() == "schema: 2\n"
+
+
 @pytest.mark.parametrize("fail", [*DEFAULT_DIRECTORIES.values(), "config.yaml"])
 def test_init_directory_failure_can_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str
 ) -> None:
-    """A failed `km init` leaves no `config.yaml`, so it can run again."""
+    """A failed `km init` reports one error and leaves the directory as it
+    was: no `config.yaml` and no directory it created. So it can run again."""
     if fail == "config.yaml":
         _fail_write(monkeypatch, "link")
-        with pytest.raises(OSError):
-            main(["init", str(tmp_path)])
     else:
         mkdir = Path.mkdir
 
@@ -122,9 +195,8 @@ def test_init_directory_failure_can_retry(
             mkdir(self, *a, **k)
 
         monkeypatch.setattr(Path, "mkdir", failing)
-        assert main(["init", str(tmp_path)]) == 1
-    assert not (tmp_path / "config.yaml").exists()
-    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+    assert main(["init", str(tmp_path)]) == 1
+    assert list(tmp_path.iterdir()) == []
     monkeypatch.undo()
     assert main(["init", str(tmp_path)]) == 0
     assert (tmp_path / "config.yaml").is_file()
