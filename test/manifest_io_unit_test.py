@@ -224,6 +224,32 @@ def test_load_manifest_refuses_a_publishers_key_naming_its_mapping_files(
     )
 
 
+@pytest.mark.parametrize(
+    "ref",
+    ["../other.yaml", "../other.yaml#", "chain.yaml"],
+    ids=["file", "file-with-empty-pointer", "two-hops"],
+)
+def test_load_manifest_refuses_publishers_read_through_a_whole_file_ref(
+    tmp_path: Path, ref: str
+) -> None:
+    """A manifest that is a whole-file `$ref` is checked through it."""
+    (tmp_path / "other.yaml").write_text(
+        "service: x\nsecrets: {k: v}\npublishers:\n  infisical: {dev: {}}\n"
+    )
+    d = _manifests(tmp_path, x=f"{{$ref: '{ref}'}}\n", chain="{$ref: '../other.yaml'}\n")
+    with pytest.raises(ValueError, match=r"^`publishers:` is no longer read .*infisical\.yaml"):
+        load_manifest(Loader(tmp_path), d / "x.yaml")
+
+
+def test_load_manifest_reads_a_whole_file_ref_without_publishers(tmp_path: Path) -> None:
+    (tmp_path / "other.yaml").write_text("service: x\nsecrets: {k: v}\n")
+    d = _manifests(tmp_path, x="{$ref: '../other.yaml'}\n")
+    assert load_manifest(Loader(tmp_path), d / "x.yaml") == {
+        "service": "x",
+        "secrets": {"k": "v"},
+    }
+
+
 def _manifest_file(tmp_path: Path, body: str, **others: str) -> File:
     """The file object of ``manifests/m.yaml`` holding ``body``, beside a
     manifest for each keyword of ``others`` (as :func:`_manifests`)."""

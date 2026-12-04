@@ -67,10 +67,27 @@ def load_manifest(loader: refs.Loader, path: Path) -> dict | None:
     parsed = file.written()
     if not isinstance(parsed, dict):
         return None
-    if "publishers" in parsed:
-        raise ValueError(_publishers_moved(parsed["publishers"]))
+    moved = publishers_error(file)
+    if moved:
+        raise ValueError(moved)
     data = file.resolve(_expand_env_vars(parsed, f"manifest {path}", skip_keys=_NO_EXPAND_KEYS))
     return data if isinstance(data, dict) else None
+
+
+def publishers_error(file: refs.File) -> str | None:
+    """The error for a ``publishers:`` key in the manifest ``file`` (F-181
+    D6), or None. A manifest that is a whole-file ``$ref`` is checked
+    through it. A ``$ref`` that km cannot follow gives None: the caller's
+    own read of the file reports it."""
+    data = file.written()
+    if refs.is_ref(data):
+        try:
+            data = file.read()
+        except refs.RefError:
+            return None
+    if not isinstance(data, Mapping) or "publishers" not in data:
+        return None
+    return _publishers_moved(data["publishers"])
 
 
 def _publishers_moved(block: Any) -> str:

@@ -410,7 +410,8 @@ def _read_mappings(body: Any, loader: refs.Loader) -> Any:
     destination replaced by its :class:`MappingFile`. A shape that is not
     a target's is returned as it is, for :func:`_parse_targets` to report.
     Raises :class:`_MappingError` for a missing ``mapping:``, a file km
-    cannot read, a file that is not a mapping of slug → section, and an
+    cannot read, a file that is a ``$ref`` or is not a mapping of slug →
+    section, and an
     entry of a listed slug that is null, or that references an unset
     variable or a ``$ref`` that does not resolve."""
     if not isinstance(body, dict) or not isinstance(body.get("destinations"), list):
@@ -446,6 +447,11 @@ def _read_mapping(name: Any, loader: refs.Loader, listed: list[str]) -> MappingF
         written = file.written()
     except (OSError, UnicodeDecodeError, yaml.YAMLError, refs.RefError) as e:
         raise _MappingError(f"mapping `{name}`: {describe_error(e)}") from None
+    if refs.is_ref(written):
+        raise _MappingError(
+            f"mapping `{file.label}` is a `$ref`; km does not follow a `$ref` that is the "
+            "whole mapping file: write the slugs in the file (a `$ref` inside an entry works)"
+        )
     if not isinstance(written, dict) or not all(isinstance(k, str) and k for k in written):
         raise _MappingError(f"mapping `{file.label}` must be a mapping of manifest slug → section")
     sections: dict[str, Any] = {}

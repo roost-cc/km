@@ -624,6 +624,29 @@ def test_a_null_section_of_a_listed_slug_is_reported(tmp_path, capsys, content) 
     ) in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "content",
+    ["$ref: real.yaml\n", "{$ref: 'real.yaml#'}\n", "{$ref: 'nope.yaml'}\n"],
+    ids=["ref", "ref-with-empty-pointer", "ref-that-does-not-resolve"],
+)
+def test_a_mapping_file_that_is_a_whole_file_ref_is_followed_or_fails_its_target(
+    tmp_path, capsys, content
+) -> None:
+    """km does not follow a `$ref` that is the whole mapping file, and says
+    so; it never reads `$ref` as a slug."""
+    (tmp_path / "mappings").mkdir()
+    (tmp_path / "mappings" / "x.yaml").write_text(content)
+    (tmp_path / "mappings" / "real.yaml").write_text("app: {dev: {k: /a/k}}\n")
+    cfg = _load(tmp_path, _two_targets("        mapping: mappings/x.yaml\n"))
+    with pytest.raises(SystemExit) as e:
+        cfg.target("bad")
+    assert e.value.code == 2
+    assert (
+        "target 'bad': destinations[1]: mapping `mappings/x.yaml` is a `$ref`; km does not "
+        "follow a `$ref` that is the whole mapping file"
+    ) in capsys.readouterr().err
+
+
 def test_a_mapping_file_gives_each_destination_the_sections_of_its_target(
     tmp_path, monkeypatch
 ) -> None:
