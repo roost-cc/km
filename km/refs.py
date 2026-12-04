@@ -102,11 +102,12 @@ def parse_ref(text: str, base: Path) -> tuple[Path | str, JsonPointer]:
     is written in. The target is an absolute file path, or, for an
     ``https`` URL, the URL without its fragment: a file of another project
     (:meth:`Loader.ref`). A reference without a fragment names the whole
-    file. Raises :class:`RefError` for another scheme, a ``file`` URL with
+    file. Raises :class:`RefError` for a malformed URL, another scheme, a ``file`` URL with
     a host, an ``https`` URL with a query, or a fragment that is not a
     JSON Pointer."""
-    url, fragment = urldefrag(urljoin(base.as_uri(), text))
-    parts = urlsplit(url)
+    with _malformed_url(f"`{text}`"):
+        url, fragment = urldefrag(urljoin(base.as_uri(), text))
+        parts = urlsplit(url)
     if parts.scheme == "https" and parts.netloc and "?" not in url:
         target: Path | str = url
     elif parts.scheme == "file" and not parts.netloc:
@@ -118,6 +119,17 @@ def parse_ref(text: str, base: Path) -> tuple[Path | str, JsonPointer]:
     except JsonPointerException as err:
         raise RefError(f"`{text}`: {describe_error(err)}") from None
     return target, pointer
+
+
+@contextlib.contextmanager
+def _malformed_url(name: str) -> Iterator[None]:
+    """Raise :class:`RefError` for the ``ValueError`` that ``urllib.parse``
+    raises in the block for a malformed URL (an unclosed ``[`` in the
+    authority, for example). ``name`` names the input in the message."""
+    try:
+        yield
+    except ValueError as err:
+        raise RefError(f"{name} is not a well-formed URL: {err}") from None
 
 
 def check_schema(data: Mapping, label: str) -> None:
@@ -151,7 +163,8 @@ def _check_projects(raw: Any, label: str) -> dict[str, str]:
     if not isinstance(raw, Mapping):
         raise RefError("`projects:` must be a mapping of `https://…/` URL prefix → directory")
     for key, value in raw.items():
-        parts = urlsplit(key) if isinstance(key, str) else None
+        with _malformed_url(f"`projects:` key `{key}`"):
+            parts = urlsplit(key) if isinstance(key, str) else None
         if (
             parts is None
             or parts.scheme != "https"
@@ -288,7 +301,10 @@ class Loader:
     def file(self, path: str | Path) -> File:
         """The file object for ``path`` (relative to the project directory,
         or absolute). It opens nothing until a read or a write."""
-        full = (self.root / path).resolve()
+        try:
+            full = (self.root / path).resolve()
+        except ValueError as err:  # a NUL character, for example from `%00`
+            raise RefError(f"{str(path)!r} is not a file name: {err}") from None
         if not full.is_relative_to(self.root):
             raise RefError(f"`{path}` is outside the project directory {self.root}")
         if full not in self._files:

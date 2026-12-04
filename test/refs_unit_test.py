@@ -68,6 +68,33 @@ def test_parse_ref_refuses(tmp_path: Path, text: str) -> None:
         parse_ref(text, tmp_path / "base.yaml")
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://[bad/x.yaml#/a",
+        "file://[bad/x.yaml#/a",
+        "//[bad/x.yaml#/a",
+        "https://x＃y/x.yaml#/a",
+    ],
+)
+def test_parse_ref_reports_malformed_authority(tmp_path: Path, text: str) -> None:
+    with pytest.raises(RefError, match=re.escape(f"`{text}` is not a well-formed URL: ")):
+        parse_ref(text, tmp_path / "base.yaml")
+
+
+@pytest.mark.parametrize(
+    "text", ["a%00b.yaml#/v", "file:///a%00b.yaml#/v", "https://example.test/other/a%00b.yaml#/v"]
+)
+def test_a_nul_in_a_reference_path_is_a_ref_error(tmp_path: Path, text: str) -> None:
+    _files(tmp_path, {"other/config.yaml": "schema: 2\n"})
+    _files(
+        tmp_path, {"config.yaml": "schema: 2\nprojects: {'https://example.test/other/': other}\n"}
+    )
+    loader = Loader.open(tmp_path / "config.yaml")
+    with pytest.raises(RefError, match="is not a file name"):
+        loader.ref(text, tmp_path / "m.yaml")
+
+
 def test_parse_ref_is_the_only_reference_parser() -> None:
     """No other km module splits a URI reference's fragment or uses the
     JSON Pointer library. (``infisical.py``'s ``urljoin`` builds HTTP URLs.
@@ -787,6 +814,12 @@ def test_a_wrong_projects_fails_the_open(tmp_path: Path, projects: str, named: s
         ("", "`projects:` must be a mapping"),
         ("x", "`projects:` must be a mapping"),
         ("3", "`projects:` must be a mapping"),
+        # A key that urllib.parse cannot split names the key.
+        (
+            "{'https://[bad/': x}",
+            "`projects:` key `https://[bad/` is not a well-formed URL: Invalid IPv6 URL",
+        ),
+        ("{'https://x＃y/': x}", "`projects:` key `https://x＃y/` is not a well-formed"),
     ],
 )
 def test_projects_reject_malformed_url_and_null(tmp_path: Path, projects: str, named: str) -> None:
