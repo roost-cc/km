@@ -243,24 +243,17 @@ class Loader:
     """One project's files. A path outside ``root`` is refused.
 
     ``projects`` is the ``projects:`` map of the project's config file, as
-    written. ``url`` is set on a loader of another project (a foreign
-    loader): the ``projects:`` key that opened it. km never writes to a
-    file of a foreign loader. ``registry`` is shared by the loaders of one
-    run: project directory → loader."""
+    written (:meth:`open` sets it). ``url`` is set on a loader of another
+    project (a foreign loader): the ``projects:`` key that opened it. km
+    never writes to a file of a foreign loader. The loaders of one run
+    share a registry: project directory → loader."""
 
-    def __init__(
-        self,
-        root: Path,
-        *,
-        projects: Mapping[str, str] | None = None,
-        url: str | None = None,
-        registry: dict[Path, Loader] | None = None,
-    ) -> None:
+    def __init__(self, root: Path, *, url: str | None = None) -> None:
         self.root = Path(root).resolve()
-        self.projects = dict(projects or {})
+        self.projects: dict[str, str] = {}
         self.url = url
         self._files: dict[Path, File] = {}
-        self._registry = {self.root: self} if registry is None else registry
+        self._registry: dict[Path, Loader] = {self.root: self}
 
     @classmethod
     def open(
@@ -273,7 +266,7 @@ class Loader:
         ``projects:``; the file's own load errors propagate as in
         :meth:`File.written`."""
         config = Path(config).resolve()
-        loader = cls(config.parent, url=url, registry={})
+        loader = cls(config.parent, url=url)
         file = loader.file(config)
         data = file.written()
         if data is None:
@@ -282,8 +275,9 @@ class Loader:
             raise RefError("top-level must be a mapping")
         check_schema(data, file.label)
         loader.projects = _check_projects(data.get("projects"), file.label)
-        loader._registry = {loader.root: loader} if registry is None else registry
-        loader._registry.setdefault(loader.root, loader)
+        if registry is not None:
+            registry[loader.root] = loader
+            loader._registry = registry
         return loader
 
     @property
