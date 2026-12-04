@@ -83,7 +83,7 @@ class StaleRow:
 
 @dataclass
 class MissingRow:
-    """Publisher has no entry at the address the manifest declares."""
+    """Publisher has no entry at the address the mapping file declares."""
 
     slug: str  # the manifest's slug
     local_name: str | None

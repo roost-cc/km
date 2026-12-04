@@ -36,8 +36,9 @@ and, for the other commands:
 A destination's mapping file (``mapping:``, for example
 ``mappings/<name>.yaml``) maps each manifest's slug to its section for
 the publisher (F-181 D3). Each section's shape is opaque to km — the
-publisher interprets it. Most publishers use an env-keyed mapping (``dev:``, ``prod:``, …); ``template_file`` uses a
-list of per-spec entries instead. The base class's
+publisher interprets it. Most publishers use an env-keyed mapping
+(``dev:``, ``prod:``, …); ``template_file`` uses a list of per-spec
+entries instead. The base class's
 :meth:`Publisher.declared_envs` covers the env-keyed-mapping case;
 publishers with other shapes (template_file) override it.
 Underscore-prefixed keys in env-keyed mappings are reserved for
@@ -271,8 +272,8 @@ class Publisher(ABC):
     def declared_envs(self, section: Any) -> set[str]:
         """Return the set of envs this publisher's section declares.
 
-        Within the envs a destination accepts, the manifest says which
-        of them a secret goes to: orchestration uses this to enumerate
+        Within the envs a destination accepts, the manifest's section in
+        the mapping file says which of them a secret goes to: orchestration uses this to enumerate
         the per-destination per-env work units (publish, validate).
 
         Default: top-level keys whose values are mappings, skipping
