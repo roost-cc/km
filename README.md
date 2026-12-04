@@ -169,8 +169,9 @@ that is one whole `$ref` does not. `mapping:` itself is a plain path, not
 a `$ref`. A destination whose `mapping:` is missing, names a missing
 file, names a file that is not a mapping of slug to section, or has a
 null entry for a listed slug fails like a target with an unresolved
-`$ref`. In `km validate`, an entry whose slug names no manifest, or names
-a manifest with no `secrets:`, is an error. A
+`$ref`. In `km validate <target>`, an entry whose slug names no manifest
+is an error, and so is an entry for a manifest that the target lists and
+that has no `secrets:`. A
 manifest that still has a `publishers:` key fails to load, naming
 `mappings/<publisher>.yaml`.
 
@@ -449,10 +450,12 @@ references), a file it cannot read, a path that names no node, a `$ref`
 beside another key, a `$ref` whose value is not a string, and a
 reference outside the project. `km validate <target>` reports, as
 errors naming the file and pointer, every `$ref` of the target's
-manifests that does not resolve and each refused place; when the
-target's own `$ref`s in `config.yaml` or in its entries of a mapping
-file do not resolve, it reports each of them and the reason the target
-failed. The loader is `km/refs.py`.
+manifests that does not resolve and each refused place. When the
+target's own `$ref`s in `config.yaml` do not resolve, it reports each of
+them and the reason the target failed, and reads none of the target's
+mapping files. When they resolve and the target fails on a mapping
+file, it reports the reason and each `$ref` of the target's entries in
+its mapping files that does not resolve. The loader is `km/refs.py`.
 
 ## Producers
 

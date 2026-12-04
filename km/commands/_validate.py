@@ -314,7 +314,7 @@ def _validate_mapping(
     """Schema-check the entries of a destination's mapping file (F-181 D3,
     D6). Returns ``(errors, slugs)``: an entry whose slug names no
     manifest of the project (``manifests``) is an error, so is an entry
-    for a manifest with no ``secrets:``, and the publisher's
+    for a manifest of the target with no ``secrets:``, and the publisher's
     :meth:`Publisher.validate` checks the section of each manifest of the
     target that parsed (``parsed``, slug → data), with that manifest's
     ``secrets:``. ``slugs`` names the manifests whose
