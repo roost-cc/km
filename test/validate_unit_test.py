@@ -31,6 +31,7 @@ _DESTINATIONS = {
     "template_file": {"root": "/nonexistent/out"},
     "yaml_file": {"files": {"s": "/nonexistent/s.{env}.yaml"}},
     "cloudflare_worker": {"account_id": "a", "api_token": "t"},
+    "postgresql": {"dev": {"host": "h", "database": "d", "user": "u"}},
 }
 
 
@@ -454,6 +455,42 @@ def test_infisical_entry_for_a_secret_the_manifest_lacks_is_rejected(tmp_path: P
     p = _write(proj, "x.yaml", _ROTATED_K)
     errs = _errs(p, proj, cfg, {"infisical": {"dev": {"k": "/x/k", "gone": "/x/gone"}}})
     assert errs == ["mappings/infisical.yaml: x: ['dev']['gone']: names no secret in `secrets:`"]
+
+
+# A well-formed section of each publisher for the secret `k`.
+_K_SECTIONS: dict[str, Any] = {
+    "infisical": {"dev": {"k": "/x/k"}},
+    "template_file": [{"template": "t.tmpl", "output": "o.{env}", "envs": {"dev": {"k": "K"}}}],
+    "yaml_file": {"dev": {"k": "s:$.k"}},
+    "cloudflare_worker": {"dev": {"k": "w/K"}},
+    "postgresql": {"dev": {"k": "role"}},
+}
+
+
+@pytest.mark.parametrize("publisher", sorted(_K_SECTIONS))
+@pytest.mark.parametrize(
+    "manifest",
+    ["service: x\nlogin: {id: a}\n", "service: x\nsecrets: {}\n", "service: x\nsecret: {k: v}\n"],
+    ids=["login-only", "empty-secrets", "misspelt-secrets-key"],
+)
+def test_validate_reports_a_mapping_entry_for_a_manifest_with_no_secrets(
+    tmp_path: Path, publisher: str, manifest: str
+) -> None:
+    """A section says where secrets go: an entry for a manifest that has
+    none is an error, for every publisher."""
+    proj, cfg = _project(tmp_path)
+    (proj.dir / "templates").mkdir()
+    (proj.dir / "templates" / "t.tmpl").write_text("K=${K}\n")
+    p = _write(proj, "x.yaml", manifest)
+    assert _errs(p, proj, cfg) == []
+    errs = _errs(p, proj, cfg, {publisher: _K_SECTIONS[publisher]})
+    assert (
+        f"mappings/{publisher}.yaml: x: the manifest has no `secrets:`, so it has no section"
+        in (errs)
+    )
+    # The same section of a manifest that has the secret passes.
+    p.write_text(_ROTATED_K)
+    assert _errs(p, proj, cfg, {publisher: _K_SECTIONS[publisher]}) == []
 
 
 # --- S-378: template_file publisher validation ---

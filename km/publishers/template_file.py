@@ -297,12 +297,10 @@ class TemplateFilePublisher(Publisher):
                         f"name (got {local_name!r})"
                     )
                     continue
-                # Vendor-style cross-reference: when secrets: is non-empty
-                # the manifest is the source of truth and every
-                # template_file local_name must resolve to a key there.
-                # (Empty secrets: = system-style manifest; values are
-                # minted at rotation and checked through the rotation
-                # cross-reference walk.)
+                # Every template_file local_name must name a key of
+                # secrets:. Empty secrets means not known here: `km
+                # validate` reports a section of a manifest with no
+                # secrets itself.
                 if (
                     secrets_keys
                     and local_name not in secrets_keys

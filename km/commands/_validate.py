@@ -311,7 +311,8 @@ def _validate_mapping(
 ) -> tuple[list[str], set[str]]:
     """Schema-check the entries of a destination's mapping file (F-181 D3,
     D6). Returns ``(errors, slugs)``: an entry whose slug names no
-    manifest of the project (``manifests``) is an error, and the
+    manifest of the project (``manifests``) is an error, so is an entry
+    for a manifest with no ``secrets:``, and the
     publisher's :meth:`Publisher.validate` checks the section of each
     manifest of the target that parsed (``parsed``, slug → data), with
     that manifest's ``secrets:``. ``slugs`` names the manifests whose
@@ -326,10 +327,16 @@ def _validate_mapping(
         return errors, bad
     pairs = ((slug, manifest_secrets(data)) for slug, data in parsed.items())
     for ref in manifest_refs(ld.destination, pairs):
+        # A section says where secrets go, so a manifest with none has no
+        # section; a publisher reads empty `secrets` as not known.
+        none = [] if ref.secrets else ["the manifest has no `secrets:`, so it has no section"]
         found = located(
             mapping.file,
             ref.slug,
-            ld.publisher.validate(slug=ref.slug, section=ref.section, secrets=ref.secrets),
+            [
+                *none,
+                *ld.publisher.validate(slug=ref.slug, section=ref.section, secrets=ref.secrets),
+            ],
         )
         if found:
             errors.extend(found)
