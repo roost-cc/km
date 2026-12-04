@@ -493,6 +493,35 @@ def test_problems_skips_ref_keys_under_skipped_nodes(
         assert start in problem, problems
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Under a kept key each is reported; under another key, none.
+        (
+            "notes: {a: {$ref: '#/missing'}}\nsecrets: {b: {$ref: '#/missing'}}\n",
+            ["`m.yaml#/notes/a`"],
+        ),
+        ("notes:\n  ? {$ref: '#/x'}\n  : y\n", ["`m.yaml#/notes` has a `$ref` as a key"]),
+        ("secrets:\n  ? {$ref: '#/x'}\n  : y\n", []),
+        # A key that is not a string is not a kept key.
+        ("1: {$ref: '#/missing'}\n", []),
+        # A key at the top is under no key.
+        ("? {$ref: '#/x'}\n: y\n", ["`m.yaml#` has a `$ref` as a key"]),
+        # A file that is not a mapping has no top-level key to leave out.
+        ("- {$ref: '#/missing'}\n", ["`m.yaml#/0`"]),
+    ],
+)
+def test_problems_checks_only_the_kept_top_level_keys(
+    tmp_path: Path, text: str, expected: list[str]
+) -> None:
+    """`only` checks the nodes under the top-level keys it names, as a
+    `skip` of every other top-level key does."""
+    problems = _files(tmp_path, {"m.yaml": text}).file("m.yaml").problems(only=["notes"])
+    assert len(problems) == len(expected), problems
+    for problem, start in zip(problems, expected, strict=True):
+        assert start in problem, problems
+
+
 def test_check_write_refuses_a_ref_at_the_node_or_on_its_path(tmp_path: Path) -> None:
     loader = _files(tmp_path, {"a.yaml": "s: {a: {$ref: '#/x'}, b: 1}\nr: {$ref: '#/s'}\nx: 2\n"})
     f = loader.file("a.yaml")

@@ -754,8 +754,7 @@ def run(args: argparse.Namespace) -> int:
             try:
                 data = file.written()
                 if isinstance(data, dict):
-                    skip = [refs.join_pointer((str(k),)) for k in data if k != "notes"]
-                    problems = file.problems(skip=skip)
+                    problems = file.problems(only=["notes"])
                     moved = publishers_error(file)
             except yaml.YAMLError as e:
                 result.schema_errors[rel] = [f"{rel}: YAML parse error: {describe_error(e)}"]
