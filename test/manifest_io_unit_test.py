@@ -15,7 +15,7 @@ from km.manifest_io import (
     login_errors,
     write_secrets,
 )
-from km.refs import File, Loader
+from km.refs import File, Loader, RefError
 
 SAMPLE_MANIFEST = """# top-level comment
 service: acme
@@ -156,6 +156,20 @@ def test_load_manifest_takes_no_accounts_dir(tmp_path: Path) -> None:
     d = _manifests(tmp_path, x="service: x\n")
     with pytest.raises(TypeError):
         load_manifest(Loader(tmp_path), d / "x.yaml", accounts_dir=tmp_path)  # type: ignore[call-arg]
+
+
+def test_load_manifest_leaves_out_the_skipped_nodes_before_it_resolves(tmp_path: Path) -> None:
+    """F-180 D7: `km validate` leaves out a `$ref` km cannot read; without
+    the skip, the same manifest fails."""
+    d = _manifests(
+        tmp_path,
+        x="service: x\nlogin: {$ref: 'https://example.test/p/u.yaml#/login'}\nsecrets: {k: v}\n",
+    )
+    assert login_errors(Loader(tmp_path).file(d / "x.yaml"), ["/login"]) == []
+    data = load_manifest(Loader(tmp_path), d / "x.yaml", ["/login"])
+    assert data == {"service": "x", "secrets": {"k": "v"}}
+    with pytest.raises(RefError, match="matches no `projects:` entry"):
+        load_manifest(Loader(tmp_path), d / "x.yaml")
 
 
 def test_load_manifest_leaves_login_and_notes_unexpanded(

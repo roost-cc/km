@@ -478,7 +478,7 @@ def test_problems_reports_bad_key_and_other_bad_refs(
     problems = loader.file("m.yaml").problems()
     assert len(problems) == len(expected), problems
     for problem, start in zip(problems, expected, strict=True):
-        assert start in problem, problems
+        assert start in problem.message, problems
 
 
 @pytest.mark.parametrize(
@@ -510,7 +510,7 @@ def test_problems_skips_ref_keys_under_skipped_nodes(
     problems = _files(tmp_path, {"m.yaml": text}).file("m.yaml").problems(skip=["/secrets"])
     assert len(problems) == len(expected), problems
     for problem, start in zip(problems, expected, strict=True):
-        assert start in problem, problems
+        assert start in problem.message, problems
 
 
 @pytest.mark.parametrize(
@@ -539,7 +539,7 @@ def test_problems_checks_only_the_kept_top_level_keys(
     problems = _files(tmp_path, {"m.yaml": text}).file("m.yaml").problems(only=["notes"])
     assert len(problems) == len(expected), problems
     for problem, start in zip(problems, expected, strict=True):
-        assert start in problem, problems
+        assert start in problem.message, problems
 
 
 def test_check_write_refuses_a_ref_at_the_node_or_on_its_path(tmp_path: Path) -> None:
@@ -776,6 +776,113 @@ def test_an_unset_variable_fails_only_the_refs_through_its_entry(
 def test_a_wrong_projects_fails_the_open(tmp_path: Path, projects: str, named: str) -> None:
     with pytest.raises(RefError, match=re.escape(named)):
         _projects(tmp_path, projects, {})
+
+
+# --- A file km cannot read (F-180 D2, D5, D7) ---
+
+# A git-crypt file: the header, then bytes that are neither UTF-8 nor YAML.
+CIPHERTEXT = refs.GIT_CRYPT_HEADER + b"\x00\x8f\xff\xfe SECRET-VALUE: [\n"
+REF_TEXT = f"{OTHER}manifests/user.yaml#/login"
+
+
+def _unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> Loader:
+    """A home project whose ``m.yaml`` has ``login: {$ref: REF_TEXT}``, and
+    whose ``projects:`` entry for :data:`OTHER` is ``$KM_TEST_OTHER``, set
+    up so that km cannot read that file for the reason ``case``."""
+    monkeypatch.setenv("KM_TEST_OTHER", str(tmp_path / "other"))
+    files = {
+        "home/m.yaml": f"login: {{$ref: '{REF_TEXT}'}}\nsecrets: {{pw: SECRET-VALUE}}\n",
+        "other/manifests/user.yaml": "login: {id: SECRET-VALUE}\n",
+    }
+    home = _projects(tmp_path, f"{{'{OTHER}': $KM_TEST_OTHER}}", files)
+    if case == "unset":
+        monkeypatch.delenv("KM_TEST_OTHER")
+    elif case == "no-checkout":
+        monkeypatch.setenv("KM_TEST_OTHER", str(tmp_path / "absent"))
+    elif case == "no-config":
+        (tmp_path / "other" / "config.yaml").unlink()
+    elif case == "locked":
+        (tmp_path / "other" / "manifests" / "user.yaml").write_bytes(CIPHERTEXT)
+    elif case == "locked-config":
+        (tmp_path / "other" / "config.yaml").write_bytes(CIPHERTEXT)
+    return home
+
+
+_FIXES = {
+    "unset": "needs undefined env var(s): $KM_TEST_OTHER; set it to the directory of a checkout",
+    "no-checkout": "FileNotFoundError",
+    "no-config": "FileNotFoundError",
+    "locked": "is git-crypt ciphertext; run `git-crypt unlock` in",
+    "locked-config": "is git-crypt ciphertext; run `git-crypt unlock` in",
+}
+
+
+@pytest.mark.parametrize("case", list(_FIXES))
+def test_a_file_of_another_project_km_cannot_read_is_ref_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Each D7 case raises RefUnavailable. The message names the
+    reference, the URL prefix and the fix, and no value."""
+    home = _unreadable(tmp_path, monkeypatch, case)
+    with pytest.raises(refs.RefUnavailable) as ei:
+        home.file("m.yaml").read("/login")
+    message = str(ei.value)
+    assert message.startswith(
+        f"cannot read `m.yaml#/login` through `m.yaml#/login` ($ref: {REF_TEXT})"
+    )
+    assert f"`{OTHER}" in message and _FIXES[case] in message, message
+    if case in ("no-checkout", "no-config"):
+        assert "put a checkout of that project at" in message
+    assert "SECRET-VALUE" not in message and "YAML" not in message
+
+
+def test_a_ciphertext_file_of_the_home_project_is_a_plain_ref_error(tmp_path: Path) -> None:
+    loader = _files(tmp_path, {"m.yaml": "v: {$ref: 'locked.yaml#/v'}\n"})
+    (tmp_path / "locked.yaml").write_bytes(CIPHERTEXT)
+    for read in (
+        lambda: loader.file("m.yaml").read("/v"),
+        lambda: loader.file("locked.yaml").written(),
+        lambda: loader.file("locked.yaml").problems(),
+        lambda: loader.file("locked.yaml").write({"/v": 1}),
+    ):
+        with pytest.raises(RefError) as ei:
+            read()
+        assert type(ei.value) is RefError
+        assert "`locked.yaml` is git-crypt ciphertext; run `git-crypt unlock`" in str(ei.value)
+        assert "SECRET-VALUE" not in str(ei.value)
+    assert (tmp_path / "locked.yaml").read_bytes() == CIPHERTEXT
+
+
+def test_a_file_that_only_contains_the_header_later_is_yaml(tmp_path: Path) -> None:
+    loader = _files(tmp_path, {"m.yaml": "v: ' GITCRYPT '\n"})
+    assert loader.file("m.yaml").read("/v") == " GITCRYPT "
+
+
+def test_problems_names_the_pointer_and_marks_an_unreadable_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _unreadable(tmp_path, monkeypatch, "unset")
+    (home.root / "m.yaml").write_text(
+        f"login: {{$ref: '{REF_TEXT}'}}\nnotes: {{a: {{$ref: '#/nope'}}}}\n"
+    )
+    problems = home.file("m.yaml").problems()
+    assert [(p.pointer, p.unavailable) for p in problems] == [
+        ("/login", True),
+        ("/notes/a", False),
+    ]
+    assert "needs undefined env var(s)" in problems[0].message
+    assert "has no `nope`" in problems[1].message
+
+
+def test_written_leaves_out_the_skipped_nodes(tmp_path: Path) -> None:
+    loader = _files(tmp_path, {"m.yaml": "login: {id: me}\nl: [a, b]\nn: {1: x, y: z}\n"})
+    file = loader.file("m.yaml")
+    assert file.written(["/login", "/l/0", "/n/1", "/absent/x"]) == {
+        "l": [None, "b"],
+        "n": {"y": "z"},
+    }
+    assert file.written([""]) is None
+    assert file.written()["login"] == {"id": "me"}
 
 
 # --- README ---

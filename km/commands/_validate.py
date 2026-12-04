@@ -10,7 +10,10 @@ to no target). Three gates, run in order:
    via the loader; every destination's publisher loads; in each
    destination's mapping file every slug names a manifest, and the
    publisher's ``validate()`` passes for the section of each manifest the
-   target lists (F-181 D3, D6); no destination of the target has a
+   target lists (F-181 D3, D6); a ``$ref`` of a manifest into a file of
+   another project that km cannot read is a ``warn:`` line, and the rest
+   of the manifest is checked without that node (F-180 D2, D7); no
+   destination of the target has a
    ``$ref`` where its publisher writes, for example under the infisical
    destination's ``credentials:`` node (F-177 D3,
    :meth:`Publisher.destination_problems`).
@@ -174,6 +177,23 @@ def _rotated_ref_errors(file: refs.File, loc: str) -> list[str]:
     return out
 
 
+def _warn_unavailable(problems: list[refs.Problem], loc: str) -> tuple[list[str], list[str]]:
+    """``(skip, errors)`` of a manifest's ``$ref`` problems (F-180 D2, D7):
+    a ``$ref`` into a file of another project that km cannot read is a
+    ``warn:`` line, and its pointer goes in ``skip``, so the rest of the
+    manifest is checked as if that node were absent. Every other problem
+    is an error."""
+    skip: list[str] = []
+    errors: list[str] = []
+    for p in problems:
+        if p.unavailable:
+            _warn(f"{loc}: {p.message}")
+            skip.append(p.pointer)
+        else:
+            errors.append(p.message)
+    return skip, errors
+
+
 def _validate_file(
     path: Path,
     project: Project,
@@ -190,11 +210,11 @@ def _validate_file(
     loc = path.relative_to(project.dir).as_posix()
     file = cfg.loader.file(path)
     try:
-        ref_problems = file.problems()
+        skip, ref_problems = _warn_unavailable(file.problems(), loc)
         rotated = _rotated_ref_errors(file, loc)
         if ref_problems:
             return [*(f"{loc}: {e}" for e in ref_problems), *rotated], None
-        data = load_manifest(cfg.loader, path)
+        data = load_manifest(cfg.loader, path, skip)
     except yaml.YAMLError as e:
         return [f"{path.name}: YAML parse error: {describe_error(e)}"], None
     except (FileNotFoundError, ValueError) as e:
@@ -202,7 +222,7 @@ def _validate_file(
     if data is None:
         return [f"{path.name}: top-level must be a mapping"], None
 
-    errors.extend(f"{loc}: {e}" for e in login_errors(file))
+    errors.extend(f"{loc}: {e}" for e in login_errors(file, skip))
     errors.extend(rotated)
 
     secrets = data.get("secrets") or {}
@@ -672,9 +692,14 @@ def run(args: argparse.Namespace) -> int:
         # Report every `$ref` of the config that does not resolve, except
         # in other targets: their files may be ones this user cannot read.
         others = [*cfg.targets, *cfg.unresolved]
-        config_errors = cfg.loader.file(cfg.path).problems(
-            skip=[refs.join_pointer(("targets", str(t))) for t in others if t != target_name]
-        )
+        # A `$ref` the target cannot read is an error here, not a warning
+        # (F-180 D2 addition).
+        config_errors = [
+            p.message
+            for p in cfg.loader.file(cfg.path).problems(
+                skip=[refs.join_pointer(("targets", str(t))) for t in others if t != target_name]
+            )
+        ]
         if config_errors:
             result.schema_errors[cfg.path.name] = [f"{cfg.path.name}: {e}" for e in config_errors]
         # And every `$ref` problem of the target's mapping files.
@@ -754,7 +779,10 @@ def run(args: argparse.Namespace) -> int:
             try:
                 data = file.written()
                 if isinstance(data, dict):
-                    problems = file.problems(only=["notes"])
+                    # A `$ref` in `login:` km cannot read is a warning, and
+                    # login_errors reports the other problems of `login:`.
+                    skip, _ = _warn_unavailable(file.problems(only=["login"]), rel)
+                    _, problems = _warn_unavailable(file.problems(only=["notes"]), rel)
                     moved = publishers_error(file)
             except yaml.YAMLError as e:
                 result.schema_errors[rel] = [f"{rel}: YAML parse error: {describe_error(e)}"]
@@ -765,7 +793,7 @@ def run(args: argparse.Namespace) -> int:
             if not isinstance(data, dict):
                 result.schema_errors[rel] = [f"{rel}: top-level must be a mapping"]
                 continue
-            errors = [f"{rel}: {e}" for e in [*problems, *login_errors(file)]]
+            errors = [f"{rel}: {e}" for e in [*problems, *login_errors(file, skip)]]
             if moved:  # as `load_manifest` reports it for a listed manifest
                 errors.append(f"{rel}: {describe_error(ValueError(moved))}")
             if errors:

@@ -472,6 +472,18 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
   never writes to a file of another project. `projects:` itself may not
   be a `$ref`, and errors name a file of another project by its URL.
 
+  When km cannot read a file of another project, a command that needs
+  it stops with one error that names the reference, the URL prefix and
+  the fix. The cases are: the checkout directory or its `config.yaml`
+  is missing, the `projects:` entry names an unset variable, or the file
+  is still git-crypt ciphertext. km treats a file whose first 10 bytes
+  are `\0GITCRYPT\0` (git-crypt's header) as ciphertext, in every
+  project, and never reports it as a YAML error. In `km validate`, such
+  a `$ref` in a manifest is a `warn:` line and does not fail the check:
+  km checks the rest of the manifest as if that node were absent. A
+  target in `config.yaml` with such a `$ref` stays unresolved, and
+  `km validate` of that target fails.
+
 - km writes a file as written and never through a reference. When a
   `$ref` is at or above a node that km would change, km writes nothing
   and the error names the reference.

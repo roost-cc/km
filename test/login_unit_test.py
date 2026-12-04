@@ -636,14 +636,15 @@ def test_km_login_read_failure_is_a_controlled_error(
 ) -> None:
     path = project / "aws-sso.yaml"
     path.write_text(_manifest("{id: me}", "hunter2"))
-    real = Path.read_text
+    # km reads a file's bytes first, to test for git-crypt ciphertext (F-180 D5).
+    real = Path.read_bytes
 
     def fail(self, *args, **kwargs):
         if self == path.resolve():
             raise exc
         return real(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", fail)
+    monkeypatch.setattr(Path, "read_bytes", fail)
     rc, _, opened = _login_run(_args())
     assert rc == 1
     assert opened.calls == []

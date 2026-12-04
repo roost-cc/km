@@ -1236,3 +1236,131 @@ def test_validate_reports_why_a_target_failed_beside_its_broken_refs(
         assert all(line.startswith(f"{file}: ") for line in errors[file]), out
         assert any(f"cannot read `{file}#/w`" in line for line in errors[file]), out
     assert "#/o`" not in out
+
+
+# --- A `$ref` into a file of another project that km cannot read (F-180 D2, D7) ---
+
+_OTHER = "https://example.test/other/"
+_LOGIN_REF = f"{_OTHER}manifests/user.yaml#/login"
+
+
+def _other_project(
+    tmp_path: Path,
+    monkeypatch,
+    case: str,
+    manifest: str,
+    destination_extra: str = "",
+    unlisted: str | None = None,
+) -> int:
+    """`km validate local --schema-only` of a home project whose manifest
+    ``workers`` is ``manifest``, and whose ``projects:`` maps :data:`_OTHER`
+    to ``$KM_TEST_OTHER``: a readable checkout (``ok``), or one km cannot
+    read (``unset``, ``no-checkout``, ``locked``). ``unlisted``, when
+    given, is a manifest ``user`` that the target does not list."""
+    import argparse
+
+    from km import refs
+    from km.commands import _validate
+
+    other = tmp_path / "other"
+    (other / "manifests").mkdir(parents=True)
+    (other / "config.yaml").write_text("schema: 2\n")
+    (other / "manifests" / "user.yaml").write_text("login: {id: me, url: https://x.test}\n")
+    monkeypatch.setenv("KM_TEST_OTHER", str(other))
+    if case == "unset":
+        monkeypatch.delenv("KM_TEST_OTHER")
+    elif case == "no-checkout":
+        monkeypatch.setenv("KM_TEST_OTHER", str(tmp_path / "absent"))
+    elif case == "locked":
+        (other / "manifests" / "user.yaml").write_bytes(refs.GIT_CRYPT_HEADER + b"\x8f\xff")
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, workers=manifest, **({"user": unlisted} if unlisted else {}))
+    (proj.dir / "config.yaml").write_text(
+        f"schema: 2\nprojects:\n  '{_OTHER}': $KM_TEST_OTHER\nenvironments: [dev]\n"
+        "targets:\n  local:\n    manifests: [workers]\n"
+        "    destinations:\n      - publisher: template_file\n"
+        "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
+        f"        root: {tmp_path / 'out'}\n{destination_extra}"
+    )
+    monkeypatch.chdir(proj.dir)
+    return _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            schema_only=True,
+            json=False,
+            verbose=False,
+        )
+    )
+
+
+_WORKERS = f"service: workers\nlogin: {{$ref: '{_LOGIN_REF}'}}\n" + _LISTED.split("\n", 1)[1]
+
+
+@pytest.mark.parametrize("case", ["unset", "no-checkout", "locked"])
+def test_validate_warns_for_a_login_in_a_project_it_cannot_read(
+    tmp_path: Path, monkeypatch, capsys, case: str
+) -> None:
+    rc = _other_project(tmp_path, monkeypatch, case, _WORKERS)
+    out, err = capsys.readouterr()
+    assert rc == 0, out + err
+    warns = [line for line in err.splitlines() if line.startswith("warn: ")]
+    assert len(warns) == 1, err
+    assert warns[0].startswith("warn: manifests/workers.yaml: RefUnavailable: "), err
+    assert f"($ref: {_LOGIN_REF})" in warns[0] and f"`{_OTHER}" in warns[0], err
+    assert "valid: 1 manifest(s) checked" in out
+
+
+def test_validate_still_reports_the_other_errors_of_that_manifest(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    manifest = _WORKERS.replace("runbook: r.md\n", "") + "notes: [x]\n"
+    rc = _other_project(tmp_path, monkeypatch, "unset", manifest)
+    out, err = capsys.readouterr()
+    assert rc == 1, out
+    assert len([line for line in err.splitlines() if line.startswith("warn: ")]) == 1, err
+    assert "manifests/workers.yaml: `notes:` must be a mapping" in out
+    assert "manifests/workers.yaml: `rotation.runbook` is required" in out
+    assert "login" not in out
+
+
+def test_validate_reads_the_login_of_a_project_it_can_read(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    rc = _other_project(tmp_path, monkeypatch, "ok", _WORKERS)
+    out, err = capsys.readouterr()
+    assert rc == 0 and "warn:" not in err, out + err
+    bad = _WORKERS.replace("#/login", "#/nope")
+    (tmp_path / "2").mkdir()
+    rc = _other_project(tmp_path / "2", monkeypatch, "ok", bad)
+    out, err = capsys.readouterr()
+    assert rc == 1, out
+    assert f"`{_OTHER}manifests/user.yaml#` has no `nope`" in out
+    assert "warn:" not in err
+
+
+def test_validate_warns_for_an_unlisted_login_in_a_project_it_cannot_read(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    unlisted = f"service: user\nlogin: {{$ref: '{_LOGIN_REF}'}}\nnotes: [x]\n"
+    rc = _other_project(tmp_path, monkeypatch, "unset", _LISTED, unlisted=unlisted)
+    out, err = capsys.readouterr()
+    assert rc == 1, out
+    warns = [line for line in err.splitlines() if line.startswith("warn: ")]
+    assert len(warns) == 1 and warns[0].startswith("warn: manifests/user.yaml: "), err
+    assert "manifests/user.yaml: `notes:` must be a mapping" in out
+
+
+def test_validate_fails_a_target_whose_ref_it_cannot_read(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """F-180 D2 addition: a target's `$ref` into a file km cannot read
+    leaves the target unresolved, and `km validate` exits with the error."""
+    extra = f"        account: {{$ref: '{_OTHER}values.yaml#/a'}}\n"
+    rc = _other_project(tmp_path, monkeypatch, "unset", _LISTED, extra)
+    out, err = capsys.readouterr()
+    assert rc == 1, out
+    assert "warn:" not in err
+    assert "config.yaml: RefUnavailable: cannot read `config.yaml#/targets/local/" in out
+    assert "needs undefined env var(s): $KM_TEST_OTHER" in out

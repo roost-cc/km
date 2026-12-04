@@ -425,7 +425,7 @@ def _ref_problems(loader: refs.Loader, name: str, listed: list[str]) -> dict[str
         data = file.unkeyed()
         if not isinstance(data, dict) or refs.is_ref(data):
             return {}
-        found = file.problems(only=listed)
+        found = [p.message for p in file.problems(only=listed)]
     except (OSError, UnicodeDecodeError, yaml.YAMLError, refs.RefError):
         return {}
     return {file.label: found} if found else {}

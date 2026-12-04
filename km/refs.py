@@ -24,7 +24,10 @@ of another project.
 
 Every error is a :class:`RefError`. Its message names files, pointers
 and references, never a value: km cannot tell whether a node that a
-reference names is a secret.
+reference names is a secret. A file of another project that km cannot
+read (no checkout, an unset variable, git-crypt ciphertext) is a
+:class:`RefUnavailable`, which ``km validate`` reports as a warning
+(F-180 D2, D7).
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ import io
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 from urllib.parse import quote, unquote, urldefrag, urljoin, urlsplit
 from urllib.request import url2pathname
 
@@ -61,6 +64,11 @@ DELETE = object()
 
 _UNREAD = object()
 
+# The first bytes of a file that git-crypt has encrypted (F-180 D5), from
+# git-crypt's source code. km reads this prefix and nothing else of the
+# format.
+GIT_CRYPT_HEADER = b"\0GITCRYPT\0"
+
 
 class RefError(ValueError):
     """A reference km cannot follow, or a write that would replace one."""
@@ -69,6 +77,23 @@ class RefError(ValueError):
     def message(self) -> str:
         """km's own text: it names files, pointers and references, never a value."""
         return self.args[0]
+
+
+class RefUnavailable(RefError):
+    """A file of another project that km cannot read (F-180 D2, D7): the
+    checkout directory or its config file is missing, the ``projects:``
+    entry names an unset variable, or the file is git-crypt ciphertext.
+    The message names the fix."""
+
+
+class Problem(NamedTuple):
+    """One problem of :meth:`File.problems`: the pointer of the ``$ref``
+    (or of the mapping that has a ``$ref`` as a key), the message, and
+    whether it is a :class:`RefUnavailable`."""
+
+    pointer: str
+    message: str
+    unavailable: bool = False
 
 
 def parse_ref(text: str, base: Path) -> tuple[Path | str, JsonPointer]:
@@ -194,6 +219,16 @@ def _drop_ref_keys(node: yaml.Node, parts: tuple[str, ...], seen: set[int] | Non
     return list(dict.fromkeys(out))
 
 
+def _child(node: Any, part: str) -> Any:
+    """The child ``part`` (a pointer part) of the plain data ``node``, or
+    None when it has none."""
+    if isinstance(node, dict):
+        return next((v for k, v in node.items() if str(k) == part), None)
+    if isinstance(node, list) and part.isdigit() and int(part) < len(node):
+        return node[int(part)]
+    return None
+
+
 def _round_trip_yaml() -> YAML:
     rt = YAML()
     rt.preserve_quotes = True
@@ -281,7 +316,9 @@ class Loader:
         """The loader of the project that ``url`` names a file of, and the
         file's path inside it (F-180 D6.3): the longest ``projects:`` key
         that ``url`` starts with, its directory with ``$VAR`` expanded and
-        resolved against this project's directory."""
+        resolved against this project's directory. Raises
+        :class:`RefUnavailable` for an unset variable, a missing checkout or
+        config file, and a config file that is ciphertext (F-180 D7)."""
         from km._envexpand import expand, undefined  # it imports this module
 
         prefix = max((k for k in self.projects if url.startswith(k)), key=len, default=None)
@@ -293,9 +330,10 @@ class Loader:
         written = self.projects[prefix]
         names = undefined(written)
         if names:
-            raise RefError(
+            raise RefUnavailable(
                 f"the `projects:` entry `{prefix}` needs undefined env var(s): "
                 + ", ".join(f"${n}" for n in names)
+                + "; set it to the directory of a checkout of that project"
             )
         root = (self.root / expand(written)).resolve()
         loader = self._registry.get(root)
@@ -304,7 +342,12 @@ class Loader:
             try:
                 loader = Loader.open(config, url=prefix, registry=self._registry)
             except RefError as err:
-                raise RefError(f"`{config}` of `{prefix}`: {err.message}") from None
+                raise type(err)(f"`{config}` of `{prefix}`: {err.message}") from None
+            except FileNotFoundError as err:
+                raise RefUnavailable(
+                    f"cannot load `{config}` of `{prefix}`: {describe_error(err)}; "
+                    f"put a checkout of that project at {root}, or change its `projects:` entry"
+                ) from None
             except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
                 raise RefError(
                     f"cannot load `{config}` of `{prefix}`: {describe_error(err)}"
@@ -332,9 +375,27 @@ class File:
         st = self.path.stat()
         stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
         if self._data is _UNREAD or stamp != self._stamp:
-            self._data = load_yaml(yaml.safe_load, self.path.read_text(encoding="utf-8"))
+            self._data = load_yaml(yaml.safe_load, self._text())
             self._stamp = stamp
         return self._data
+
+    def _text(self) -> str:
+        """The file's text: every read of the file goes through here, so the
+        git-crypt test runs before any YAML parse (F-180 D5). A file that
+        is ciphertext raises :class:`RefUnavailable` in another project and
+        :class:`RefError` in the home project."""
+        raw = self.path.read_bytes()
+        if raw.startswith(GIT_CRYPT_HEADER):
+            if self.loader.foreign:
+                raise RefUnavailable(
+                    f"`{self.label}` is git-crypt ciphertext; run `git-crypt unlock` in "
+                    f"{self.loader.root}, the checkout of `{self.loader.url}`"
+                )
+            raise RefError(
+                f"`{self.label}` is git-crypt ciphertext; run `git-crypt unlock` in the "
+                "project's repo"
+            )
+        return raw.decode("utf-8")
 
     def read(self, pointer: str = "") -> Any:
         """The plain data (a string, number, list or dict) at ``pointer``,
@@ -367,11 +428,28 @@ class File:
             reader.fail(describe_error(err))
         return reader.plain(reader.locate(self, parts)), reader.errors
 
-    def written(self) -> Any:
+    def written(self, skip: Iterable[str] = ()) -> Any:
         """A copy of the file's data as written: no ``$ref`` followed. The
-        file's own load errors propagate as they are (:class:`OSError`,
+        node at each pointer of ``skip`` is left out (a list item becomes
+        None, so the pointers of the other items stay true); ``km validate``
+        leaves out each ``$ref`` that km cannot read (F-180 D7). The file's
+        own load errors propagate as they are (:class:`OSError`,
         :class:`UnicodeDecodeError`, :class:`yaml.YAMLError`)."""
-        return copy.deepcopy(self._parsed())
+        data = copy.deepcopy(self._parsed())
+        for pointer in skip:
+            parts = tuple(JsonPointer(pointer).parts)
+            if not parts:
+                return None
+            node = data
+            for part in parts[:-1]:
+                node = _child(node, part)
+            last = parts[-1]
+            if isinstance(node, dict):
+                for key in [k for k in node if str(k) == last]:
+                    del node[key]
+            elif isinstance(node, list) and last.isdigit() and int(last) < len(node):
+                node[int(last)] = None
+        return data
 
     def resolve(self, value: Any, pointer: str = "") -> Any:
         """``value`` as plain data, with each ``$ref`` in it replaced by the
@@ -426,16 +504,20 @@ class File:
     def _unkeyed(self) -> tuple[list[tuple[str, ...]], Any]:
         """The parts of each mapping that has a ``$ref`` as a key, and
         :meth:`unkeyed`."""
-        root = load_yaml(yaml.compose, self.path.read_text(encoding="utf-8"))
+        root = load_yaml(yaml.compose, self._text())
         keys = _drop_ref_keys(root, ())
         if not keys:
             return keys, self.written()
         return keys, load_yaml(yaml.SafeLoader("").construct_document, root)
 
-    def problems(self, skip: Iterable[str] = (), only: Iterable[str] | None = None) -> list[str]:
-        """One message for each ``$ref`` of the file that km refuses or
-        cannot read, each naming the file and the pointer; the
-        ``km validate`` check of F-177 D3 and D10. Each ``$ref`` that a
+    def problems(
+        self, skip: Iterable[str] = (), only: Iterable[str] | None = None
+    ) -> list[Problem]:
+        """One :class:`Problem` for each ``$ref`` of the file that km
+        refuses or cannot read, each message naming the file and the
+        pointer; the ``km validate`` check of F-177 D3 and D10. A problem
+        has the pointer of its ``$ref``, and ``unavailable`` when it is a
+        :class:`RefUnavailable` (F-180 D7). Each ``$ref`` that a
         reference reads through, also in another file, is checked on its
         own (:meth:`read_each`). A ``$ref`` used as a
         mapping key is refused: a ``$ref`` is a value. Nodes at or under a
@@ -451,7 +533,10 @@ class File:
             kept = set(only)
             skipped |= {(str(k),) for k in data if k not in kept}
         out = [
-            f"`{self.label}#{join_pointer(parts)}` has a `$ref` as a key; a `$ref` is a value"
+            Problem(
+                join_pointer(parts),
+                f"`{self.label}#{join_pointer(parts)}` has a `$ref` as a key; a `$ref` is a value",
+            )
             for parts in keys
             if not any(parts[: len(s)] == s for s in skipped)
         ]
@@ -460,11 +545,15 @@ class File:
             if parts in skipped:
                 return
             if is_ref(node):
+                pointer = join_pointer(parts)
                 try:
-                    _, errors = self._read(join_pointer(parts), {self: data}, tolerant=True)
+                    _, errors = self._read(pointer, {self: data}, tolerant=True)
                 except RefError as err:
                     errors = [err]
-                out.extend(describe_error(err) for err in errors)
+                out.extend(
+                    Problem(pointer, describe_error(err), isinstance(err, RefUnavailable))
+                    for err in errors
+                )
             elif isinstance(node, Mapping):
                 for k, v in node.items():
                     walk(v, (*parts, str(k)))
@@ -510,7 +599,7 @@ class File:
         self._refuse_foreign(next(iter(changes), ""))
         with fileio.locked([self.path.parent]):
             rt = _round_trip_yaml()
-            data = load_yaml(rt.load, self.path.read_text(encoding="utf-8"))
+            data = load_yaml(rt.load, self._text())
             if data is None:
                 # An empty file is an empty mapping, as on the path of a set.
                 data = CommentedMap()
@@ -635,9 +724,11 @@ class _Reader:
         self.reached: list[tuple[str, Path, tuple[str, ...]]] = []
         self.errors: list[RefError] = []
 
-    def fail(self, problem: str) -> NoReturn:
+    def fail(self, problem: str, kind: type[RefError] = RefError) -> NoReturn:
+        """Raise ``kind`` (:class:`RefError`, or :class:`RefUnavailable`
+        for a cause of that class) for ``problem``, naming the chain."""
         via = " → ".join(f"`{node}` ($ref: {text})" for node, text in self.chain)
-        raise RefError(
+        raise kind(
             f"cannot read `{self.address}`" + (f" through {via}" if via else "") + f": {problem}"
         )
 
@@ -646,6 +737,8 @@ class _Reader:
         way and at the node followed; the node itself is not a ``$ref``."""
         try:
             data = self.data[file] if file in self.data else file._parsed()
+        except RefError as err:  # git-crypt ciphertext (File._text)
+            self.fail(err.message, type(err))
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
             self.fail(f"cannot load `{file.label}`: {describe_error(err)}")
         node = self.follow(_Node(file, (), data))
@@ -687,7 +780,7 @@ class _Reader:
             file, pointer = node.file.loader.ref(text, node.file.path)
             self.reached.append((f"`{node}` ($ref: {text})", file.path, tuple(pointer.parts)))
         except RefError as err:
-            self.fail(describe_error(err))
+            self.fail(describe_error(err), type(err))
         return self.locate(file, tuple(pointer.parts))
 
     def plain(self, node: _Node) -> Any:

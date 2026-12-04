@@ -441,6 +441,37 @@ def test_run_single_login_ref_shows_the_referenced_login(
     assert yaml.safe_load(manifest.read_text())["secrets"]["api_key"] == "NEW_KEY"
 
 
+def test_rotate_fails_before_any_prompt_when_the_login_is_in_a_project_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F-180 D2: a login read through `projects:` from a project km cannot
+    read is one error, before the interactive producer prompts."""
+    other = "https://example.test/other/"
+    proj = _make_project(tmp_path)
+    _config_path(proj).write_text(f"schema: 2\nprojects:\n  '{other}': $KM_TEST_OTHER\n")
+    monkeypatch.delenv("KM_TEST_OTHER", raising=False)
+    manifest = proj / "manifests" / "workers.yaml"
+    body = (
+        f"service: workers\nlogin: {{$ref: '{other}manifests/user.yaml#/login'}}\n"
+        + "secrets:\n"
+        + _LOGIN_ONLY.split("secrets:\n", 1)[1]
+    )
+    manifest.write_text(body)
+    seen = _record_menu(monkeypatch)
+
+    def no_stdin(prompt: str = "") -> str:
+        raise AssertionError("the producer prompted")
+
+    monkeypatch.setattr("builtins.input", no_stdin)
+    rc = _rotate.run(_make_args(slug="workers", config=str(_config_path(proj)), force="password"))
+    assert rc != 0
+    assert seen == []
+    err = capsys.readouterr().err
+    assert "RefUnavailable: " in err and f"($ref: {other}manifests/user.yaml#/login)" in err
+    assert f"`{other}` needs undefined env var(s): $KM_TEST_OTHER; set it" in err
+    assert manifest.read_text() == body
+
+
 @pytest.mark.parametrize(
     ("block", "message"),
     [
