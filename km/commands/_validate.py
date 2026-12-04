@@ -197,7 +197,7 @@ def _validate_file(
     except yaml.YAMLError as e:
         return [f"{path.name}: YAML parse error: {describe_error(e)}"], None
     except (FileNotFoundError, ValueError) as e:
-        return [f"{path.name}: {describe_error(e)}"], None
+        return [f"{loc}: {describe_error(e)}"], None
     if data is None:
         return [f"{path.name}: top-level must be a mapping"], None
 

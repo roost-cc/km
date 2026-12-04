@@ -1216,7 +1216,7 @@ def test_a_manifest_with_publishers_is_reported_by_validate_and_refused_by_publi
     [error] = json.loads(capsys.readouterr().out)["schema"]["errors"]
     assert error["manifest"] == "manifests/g.yaml"
     [message] = error["errors"]
-    assert message.startswith(f"g.yaml: ValueError: {moved}")
+    assert message.startswith(f"manifests/g.yaml: ValueError: {moved}")
 
 
 def test_validate_schema_only_skips_publication(tmp_path, monkeypatch, capsys):
