@@ -54,7 +54,7 @@ def manifest_refs(
     return [
         ManifestRef(slug=slug, secrets=secrets, section=sections[slug])
         for slug, secrets in manifests
-        if sections.get(slug) is not None
+        if slug in sections
     ]
 
 

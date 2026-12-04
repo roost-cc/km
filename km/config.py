@@ -411,8 +411,8 @@ def _read_mappings(body: Any, loader: refs.Loader) -> Any:
     a target's is returned as it is, for :func:`_parse_targets` to report.
     Raises :class:`_MappingError` for a missing ``mapping:``, a file km
     cannot read, a file that is not a mapping of slug → section, and an
-    entry of a listed slug that references an unset variable or a
-    ``$ref`` that does not resolve."""
+    entry of a listed slug that is null, or that references an unset
+    variable or a ``$ref`` that does not resolve."""
     if not isinstance(body, dict) or not isinstance(body.get("destinations"), list):
         return body
     listed = body.get("manifests")
@@ -463,6 +463,11 @@ def _read_mapping(name: Any, loader: refs.Loader, listed: list[str]) -> MappingF
             sections[slug] = file.resolve(expanded, refs.join_pointer((slug,)))
         except refs.RefError as e:
             raise _MappingError(f"mapping `{file.label}`: {describe_error(e)}") from None
+        if sections[slug] is None:
+            raise _MappingError(
+                f"mapping `{file.label}`: {slug}: the section is null; write where the "
+                "manifest's secrets go, or remove the entry"
+            )
     return MappingFile(file=file.label, sections=sections, slugs=tuple(written))
 
 

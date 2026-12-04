@@ -595,6 +595,35 @@ def test_a_destination_without_a_usable_mapping_fails_only_its_target(
     assert f"target 'bad': {message}" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "app:\n",
+        "app: null\n",
+        "app: {$ref: '#/nothing'}\nnothing: null\n",
+        "app: {$ref: '../manifests/app.yaml#/empty'}\n",
+    ],
+    ids=["no-value", "null", "ref-to-null", "ref-to-null-in-another-file"],
+)
+def test_a_null_section_of_a_listed_slug_is_reported(tmp_path, capsys, content) -> None:
+    """An entry of a listed slug that is null, as written or read through a
+    `$ref`, fails its target with a message; it is never dropped. A null
+    entry of a slug that the target does not list is not read."""
+    (tmp_path / "mappings").mkdir()
+    (tmp_path / "mappings" / "x.yaml").write_text(content + "svc: {dev: {}}\nother: null\n")
+    (tmp_path / "manifests").mkdir()
+    (tmp_path / "manifests" / "app.yaml").write_text("empty: null\n")
+    (tmp_path / "manifests" / "svc.yaml").write_text("service: x\n")
+    cfg = _load(tmp_path, _two_targets("        mapping: mappings/x.yaml\n"), manifests=())
+    assert [d.publisher for d in cfg.target("good").destinations] == ["x"]
+    with pytest.raises(SystemExit) as e:
+        cfg.target("bad")
+    assert e.value.code == 2
+    assert (
+        "target 'bad': destinations[1]: mapping `mappings/x.yaml`: app: the section is null"
+    ) in capsys.readouterr().err
+
+
 def test_a_mapping_file_gives_each_destination_the_sections_of_its_target(
     tmp_path, monkeypatch
 ) -> None:
