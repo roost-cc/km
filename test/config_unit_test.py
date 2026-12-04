@@ -347,21 +347,20 @@ def test_a_bare_list_target_names_the_new_shape(tmp_path, capsys) -> None:
 
 
 def test_a_slug_is_the_path_under_manifests(tmp_path, capsys) -> None:
-    """A nested manifest's slug is its path (F-177 D14); a template, a
-    file below a dot directory and a name that is not a path name none."""
+    """A nested manifest's slug is its path (F-177 D14); a file below a
+    dot directory and a name that is not a path name none."""
     (tmp_path / "manifests" / ".hidden").mkdir(parents=True)
     (tmp_path / "manifests" / ".hidden" / "x.yaml").write_text("service: x\n")
-    (tmp_path / "manifests" / "_template.yaml").write_text("service: x\n")
     cfg = _load(
         tmp_path,
         _target(
             "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n",
             "manifests: [infisical/local]\n",
         ),
-        manifests=("app", "infisical/local", "infisical/_template"),
+        manifests=("app", "infisical/local"),
     )
     assert cfg.targets["t"].manifests == ("infisical/local",)
-    for slug in ("local", "apple", "_template", "infisical/_template", ".hidden/x"):
+    for slug in ("local", "apple", ".hidden/x"):
         with pytest.raises(SystemExit) as e:
             _load(
                 tmp_path,

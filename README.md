@@ -80,8 +80,8 @@ names a manifest by its slug: `km rotate <slug>`, `km publish --only
 `manifests:` list. A slug's
 segments are separated by `/`; a slug with an empty segment, a segment
 that starts with `.` (so also `..`), or a `\` names no manifest, so a
-file below a dot directory is not a manifest. `_template.yaml` is
-ignored at every depth.
+file below a dot directory is not a manifest. To start a manifest from
+km's template, run `km new` (see [New projects](#new-projects)).
 
 `config.yaml` is per-project. Its first key is the required `schema:`,
 the number of the layout of `config.yaml`, every manifest and every

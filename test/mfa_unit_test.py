@@ -152,7 +152,7 @@ def test_missing_manifests_dir_lists_none(project: Path, capsys) -> None:
 
 
 def _populate_escapes(project: Path) -> None:
-    for rel in ("aws-sso", ".hidden", "_template", "sub/aws-sso", "sub/.hidden", "sub/_template"):
+    for rel in ("aws-sso", ".hidden", "sub/aws-sso", "sub/.hidden"):
         path = project / f"{rel}.yaml"
         path.parent.mkdir(exist_ok=True)
         path.write_text(_login(f"{{mfa: {SECRET}}}"))
@@ -163,10 +163,8 @@ def _populate_escapes(project: Path) -> None:
     [
         "../aws-sso",
         ".hidden",
-        "_template",
         "sub/../aws-sso",
         "sub/.hidden",
-        "sub/_template",
         "sub//aws-sso",
         "/sub/aws-sso",
         "sub/aws-sso/",

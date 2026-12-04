@@ -227,8 +227,7 @@ def test_an_unknown_slug_is_a_usage_error_listing_the_slugs(
     proj = _make_project(tmp_path)
     (proj / "manifests" / "google.yaml").write_text("service: google\n")
     (proj / "manifests" / "jwt.yaml").write_text("service: jwt\n")
-    (proj / "manifests" / "_template.yaml").write_text("service: example\n")
-    for slug in ("nope", "_template", "manifests/google.yaml"):
+    for slug in ("nope", "manifests/google.yaml"):
         with pytest.raises(SystemExit) as e:
             _rotate.run(_make_args(slug=slug, config=str(_config_path(proj))))
         assert e.value.code == 2

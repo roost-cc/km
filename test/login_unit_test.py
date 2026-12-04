@@ -543,7 +543,6 @@ def _populate(project: Path) -> None:
     (project / "sequence.yaml").write_text("- item\n")
     (project / "broken.yaml").write_text("x: [\n")
     (project / "empty.yaml").write_text("")
-    (project / "_template.yaml").write_text(_manifest("{id: me}"))
 
 
 @pytest.mark.parametrize("slug", ["nope", "jwt", "notes-only"])
@@ -556,9 +555,9 @@ def test_km_login_unknown_or_login_less_slug_lists_logins(project: Path, slug: s
     assert "hunter2" not in err
 
 
-@pytest.mark.parametrize("slug", ["../x", "a\\b", ".hidden", "_template"])
+@pytest.mark.parametrize("slug", ["../x", "a\\b", ".hidden"])
 def test_km_login_rejects_unsafe_names(project: Path, slug: str, capsys) -> None:
-    (project / "_template.yaml").write_text(_manifest("{id: me}"))
+    (project / ".hidden.yaml").write_text(_manifest("{id: me}"))
     rc, _, _ = _login_run(_args(slug))
     assert rc == 1
     assert capsys.readouterr().err == f"error: no login {slug!r}; logins: none\n"
