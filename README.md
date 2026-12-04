@@ -63,8 +63,9 @@ from the template of that kind for the project's `schema:`. A nested slug such a
   and name the login's manifest), one `api_key` secret, and one rotation group named `<slug>`
   with the `interactive` producer.
 
-`km new` refuses a text that is not a slug and an existing file, and then writes nothing. The
-templates live inside km, one set per schema number (`km/templates/<schema>/`).
+`km new` refuses a text that is not a slug, a path outside the project (also through a symlink)
+and an existing file, and then writes nothing. The templates live inside km, one set per schema
+number (`km/templates/<schema>/`).
 
 ## Projects
 
@@ -495,9 +496,10 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
 
   When km cannot read a file of another project, a command that needs
   it stops with one error that names the reference, the URL prefix and
-  the fix. The cases are: the checkout directory or its `config.yaml`
-  is missing, the `projects:` entry names an unset variable, or the file
-  is still git-crypt ciphertext. km treats a file whose first 10 bytes
+  the fix. The cases are: the checkout directory is missing, km cannot
+  open its `config.yaml` or the file (it is missing or not readable),
+  the `projects:` entry names an unset variable, or the file is still
+  git-crypt ciphertext. km treats a file whose first 10 bytes
   are `\0GITCRYPT\0` (git-crypt's header) as ciphertext, in every
   project, and never reports it as a YAML error. In `km validate`, such
   a `$ref` in a manifest is a `warn:` line and does not fail the check:
