@@ -49,11 +49,15 @@ def manifest_files(manifests_dir: Path) -> dict[str, Path]:
     return out
 
 
+def slug_path(manifests_dir: Path, slug: Any) -> Path | None:
+    """Where the manifest ``slug`` is or would be, or None when ``slug`` is
+    not a slug (:func:`is_slug`)."""
+    return manifests_dir / f"{slug}{MANIFEST_SUFFIX}" if is_slug(slug) else None
+
+
 def manifest_path(manifests_dir: Path, slug: Any) -> Path | None:
     """The manifest file for ``slug``, or None when ``slug`` is not a slug
     (:func:`is_slug`) or names no file; the inverse of
     :func:`manifest_files` for one slug."""
-    if not is_slug(slug):
-        return None
-    path = manifests_dir / f"{slug}{MANIFEST_SUFFIX}"
-    return path if path.is_file() else None
+    path = slug_path(manifests_dir, slug)
+    return path if path is not None and path.is_file() else None

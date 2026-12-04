@@ -1,0 +1,27 @@
+# The secrets of one vendor, and how they rotate.
+#
+# The login used to rotate them: uncomment the line and name the manifest
+# that holds it (`km new login <slug>` writes one).
+# login: { $$ref: "<login manifest>.yaml#/login" }
+
+# Optional: anything else about the account. km never reads it.
+notes: {}
+
+# Every secret, by local name. Values are scalars. Where each secret goes is
+# not here: each destination's mapping file (mappings/<publisher>.yaml, named
+# by its `mapping:` in config.yaml) has an entry under this manifest's slug.
+secrets:
+  api_key: ''
+
+# Secrets rotate together in groups. A group name is unique across all
+# manifests. `producer: interactive` shows the login menu and prompts for
+# each new value; `static` never rotates (with `max_age_days: 0`).
+rotation:
+  runbook: ${runbook}
+  groups:
+    ${group}:
+      max_age_days: 365
+      last_rotated:
+      producer: interactive
+      secrets:
+        - name: api_key

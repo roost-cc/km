@@ -28,6 +28,8 @@ km resolves the active project by walking up until a directory containing
 
 | Command                                                                       | Purpose                                                                                                                      |
 | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `km init [DIR]`                                                               | Write a new project in `DIR` (default: the cwd): `config.yaml` and its directories. See [New projects](#new-projects).       |
+| `km new (login \| vendor) <slug>`                                             | Write manifest `<slug>` from km's template of that kind. See [New projects](#new-projects).                                  |
 | `km publish <target> [<env>…] (--all \| --only <slug>[:<name>]…) [--execute]` | Write all or the selected manifest secrets to the target's destinations (dry run by default). See [Publishing](#publishing). |
 | `km validate <target> [<env>…] [--json] [--verbose] [--schema-only]`          | Verify the target is in a valid state (schema + freshness + publication). See [Validity](#validity) below.                   |
 | `km rotate [<slug>] [--force <group>]`                                        | Rotate stale or forced groups of every manifest, or of the one named by `<slug>`.                                            |
@@ -44,6 +46,25 @@ from `mfa`, and `x`, `q`, Esc, Ctrl-C or Ctrl-D exit. Only the keys the login ca
 listed, and no value is ever printed. Running the command hands km the clipboard: each key
 overwrites it, and km always clears it when the process exits. km never reads the clipboard.
 Clearing does not stop a clipboard-history manager from keeping the value.
+
+### New projects
+
+`km init [DIR]` writes `config.yaml` in `DIR` (default: the cwd) with the newest `schema:` km
+supports, every `directories:` key, and empty `environments:` and `targets:`, and creates each
+directory. It refuses a directory that has a `config.yaml`, and then writes nothing.
+
+`km new <kind> <slug>` writes `manifests/<slug>.yaml` (the project's `directories.manifests`)
+from the template of that kind for the project's `schema:`. A nested slug such as `a/b` creates
+`manifests/a/`. Each manifest passes `km validate` as written:
+
+- `login`: a `login:` whose `password` is `{ $ref: "#/secrets/password" }`, the `password`
+  secret, and one rotation group named `<slug>` with the `interactive` producer.
+- `vendor`: a commented `# login: { $ref: "<login manifest>.yaml#/login" }` line (uncomment it
+  and name the login's manifest), one `api_key` secret, and one rotation group named `<slug>`
+  with the `interactive` producer.
+
+`km new` refuses a text that is not a slug and an existing file, and then writes nothing. The
+templates live inside km, one set per schema number (`km/templates/<schema>/`).
 
 ## Projects
 

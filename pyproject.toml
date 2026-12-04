@@ -32,6 +32,9 @@ km = "km.cli:main"
 include = ["km*"]
 exclude = ["test*"]
 
+[tool.setuptools.package-data]
+km = ["templates/*/*.yaml"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

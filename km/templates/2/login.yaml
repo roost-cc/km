@@ -1,0 +1,28 @@
+# One console or vendor login. No target lists it: `km login`, `km mfa` and
+# the `interactive` producer read it, and another manifest names it with
+# `login: { $$ref: "<this file>#/login" }`.
+#
+# During rotation the `interactive` producer opens `url` and shows the
+# `km login` menu, which copies `id`, `password` or a fresh TOTP from `mfa`.
+login:
+  # url: https://example.com/login
+  # id: login@example.com
+  password: { $$ref: '#/secrets/password' }
+  # mfa: <base32 TOTP secret>
+
+# Optional: anything else about the account (backup codes, SSO settings,
+# hints). km never reads it.
+notes: {}
+
+secrets:
+  password: ''
+
+rotation:
+  runbook: ${runbook}
+  groups:
+    ${group}:
+      max_age_days: 365
+      last_rotated:
+      producer: interactive
+      secrets:
+        - name: password
