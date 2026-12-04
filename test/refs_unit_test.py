@@ -45,8 +45,23 @@ def test_parse_ref(tmp_path: Path, text: str, path: str, parts: list[str]) -> No
     assert pointer.parts == parts
 
 
+def test_parse_ref_keeps_an_https_url(tmp_path: Path) -> None:
+    url, pointer = parse_ref("https://example.test/p/m%20x.yaml#/a", tmp_path / "base.yaml")
+    assert url == "https://example.test/p/m%20x.yaml"
+    assert pointer.parts == ["a"]
+
+
 @pytest.mark.parametrize(
-    "text", ["https://example.com/x.yaml#/a", "//host/x.yaml#/a", "#a", "#/a~2", "mailto:x"]
+    "text",
+    [
+        "http://example.com/x.yaml#/a",
+        "https://example.com/x.yaml?v=1#/a",
+        "https:///x.yaml#/a",
+        "//host/x.yaml#/a",
+        "#a",
+        "#/a~2",
+        "mailto:x",
+    ],
 )
 def test_parse_ref_refuses(tmp_path: Path, text: str) -> None:
     with pytest.raises(RefError, match=re.escape(f"`{text}`")):
@@ -205,9 +220,14 @@ _FAILURES = {
         "outside.yaml` is outside the project directory",
     ),
     "ref with another scheme": (
+        {"a.yaml": f"s: {SECRET}\nv: {{$ref: 'http://example.com/x.yaml#/s'}}\n"},
+        "/v",
+        "names no file on this computer or of another project",
+    ),
+    "https ref without a projects entry": (
         {"a.yaml": f"s: {SECRET}\nv: {{$ref: 'https://example.com/x.yaml#/s'}}\n"},
         "/v",
-        "names no file on this computer",
+        "`https://example.com/x.yaml` matches no `projects:` entry",
     ),
     "unparsable file": (
         {"a.yaml": "v: {$ref: 'b.yaml#/s'}\n", "b.yaml": f"s: !!int {SECRET}\n"},
@@ -532,6 +552,232 @@ def test_check_write_refuses_a_ref_at_the_node_or_on_its_path(tmp_path: Path) ->
             f.check_write(pointer)
 
 
+# --- Another project through `projects:` (F-180 D1, D3, D6) ---
+
+OTHER = "https://example.test/other/"
+
+
+def _projects(tmp_path: Path, projects: str, files: dict[str, str]) -> Loader:
+    """The home project at ``tmp_path/home``, whose config's ``projects:``
+    is ``projects``, after writing ``files`` (paths under ``tmp_path``).
+    ``other/config.yaml`` is ``schema: 2`` unless ``files`` names it."""
+    files = {"other/config.yaml": "schema: 2\n", **files}
+    files["home/config.yaml"] = f"schema: 2\nprojects: {projects}\n"
+    _files(tmp_path, files)
+    return Loader.open(tmp_path / "home" / "config.yaml")
+
+
+def test_a_ref_reads_a_file_of_another_project(tmp_path: Path) -> None:
+    home = _projects(
+        tmp_path,
+        f"{{'{OTHER}': ../other}}",
+        {
+            "home/m.yaml": f"login: {{$ref: '{OTHER}manifests/user.yaml#/login'}}\n",
+            # `#/secrets/pw` and `../shared/u.yaml` resolve inside the other project.
+            "other/manifests/user.yaml": (
+                "login: {id: me, password: {$ref: '#/secrets/pw'}, "
+                "url: {$ref: '../shared/u.yaml#/url'}}\nsecrets: {pw: PW}\n"
+            ),
+            "other/shared/u.yaml": "url: https://dash.example.test\n",
+        },
+    )
+    assert home.file("m.yaml").read("/login") == {
+        "id": "me",
+        "password": "PW",
+        "url": "https://dash.example.test",
+    }
+
+
+def test_a_percent_encoded_path_and_the_label_of_a_file_of_another_project(
+    tmp_path: Path,
+) -> None:
+    home = _projects(tmp_path, f"{{'{OTHER}': ../other}}", {"other/a b.yaml": "v: 1\n"})
+    file, pointer = home.ref(f"{OTHER}a%20b.yaml#/v", home.root / "m.yaml")
+    assert file.path == tmp_path / "other" / "a b.yaml"
+    assert file.label == f"{OTHER}a%20b.yaml"
+    assert file.read(pointer.path) == 1
+
+
+@pytest.mark.parametrize("rest", ["../home/m.yaml", "%2E%2E/home/m.yaml", "%2Fetc/passwd"])
+def test_a_ref_cannot_leave_the_other_checkout(tmp_path: Path, rest: str) -> None:
+    home = _projects(tmp_path, f"{{'{OTHER}': ../other}}", {"home/m.yaml": "v: 1\n"})
+    with pytest.raises(RefError, match="outside the project directory"):
+        home.ref(f"{OTHER}{rest}#/v", home.root / "m.yaml")
+
+
+def test_the_longest_matching_prefix_wins(tmp_path: Path) -> None:
+    home = _projects(
+        tmp_path,
+        "{'https://example.test/': ../short, 'https://example.test/other/': ../other}",
+        {
+            "short/config.yaml": "schema: 2\n",
+            "short/other/m.yaml": "v: short\n",
+            "short/x.yaml": "v: x\n",
+            "other/m.yaml": "v: long\n",
+        },
+    )
+    base = home.root / "m.yaml"
+    file, _ = home.ref(f"{OTHER}m.yaml", base)
+    assert file.read("/v") == "long"
+    file, _ = home.ref("https://example.test/x.yaml", base)
+    assert file.read("/v") == "x"
+
+
+def test_a_project_opens_once_per_run(tmp_path: Path) -> None:
+    home = _projects(
+        tmp_path,
+        f"{{'{OTHER}': ../other, 'https://alias.test/': ../other}}",
+        {"other/a.yaml": "v: 1\n", "other/b.yaml": "v: 2\n"},
+    )
+    base = home.root / "m.yaml"
+    a, _ = home.ref(f"{OTHER}a.yaml", base)
+    b, _ = home.ref("https://alias.test/b.yaml", base)
+    assert a.loader is b.loader
+    assert a.loader.foreign and not home.foreign
+
+
+def test_a_url_without_a_matching_prefix_names_the_url(tmp_path: Path) -> None:
+    home = _projects(tmp_path, f"{{'{OTHER}': ../other}}", {})
+    with pytest.raises(RefError) as ei:
+        home.ref("https://example.test/elsewhere/m.yaml#/login", home.root / "m.yaml")
+    assert str(ei.value) == (
+        "`https://example.test/elsewhere/m.yaml` matches no `projects:` entry of "
+        f"{tmp_path / 'home' / 'config.yaml'}; add one that maps a prefix of the URL to a "
+        "checkout of that project"
+    )
+
+
+@pytest.mark.parametrize(
+    ("schema", "problem"),
+    [
+        ("", "schema: is required; km supports: 2"),
+        ("schema: 1\n", "schema: 1 is not supported; km supports: 2"),
+        (
+            "schema: {$ref: 'm.yaml#/v'}\n",
+            # A file of another project is named by its URL.
+            f"`{OTHER}config.yaml#/schema` is a `$ref`; km reads `schema:` before it follows "
+            "any reference, so write the number (km supports: 2)",
+        ),
+        ("- 2\n", "top-level must be a mapping"),
+    ],
+)
+def test_a_hop_into_an_unsupported_schema_names_the_config_file(
+    tmp_path: Path, schema: str, problem: str
+) -> None:
+    home = _projects(
+        tmp_path,
+        f"{{'{OTHER}': ../other}}",
+        {
+            "home/m.yaml": f"v: {{$ref: '{OTHER}m.yaml#/v'}}\n",
+            "other/config.yaml": schema,
+            "other/m.yaml": "v: 1\n",
+        },
+    )
+    with pytest.raises(RefError) as ei:
+        home.file("m.yaml").read("/v")
+    config = tmp_path / "other" / "config.yaml"
+    assert f"`{config}` of `{OTHER}`: {problem}" in str(ei.value)
+
+
+def test_a_wrong_projects_in_the_other_project_fails_the_hop(tmp_path: Path) -> None:
+    home = _projects(
+        tmp_path,
+        f"{{'{OTHER}': ../other}}",
+        {"other/config.yaml": "schema: 2\nprojects: {'http://x/': y}\n", "other/m.yaml": "v: 1\n"},
+    )
+    with pytest.raises(RefError, match=re.escape("`projects:` key `http://x/`")):
+        home.ref(f"{OTHER}m.yaml", home.root / "m.yaml")
+
+
+def test_a_missing_checkout_names_its_config_file(tmp_path: Path) -> None:
+    home = _projects(tmp_path, f"{{'{OTHER}': ../absent}}", {})
+    with pytest.raises(RefError) as ei:
+        home.ref(f"{OTHER}m.yaml", home.root / "m.yaml")
+    assert str(ei.value).startswith(
+        f"cannot load `{tmp_path / 'absent' / 'config.yaml'}` of `{OTHER}`: FileNotFoundError"
+    )
+
+
+def test_a_cycle_across_two_projects_lists_the_chain(tmp_path: Path) -> None:
+    home_url = "https://example.test/home/"
+    home = _projects(
+        tmp_path,
+        f"{{'{OTHER}': ../other}}",
+        {
+            "home/a.yaml": f"x: {{$ref: '{OTHER}b.yaml#/y'}}\n",
+            "other/config.yaml": f"schema: 2\nprojects: {{'{home_url}': ../home}}\n",
+            "other/b.yaml": f"y: {{$ref: '{home_url}a.yaml#/x'}}\n",
+        },
+    )
+    with pytest.raises(RefError) as ei:
+        home.file("a.yaml").read("/x")
+    assert str(ei.value) == (
+        f"cannot read `a.yaml#/x` through `a.yaml#/x` ($ref: {OTHER}b.yaml#/y)"
+        f" → `{OTHER}b.yaml#/y` ($ref: {home_url}a.yaml#/x)"
+        f" → `a.yaml#/x` ($ref: {OTHER}b.yaml#/y): the references form a cycle"
+    )
+
+
+def test_a_write_to_a_file_of_another_project_is_refused(tmp_path: Path) -> None:
+    text = "secrets: {pw: OLD}\n"
+    home = _projects(tmp_path, f"{{'{OTHER}': ../other}}", {"other/m.yaml": text})
+    file, _ = home.ref(f"{OTHER}m.yaml", home.root / "m.yaml")
+    other = file.loader.file("m.yaml")
+    assert other is file
+    for refused in (lambda: other.write({"/secrets/pw": "NEW"}), lambda: other.check_write("/x")):
+        with pytest.raises(RefError) as ei:
+            refused()
+        message = str(ei.value)
+        assert str(tmp_path / "other" / "m.yaml") in message
+        assert OTHER in message and "km never writes to one" in message
+    assert (tmp_path / "other" / "m.yaml").read_text() == text
+
+
+def test_an_unset_variable_fails_only_the_refs_through_its_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    monkeypatch.setenv("KM_TEST_SET", str(tmp_path / "other"))
+    home = _projects(
+        tmp_path,
+        f"{{'{OTHER}': $KM_TEST_SET, 'https://example.test/gone/': '${{KM_TEST_UNSET}}/x'}}",
+        {
+            "home/m.yaml": (
+                f"ok: {{$ref: '{OTHER}m.yaml#/v'}}\n"
+                "gone: {$ref: 'https://example.test/gone/m.yaml#/v'}\n"
+            ),
+            "other/m.yaml": "v: 1\n",
+        },
+    )
+    file = home.file("m.yaml")
+    assert file.read("/ok") == 1
+    with pytest.raises(RefError, match=re.escape("needs undefined env var(s): $KM_TEST_UNSET")):
+        file.read("/gone")
+
+
+@pytest.mark.parametrize(
+    ("projects", "named"),
+    [
+        ("{'http://example.test/': x}", "`projects:` key `http://example.test/`"),
+        ("{'https://example.test/p': x}", "`projects:` key `https://example.test/p`"),
+        ("{'https://example.test/p/?q=/': x}", "`projects:` key `https://example.test/p/?q=/`"),
+        ("{'https://example.test/p/#f/': x}", "`projects:` key `https://example.test/p/#f/`"),
+        ("{'/local/': x}", "`projects:` key `/local/`"),
+        ("{1: x}", "`projects:` key `1`"),
+        ("{'https://example.test/p/': 3}", "`projects:` entry `https://example.test/p/`"),
+        (
+            "{'https://example.test/p/': {$ref: 'm.yaml#/d'}}",
+            "`projects:` entry `https://example.test/p/`",
+        ),
+        ("{$ref: 'm.yaml#/p'}", "`config.yaml#/projects` is a `$ref`"),
+        ("[a]", "`projects:` must be a mapping"),
+    ],
+)
+def test_a_wrong_projects_fails_the_open(tmp_path: Path, projects: str, named: str) -> None:
+    with pytest.raises(RefError, match=re.escape(named)):
+        _projects(tmp_path, projects, {})
+
+
 # --- README ---
 
 
@@ -542,5 +788,8 @@ def test_the_readme_references_parse(tmp_path: Path) -> None:
     assert len(examples) >= 3
     base = tmp_path / "manifests" / "a.yaml"
     for text in examples:
-        path, _ = parse_ref(text, base)
-        assert path.is_relative_to(tmp_path)
+        target, _ = parse_ref(text, base)
+        if isinstance(target, str):
+            assert target.startswith("https://")
+        else:
+            assert target.is_relative_to(tmp_path)

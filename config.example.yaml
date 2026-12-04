@@ -3,6 +3,19 @@
 # The schema belongs to km; this km supports 2.
 schema: 2
 
+# Optional: other credentials projects that a `$ref` may read. Each key is an
+# absolute `https://` URL prefix that ends in `/` (no query or fragment); each
+# value is the directory of a local, unlocked checkout of that project. A
+# `$ref` whose URL starts with a key reads the rest of the URL as a file of
+# that checkout, for example
+#   login: { $ref: "https://github.com/roost-cc/credentials/manifests/cloudflare-user.yaml#/login" }
+# The URL is a name: km never fetches or clones it, and never writes to a file
+# of another project. The longest matching key wins. $VAR in a value expands
+# when a `$ref` uses the entry, so an unset variable fails only those `$ref`s;
+# a relative directory resolves against this file's directory. Not a `$ref`.
+projects:
+  https://github.com/roost-cc/credentials/: $ROOST_DIR/credentials
+
 # Project-relative directories. Omit any key to inherit the convention
 # (manifests/, producers/, publishers/, runbooks/, templates/).
 # `accounts` is retired: a login is its manifest's `login:`. `files` is
@@ -111,8 +124,8 @@ targets:
           - --user
           - restart
           - app-stack
-      # Cloudflare Worker secrets. Any value of this file except `schema:`
-      # may be a `$ref` to a node of another file of the project: here the
+      # Cloudflare Worker secrets. Any value of this file except `schema:` and
+      # `projects:` may be a `$ref` to a node of another file: here the
       # API token is a manifest's secret, read as written (no $VAR expansion).
       - publisher: cloudflare_worker
         mapping: mappings/cloudflare_worker.yaml

@@ -13,6 +13,15 @@ meets one (at the node a pointer names, inside it, and at any step of
 the path) and returns plain data. :meth:`File.write` changes the file as
 written and never follows a ``$ref``.
 
+An absolute ``https://`` URL names a file of another credentials project
+(F-180 D1, D6). The URL is a name: km never opens it. The ``projects:``
+map of the referring project's config file maps a URL prefix to a local
+checkout, and the hop goes through that project's own loader, which
+:meth:`Loader.open` makes from its config file and checks
+(:func:`check_schema`). The loaders of one run share a registry keyed by
+the project directory, so a project opens once. km never writes to a file
+of another project.
+
 Every error is a :class:`RefError`. Its message names files, pointers
 and references, never a value: km cannot tell whether a node that a
 reference names is a secret.
@@ -27,7 +36,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
-from urllib.parse import unquote, urldefrag, urljoin, urlsplit
+from urllib.parse import quote, unquote, urldefrag, urljoin, urlsplit
 from urllib.request import url2pathname
 
 import yaml
@@ -40,6 +49,12 @@ from km.errors import describe_error, load_yaml
 
 REF = "$ref"
 
+CONFIG_FILENAME = "config.yaml"
+
+# The layouts of ``config.yaml`` and the manifests that this km reads
+# (F-177 D11). The schema belongs to km; ``schema:`` names one of these.
+SUPPORTED_SCHEMAS = frozenset({2})
+
 # The value that deletes a node in File.write. A mapping key that is
 # absent already stays absent.
 DELETE = object()
@@ -50,22 +65,87 @@ _UNREAD = object()
 class RefError(ValueError):
     """A reference km cannot follow, or a write that would replace one."""
 
+    @property
+    def message(self) -> str:
+        """km's own text: it names files, pointers and references, never a value."""
+        return self.args[0]
 
-def parse_ref(text: str, base: Path) -> tuple[Path, JsonPointer]:
-    """The absolute file path and the pointer that the reference ``text``
-    names, resolved against ``base``, the absolute path of the file the
-    reference is written in. A reference without a fragment names the
-    whole file. Raises :class:`RefError` for a scheme other than
-    ``file``, a host, or a fragment that is not a JSON Pointer."""
+
+def parse_ref(text: str, base: Path) -> tuple[Path | str, JsonPointer]:
+    """The target and the pointer that the reference ``text`` names,
+    resolved against ``base``, the absolute path of the file the reference
+    is written in. The target is an absolute file path, or, for an
+    ``https`` URL, the URL without its fragment: a file of another project
+    (:meth:`Loader.ref`). A reference without a fragment names the whole
+    file. Raises :class:`RefError` for another scheme, a ``file`` URL with
+    a host, an ``https`` URL with a query, or a fragment that is not a
+    JSON Pointer."""
     url, fragment = urldefrag(urljoin(base.as_uri(), text))
     parts = urlsplit(url)
-    if parts.scheme != "file" or parts.netloc:
-        raise RefError(f"`{text}` names no file on this computer")
+    if parts.scheme == "https" and parts.netloc and "?" not in url:
+        target: Path | str = url
+    elif parts.scheme == "file" and not parts.netloc:
+        target = Path(url2pathname(parts.path))
+    else:
+        raise RefError(f"`{text}` names no file on this computer or of another project")
     try:
         pointer = JsonPointer(unquote(fragment))
     except JsonPointerException as err:
         raise RefError(f"`{text}`: {describe_error(err)}") from None
-    return Path(url2pathname(parts.path)), pointer
+    return target, pointer
+
+
+def check_schema(data: Mapping, label: str) -> None:
+    """Raise :class:`RefError` unless ``data``'s ``schema:`` is one of
+    :data:`SUPPORTED_SCHEMAS`, as an integer. ``data`` is a config file as
+    written and ``label`` its name; the check runs before anything else of
+    the file is read (F-180 D6.1)."""
+    supported = ", ".join(str(n) for n in sorted(SUPPORTED_SCHEMAS))
+    if "schema" not in data:
+        raise RefError(f"schema: is required; km supports: {supported}")
+    got = data["schema"]
+    if is_ref(got):
+        raise RefError(
+            f"`{label}#/schema` is a `$ref`; km reads `schema:` before it follows "
+            f"any reference, so write the number (km supports: {supported})"
+        )
+    if not isinstance(got, int) or isinstance(got, bool) or got not in SUPPORTED_SCHEMAS:
+        raise RefError(f"schema: {got!r} is not supported; km supports: {supported}")
+
+
+def _check_projects(raw: Any, label: str) -> dict[str, str]:
+    """``projects:`` of a config file as written (F-180 D6.2): a mapping of
+    absolute ``https://`` URL prefix, ending in ``/``, to a directory. The
+    values stay as written; :meth:`Loader._project` expands them."""
+    if raw is None:
+        return {}
+    if is_ref(raw):
+        raise RefError(
+            f"`{label}#/projects` is a `$ref`; km reads `projects:` before it follows "
+            "any reference, so write the mapping"
+        )
+    if not isinstance(raw, Mapping):
+        raise RefError("`projects:` must be a mapping of `https://…/` URL prefix → directory")
+    for key, value in raw.items():
+        parts = urlsplit(key) if isinstance(key, str) else None
+        if (
+            parts is None
+            or parts.scheme != "https"
+            or not parts.netloc
+            or not key.endswith("/")
+            or "?" in key
+            or "#" in key
+        ):
+            raise RefError(
+                f"`projects:` key `{key}` is not an absolute `https://` URL that ends in `/` "
+                "and has no query or fragment"
+            )
+        if not isinstance(value, str) or not value:
+            raise RefError(
+                f"`projects:` entry `{key}`: the value must be the directory of a checkout "
+                "of that project (a string)"
+            )
+    return dict(raw)
 
 
 def join_pointer(parts: Iterable[str]) -> str:
@@ -125,11 +205,56 @@ def _round_trip_yaml() -> YAML:
 
 
 class Loader:
-    """One project's files. A path outside ``root`` is refused."""
+    """One project's files. A path outside ``root`` is refused.
 
-    def __init__(self, root: Path) -> None:
+    ``projects`` is the ``projects:`` map of the project's config file, as
+    written. ``url`` is set on a loader of another project (a foreign
+    loader): the ``projects:`` key that opened it. km never writes to a
+    file of a foreign loader. ``registry`` is shared by the loaders of one
+    run: project directory → loader."""
+
+    def __init__(
+        self,
+        root: Path,
+        *,
+        projects: Mapping[str, str] | None = None,
+        url: str | None = None,
+        registry: dict[Path, Loader] | None = None,
+    ) -> None:
         self.root = Path(root).resolve()
+        self.projects = dict(projects or {})
+        self.url = url
         self._files: dict[Path, File] = {}
+        self._registry = {self.root: self} if registry is None else registry
+
+    @classmethod
+    def open(
+        cls, config: Path, *, url: str | None = None, registry: dict[Path, Loader] | None = None
+    ) -> Loader:
+        """The loader of the project whose config file is ``config``. It
+        reads ``schema:`` and ``projects:`` as written, before anything
+        else, and checks both (F-180 D6.1, D6.2). Raises :class:`RefError`
+        for a file that is not a mapping, an unsupported schema or a wrong
+        ``projects:``; the file's own load errors propagate as in
+        :meth:`File.written`."""
+        config = Path(config).resolve()
+        loader = cls(config.parent, url=url, registry={})
+        file = loader.file(config)
+        data = file.written()
+        if data is None:
+            data = {}
+        if not isinstance(data, Mapping):
+            raise RefError("top-level must be a mapping")
+        check_schema(data, file.label)
+        loader.projects = _check_projects(data.get("projects"), file.label)
+        loader._registry = {loader.root: loader} if registry is None else registry
+        loader._registry.setdefault(loader.root, loader)
+        return loader
+
+    @property
+    def foreign(self) -> bool:
+        """True for a loader of another project, opened through ``projects:``."""
+        return self.url is not None
 
     def file(self, path: str | Path) -> File:
         """The file object for ``path`` (relative to the project directory,
@@ -141,6 +266,51 @@ class Loader:
             self._files[full] = File(self, full)
         return self._files[full]
 
+    def ref(self, text: str, base: Path) -> tuple[File, JsonPointer]:
+        """The file and the pointer that the reference ``text``, written in
+        the file ``base`` of this project, names (:func:`parse_ref`). An
+        ``https`` URL names a file of the project that this project's
+        ``projects:`` maps it to. Raises :class:`RefError`."""
+        target, pointer = parse_ref(text, base)
+        if isinstance(target, Path):
+            return self.file(target), pointer
+        loader, rest = self._project(target)
+        return loader.file(rest), pointer
+
+    def _project(self, url: str) -> tuple[Loader, str]:
+        """The loader of the project that ``url`` names a file of, and the
+        file's path inside it (F-180 D6.3): the longest ``projects:`` key
+        that ``url`` starts with, its directory with ``$VAR`` expanded and
+        resolved against this project's directory."""
+        from km._envexpand import expand, undefined  # it imports this module
+
+        prefix = max((k for k in self.projects if url.startswith(k)), key=len, default=None)
+        if prefix is None:
+            raise RefError(
+                f"`{url}` matches no `projects:` entry of {self.root / CONFIG_FILENAME}; "
+                "add one that maps a prefix of the URL to a checkout of that project"
+            )
+        written = self.projects[prefix]
+        names = undefined(written)
+        if names:
+            raise RefError(
+                f"the `projects:` entry `{prefix}` needs undefined env var(s): "
+                + ", ".join(f"${n}" for n in names)
+            )
+        root = (self.root / expand(written)).resolve()
+        loader = self._registry.get(root)
+        if loader is None:
+            config = root / CONFIG_FILENAME
+            try:
+                loader = Loader.open(config, url=prefix, registry=self._registry)
+            except RefError as err:
+                raise RefError(f"`{config}` of `{prefix}`: {err.message}") from None
+            except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
+                raise RefError(
+                    f"cannot load `{config}` of `{prefix}`: {describe_error(err)}"
+                ) from None
+        return loader, unquote(url[len(prefix) :])
+
 
 class File:
     """One file of a project. Make it with :meth:`Loader.file`."""
@@ -148,7 +318,9 @@ class File:
     def __init__(self, loader: Loader, path: Path) -> None:
         self.loader = loader
         self.path = path
-        self.label = path.relative_to(loader.root).as_posix()
+        # A file of another project is named by its URL (F-180 D1).
+        rel = path.relative_to(loader.root).as_posix()
+        self.label = rel if loader.url is None else loader.url + quote(rel)
         self._data: Any = _UNREAD
         self._stamp: tuple[int, int, int] | None = None
 
@@ -237,7 +409,9 @@ class File:
     def check_write(self, pointer: str, written: Any = _UNREAD) -> None:
         """Raise :class:`RefError` when :meth:`write` would refuse to set
         ``pointer`` now: a ``$ref`` is at the node or on its path.
-        ``written`` is as in :meth:`read_each`."""
+        ``written`` is as in :meth:`read_each`. A file of another project
+        is refused as in :meth:`write`."""
+        self._refuse_foreign(pointer)
         data = self._parsed() if written is _UNREAD else written
         self._refuse_refs(data, tuple(JsonPointer(pointer).parts), pointer)
 
@@ -329,7 +503,11 @@ class File:
 
         A write never follows a ``$ref``: when one is at a changed node or
         on its path, nothing is written and the :class:`RefError` names
-        it. A later read of this object sees the new values."""
+        it. A later read of this object sees the new values.
+
+        A file of another project (a foreign loader's) is never written,
+        whatever path led to it (F-180 D6.5)."""
+        self._refuse_foreign(next(iter(changes), ""))
         with fileio.locked([self.path.parent]):
             rt = _round_trip_yaml()
             data = load_yaml(rt.load, self.path.read_text(encoding="utf-8"))
@@ -350,6 +528,14 @@ class File:
 
     def _fail(self, pointer: str, problem: str) -> NoReturn:
         raise RefError(f"cannot write `{self.label}#{pointer}`: {problem}")
+
+    def _refuse_foreign(self, pointer: str) -> None:
+        if self.loader.foreign:
+            self._fail(
+                pointer,
+                f"`{self.path}` is a file of another project (`{self.loader.url}` at "
+                f"{self.loader.root}), and km never writes to one",
+            )
 
     def _refuse_refs(self, data: Any, parts: tuple[str, ...], pointer: str) -> None:
         """Refuse a ``$ref`` at the node at ``parts`` of ``data`` or on its path."""
@@ -498,9 +684,8 @@ class _Reader:
         if seen:
             self.fail("the references form a cycle")
         try:
-            path, pointer = parse_ref(text, node.file.path)
-            self.reached.append((f"`{node}` ($ref: {text})", path, tuple(pointer.parts)))
-            file = node.file.loader.file(path)
+            file, pointer = node.file.loader.ref(text, node.file.path)
+            self.reached.append((f"`{node}` ($ref: {text})", file.path, tuple(pointer.parts)))
         except RefError as err:
             self.fail(describe_error(err))
         return self.locate(file, tuple(pointer.parts))

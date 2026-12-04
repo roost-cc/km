@@ -419,6 +419,44 @@ def test_a_config_of_only_its_schema_has_no_targets(tmp_path) -> None:
     assert cfg.environments == [] and cfg.targets == {} and cfg.producers == {}
 
 
+# ---------- projects: (F-180 D1, D6.2) ----------
+
+
+def test_projects_loads_with_an_unset_variable_and_the_loader_keeps_it_as_written(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    cfg = _load(tmp_path, "projects:\n  https://example.test/other/: $KM_TEST_UNSET/other\n")
+    assert cfg.loader.projects == {"https://example.test/other/": "$KM_TEST_UNSET/other"}
+
+
+@pytest.mark.parametrize(
+    ("projects", "message"),
+    [
+        (
+            "{'https://example.test/p': x}",
+            "`projects:` key `https://example.test/p` is not an absolute `https://` URL that "
+            "ends in `/` and has no query or fragment",
+        ),
+        (
+            "{'https://example.test/p/': 3}",
+            "`projects:` entry `https://example.test/p/`: the value must be the directory of a "
+            "checkout of that project (a string)",
+        ),
+        (
+            "{$ref: 'manifests/app.yaml#/p'}",
+            "`config.yaml#/projects` is a `$ref`; km reads `projects:` before it follows any "
+            "reference, so write the mapping",
+        ),
+    ],
+)
+def test_a_wrong_projects_exits_2(tmp_path, capsys, projects, message) -> None:
+    with pytest.raises(SystemExit) as e:
+        _load(tmp_path, f"projects: {projects}\n")
+    assert e.value.code == 2
+    assert capsys.readouterr().err == f"config {tmp_path / 'config.yaml'}: {message}\n"
+
+
 # ---------- $ref in config.yaml (F-177 D3, D8) ----------
 
 _REF_MANIFEST = "secrets:\n  token: 'has $KM_TEST_HOST inside'\n"

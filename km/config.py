@@ -5,8 +5,16 @@ file holds:
 
 - ``schema:`` — required: the integer number of the layout of
   ``config.yaml``, every manifest and every mapping file (F-177 D11). km exits on a missing
-  or unsupported number; :data:`SUPPORTED_SCHEMAS` lists the numbers it
-  reads.
+  or unsupported number; :data:`km.refs.SUPPORTED_SCHEMAS` lists the
+  numbers it reads.
+- ``projects:`` — optional: a mapping of an absolute ``https://`` URL
+  prefix, ending in ``/``, to the directory of a local checkout of another
+  credentials project (F-180 D1, D6.2). A ``$ref`` whose URL starts with
+  a prefix reads that project's file; km never fetches the URL. ``$VAR``
+  in a directory is expanded when a reference uses the entry, so an unset
+  variable fails only those references; a relative directory resolves
+  against the project directory. :class:`km.refs.Loader` reads and checks
+  it with ``schema:``, so it may not be a ``$ref``.
 - ``directories:`` — project-relative paths to ``manifests``,
   ``producers``, ``publishers``, ``runbooks`` and ``templates`` (any
   omitted key inherits the conventional name). ``accounts``, ``files``
@@ -39,8 +47,9 @@ The old top-level ``publishers:`` and ``producers:`` sections are a load
 error: their contents moved onto destinations.
 
 String values may reference environment variables via ``$VAR`` or
-``${VAR}``; an undefined variable is a hard error. Any value except
-``schema:`` may be a ``$ref`` (F-177 D3); km reads the file through the
+``${VAR}``; an undefined variable is a hard error, except in ``targets:``
+and ``projects:``. Any value except ``schema:`` and ``projects:`` may be
+a ``$ref`` (F-177 D3); km reads the file through the
 project's :class:`km.refs.Loader` and follows each ``$ref`` after the
 expansion, so a value read through one is never expanded (D8). Each
 target expands and follows its references, and reads its mapping files,
@@ -65,12 +74,7 @@ from km._envexpand import expand as _expand_env_vars
 from km._envexpand import undefined as _undefined_env_vars
 from km.errors import describe_error
 from km.manifest import manifest_files
-
-CONFIG_FILENAME = "config.yaml"
-
-# The layouts of ``config.yaml`` and the manifests that this km reads
-# (F-177 D11). The schema belongs to km; ``schema:`` names one of these.
-SUPPORTED_SCHEMAS = frozenset({2})
+from km.refs import CONFIG_FILENAME
 
 DEFAULT_DIRECTORIES: dict[str, str] = {
     "manifests": "manifests",
@@ -282,21 +286,19 @@ def _fail(path: Path, msg: str) -> None:
 
 def load(config_path: str | Path) -> LoadedConfig:
     path = Path(config_path).resolve()
-    loader = refs.Loader(path.parent)
-    file = loader.file(path)
     try:
-        raw = file.written()
+        # The loader reads and checks `schema:` and `projects:` first (F-180 D6.1).
+        loader = refs.Loader.open(path)
     except OSError as e:
         sys.stderr.write(f"Failed to read config from {path}: {describe_error(e)}\n")
         raise SystemExit(2) from e
     except yaml.YAMLError as e:
         sys.stderr.write(f"Failed to parse config {path}: {describe_error(e)}\n")
         raise SystemExit(2) from e
-    if raw is None:
-        raw = {}
-    if not isinstance(raw, dict):
-        _fail(path, "top-level must be a mapping")
-    _check_schema(raw, path)
+    except refs.RefError as e:
+        _fail(path, e.message)
+    file = loader.file(path)
+    raw = file.written() or {}
 
     retired = [k for k in ("publishers", "producers") if k in raw]
     if retired:
@@ -309,10 +311,13 @@ def load(config_path: str | Path) -> LoadedConfig:
             "`producer:` entry of a target)",
         )
 
-    raw = _expand_env_vars(raw, "config", skip_keys=frozenset({"targets"}))
+    # The loader expands each `projects:` entry when a reference uses it,
+    # and each target expands its own (F-180 D6.2, F-55 D1).
+    as_written = frozenset({"targets", "projects"})
+    raw = _expand_env_vars(raw, "config", skip_keys=as_written)
     try:
         raw = {
-            k: v if k == "targets" else file.resolve(v, refs.join_pointer((str(k),)))
+            k: v if k in as_written else file.resolve(v, refs.join_pointer((str(k),)))
             for k, v in raw.items()
         }
     except refs.RefError as e:
@@ -341,23 +346,6 @@ def load(config_path: str | Path) -> LoadedConfig:
         mapping_problems=mapping_problems,
         loader=loader,
     )
-
-
-def _check_schema(raw: dict, path: Path) -> None:
-    """Exit 2 unless ``schema:`` is one of :data:`SUPPORTED_SCHEMAS`, as an
-    integer; it is read before anything else of the file."""
-    supported = ", ".join(str(n) for n in sorted(SUPPORTED_SCHEMAS))
-    if "schema" not in raw:
-        _fail(path, f"schema: is required; km supports: {supported}")
-    got = raw["schema"]
-    if refs.is_ref(got):
-        _fail(
-            path,
-            f"`{path.name}#/schema` is a `$ref`; km reads `schema:` before it follows "
-            f"any reference, so write the number (km supports: {supported})",
-        )
-    if not isinstance(got, int) or isinstance(got, bool) or got not in SUPPORTED_SCHEMAS:
-        _fail(path, f"schema: {got!r} is not supported; km supports: {supported}")
 
 
 def _read_targets(

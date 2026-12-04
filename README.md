@@ -194,8 +194,12 @@ shape; its `producer:` entries move into `destinations` unchanged). See
 `config.example.yaml` for the full
 annotated shape. String values support `$VAR` / `${VAR}` env-var
 expansion (an undefined variable is an error, not a silent empty
-string). Any value except `schema:` may be a `$ref` (see
-[References](#references)); km follows it after the expansion. Each
+string). Any value except `schema:` and `projects:` may be a `$ref`
+(see [References](#references)); km follows it after the expansion. The
+optional `projects:` maps an `https://` URL prefix to a local checkout of
+another credentials project, so a `$ref` can read that project's files
+(see [References](#references)); km expands its `$VAR` only when a
+reference uses the entry. Each
 target expands and follows its references on its own: a target that
 references an unset variable, or a `$ref` km cannot read, fails, naming
 it, only when a command names that target, so `km publish local` needs
@@ -429,8 +433,8 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
 - Any value of `config.yaml` or of a manifest may be a `$ref`, and
   every reader of those files gets plain data: publishers and producers
   never see a `$ref`. These places are refused: a mapping key (a `$ref`
-  is a value), `schema:` in `config.yaml` (km reads it before it follows
-  anything; the load fails), and a secret of a rotation group
+  is a value), `schema:` and `projects:` in `config.yaml` (km reads them
+  before it follows anything; the load fails), and a secret of a rotation group
   (`km rotate` writes it).
 - km follows a `$ref` wherever it meets one: at the node a pointer
   names, inside that node, and at any step of the path. Each hop
@@ -438,8 +442,36 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
   km expands `$VAR` in a file's own values first (in `config.yaml`, and
   in a manifest outside `secrets:`, `login:` and `notes:`), and never in
   a value read through a `$ref`.
-- A reference names a file in the project directory: no scheme other
-  than `file:`, no host, and no path outside the project.
+- A relative reference names a file in the project directory: no scheme
+  other than `file:` and `https:`, no host for `file:`, and no path
+  outside the project.
+- An absolute `https://` URL names a file of another credentials project
+  (F-180). The URL is a name: km never fetches or clones it. The
+  `projects:` map of the referring project's `config.yaml` maps a URL
+  prefix to a local, unlocked checkout of that project:
+
+  ```yaml
+  # config.yaml
+  projects:
+    https://github.com/roost-cc/credentials/: $ROOST_DIR/credentials
+  # manifests/cloudflare-workers.yaml
+  login: { $ref: 'https://github.com/roost-cc/credentials/manifests/cloudflare-user.yaml#/login' }
+  ```
+
+  Each key is an absolute `https://` URL that ends in `/` and has no
+  query or fragment; each value is a directory. The longest key that the
+  URL starts with wins, and the rest of the URL's path, percent-decoded,
+  is the file's path inside that checkout (never outside it). A URL that
+  no key matches is an error that says to add a `projects:` entry. km
+  expands `$VAR` in the directory when a reference uses the entry, so an
+  unset variable fails only the references through that entry; a
+  relative directory resolves against the project directory. km reads
+  the other project's `config.yaml` first and stops when its `schema:`
+  is one km does not support. Each hop resolves against its own file and
+  its own project's `projects:`, and each project opens once per run. km
+  never writes to a file of another project. `projects:` itself may not
+  be a `$ref`, and errors name a file of another project by its URL.
+
 - km writes a file as written and never through a reference. When a
   `$ref` is at or above a node that km would change, km writes nothing
   and the error names the reference.
