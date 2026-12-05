@@ -468,13 +468,15 @@ def test_km_login_without_password_offers_the_id_and_the_totp_only(project: Path
 
 def test_km_login_password_must_be_a_string(project: Path, capsys) -> None:
     # F-177 D5: a value of another type is an error naming the reference.
-    (project / "aws-sso.yaml").write_text(_manifest("{url: 'https://example.com/'}", "123"))
+    path = project / "aws-sso.yaml"
+    path.write_text(_manifest("{url: 'https://example.com/'}", "123"))
     rc, _, opened = _login_run(_args())
     assert rc == 1
     assert opened.calls == []
     err = capsys.readouterr().err
     assert "`login.password` must be a string (read through `$ref: #/secrets/password`)" in err
-    assert "123" not in err
+    # The value must not appear; the path may hold `123` (pytest's `pytest-1234` directory).
+    assert "123" not in err.replace(str(path.resolve()), "")
 
 
 @pytest.mark.parametrize("key", ["x", "\x03", "\x04"])
