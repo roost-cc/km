@@ -36,7 +36,8 @@ def _args(slug: str = "aws-sso", no_copy: bool = False) -> argparse.Namespace:
 
 
 def _login(body: str) -> str:
-    """A manifest whose inline ``login:`` is ``body`` (flow-style yaml)."""
+    """A manifest whose inline ``login:`` is ``body`` (flow-style yaml).
+    A valid login gives ``url``, so most bodies here start with ``url: u``."""
     return f"service: x\nlogin: {body}\n"
 
 
@@ -61,7 +62,7 @@ def _run(args, *, times=(10.0,), copy=None, sleep=None):
 
 
 def test_happy_path_prints_only_code_and_copies(project: Path, capsys) -> None:
-    (project / "aws-sso.yaml").write_text(_login(f"{{id: me, mfa: {SECRET}}}"))
+    (project / "aws-sso.yaml").write_text(_login(f"{{url: u, id: me, mfa: {SECRET}}}"))
     copy = _Recorder()
     # T=55 shares the RFC 6238 T=59 window, with 5s left (no wait).
     assert _run(_args(), times=(55.0,), copy=copy) == 0
@@ -73,7 +74,7 @@ def test_happy_path_prints_only_code_and_copies(project: Path, capsys) -> None:
 
 
 def test_happy_path_status_line(project: Path, capsys) -> None:
-    (project / "aws-sso.yaml").write_text(_login(f"{{mfa: {SECRET}}}"))
+    (project / "aws-sso.yaml").write_text(_login(f"{{url: u, mfa: {SECRET}}}"))
     assert _run(_args(), times=(10.0,)) == 0
     out, err = capsys.readouterr()
     assert out == otp.totp(SECRET, at=10.0) + "\n"
@@ -81,7 +82,7 @@ def test_happy_path_status_line(project: Path, capsys) -> None:
 
 
 def test_a_login_ref_reads_the_referenced_login(project: Path, capsys) -> None:
-    (project / "aws-root.yaml").write_text(_login(f"{{id: me, mfa: {SECRET}}}"))
+    (project / "aws-root.yaml").write_text(_login(f"{{url: u, id: me, mfa: {SECRET}}}"))
     (project / "aws-api.yaml").write_text(_login("{$ref: 'aws-root.yaml#/login'}"))
     assert _run(_args("aws-api"), times=(10.0,)) == 0
     out, err = capsys.readouterr()
@@ -91,7 +92,7 @@ def test_a_login_ref_reads_the_referenced_login(project: Path, capsys) -> None:
 
 def test_mfa_read_through_a_ref(project: Path, capsys) -> None:
     (project / "aws-sso.yaml").write_text(
-        f"service: x\nlogin: {{mfa: {{$ref: '#/secrets/totp'}}}}\nsecrets:\n  totp: {SECRET}\n"
+        f"service: x\nlogin: {{url: u, mfa: {{$ref: '#/secrets/totp'}}}}\nsecrets:\n  totp: {SECRET}\n"
     )
     assert _run(_args(), times=(10.0,)) == 0
     out, err = capsys.readouterr()
@@ -100,7 +101,7 @@ def test_mfa_read_through_a_ref(project: Path, capsys) -> None:
 
 
 def test_no_copy_skips_clipboard(project: Path, capsys) -> None:
-    (project / "aws-sso.yaml").write_text(_login(f"{{mfa: {SECRET}}}"))
+    (project / "aws-sso.yaml").write_text(_login(f"{{url: u, mfa: {SECRET}}}"))
     copy = _Recorder()
     assert _run(_args(no_copy=True), copy=copy) == 0
     out, err = capsys.readouterr()
@@ -110,7 +111,7 @@ def test_no_copy_skips_clipboard(project: Path, capsys) -> None:
 
 
 def test_failed_copy_still_exits_zero(project: Path, capsys) -> None:
-    (project / "aws-sso.yaml").write_text(_login(f"{{mfa: {SECRET}}}"))
+    (project / "aws-sso.yaml").write_text(_login(f"{{url: u, mfa: {SECRET}}}"))
     assert _run(_args(), copy=_Recorder(result=False)) == 0
     out, err = capsys.readouterr()
     assert out == otp.totp(SECRET, at=10.0) + "\n"
@@ -118,14 +119,14 @@ def test_failed_copy_still_exits_zero(project: Path, capsys) -> None:
 
 
 def _populate(project: Path) -> None:
-    (project / "b.yaml").write_text(_login(f"{{mfa: {SECRET}}}"))
-    (project / "a.yaml").write_text(_login(f"{{mfa: '{SECRET.lower()}'}}"))
+    (project / "b.yaml").write_text(_login(f"{{url: u, mfa: {SECRET}}}"))
+    (project / "a.yaml").write_text(_login(f"{{url: u, mfa: '{SECRET.lower()}'}}"))
     (project / "via.yaml").write_text(_login("{$ref: 'b.yaml#/login'}"))
     (project / "old.yaml").write_text(_login("{from: b}"))
-    (project / "nomfa.yaml").write_text(_login("{id: x}"))
-    (project / "empty.yaml").write_text(_login("{mfa: ''}"))
+    (project / "nomfa.yaml").write_text(_login("{url: u, id: x}"))
+    (project / "empty.yaml").write_text(_login("{url: u, mfa: ''}"))
     (project / "nologin.yaml").write_text(f"service: x\nnotes: {{mfa: {SECRET}}}\n")
-    (project / "badlogin.yaml").write_text(_login(f"{{mfa: {SECRET}, extra: y}}"))
+    (project / "badlogin.yaml").write_text(_login(f"{{url: u, mfa: {SECRET}, extra: y}}"))
     (project / "list.yaml").write_text("- 1\n")
     (project / "broken.yaml").write_text("login: [\n")
 
@@ -155,7 +156,7 @@ def _populate_escapes(project: Path) -> None:
     for rel in ("aws-sso", ".hidden", "sub/aws-sso", "sub/.hidden"):
         path = project / f"{rel}.yaml"
         path.parent.mkdir(exist_ok=True)
-        path.write_text(_login(f"{{mfa: {SECRET}}}"))
+        path.write_text(_login(f"{{url: u, mfa: {SECRET}}}"))
 
 
 @pytest.mark.parametrize(
@@ -190,20 +191,23 @@ def test_a_nested_manifest_is_a_login_by_its_path(project: Path, capsys) -> None
         ("login: [\n", "ParserError: line 2, column 1"),
         ("login: {mfa: !!int '!!not-base32!!'}\n", "YAMLLoadError"),
         ("login: {mfa: !!bool '!!not-base32!!'}\n", "YAMLLoadError"),
-        (_login("{mfa: 123456}"), "`login.mfa` must be a string"),
-        (_login("{mfa: x, hint: y}"), "unknown key(s) hint"),
+        (_login("{url: u, mfa: 123456}"), "`login.mfa` must be a string"),
+        (_login("{url: u, mfa: x, hint: y}"), "unknown key(s) hint"),
         ("account: {mfa: x}\n", "`account:` was renamed to `login:`"),
         (_login("{from: b}"), '`login.from` was replaced by `login: {$ref: "'),
-        (_login("{mfa: x, id_secret: k}"), '`login.id_secret` was replaced by `login.id: {$ref: "'),
         (
-            _login("{mfa: x, password_secret: k}"),
+            _login("{url: u, mfa: x, id_secret: k}"),
+            '`login.id_secret` was replaced by `login.id: {$ref: "',
+        ),
+        (
+            _login("{url: u, mfa: x, password_secret: k}"),
             '`login.password_secret` was replaced by `login.password: {$ref: "',
         ),
         (
-            _login("{mfa: {$ref: '#/secrets/k'}}") + "secrets: {k: 42}\n",
+            _login("{url: u, mfa: {$ref: '#/secrets/k'}}") + "secrets: {k: 42}\n",
             "`login.mfa` must be a string (read through `$ref: #/secrets/k`)",
         ),
-        (_login("{mfa: '!!not-base32!!'}"), "not valid base32"),
+        (_login("{url: u, mfa: '!!not-base32!!'}"), "not valid base32"),
     ],
 )
 def test_bad_manifest_exits_one(project: Path, capsys, body: str, fragment: str) -> None:
@@ -219,7 +223,7 @@ def test_bad_manifest_exits_one(project: Path, capsys, body: str, fragment: str)
 
 
 def test_waits_for_next_window_near_expiry(project: Path, capsys) -> None:
-    (project / "aws-sso.yaml").write_text(_login(f"{{mfa: {SECRET}}}"))
+    (project / "aws-sso.yaml").write_text(_login(f"{{url: u, mfa: {SECRET}}}"))
     sleep = _Recorder()
     assert _run(_args(), times=(27.0, 30.0), sleep=sleep) == 0
     out, err = capsys.readouterr()
@@ -231,7 +235,7 @@ def test_waits_for_next_window_near_expiry(project: Path, capsys) -> None:
 
 
 def test_no_wait_with_time_left(project: Path, capsys) -> None:
-    (project / "aws-sso.yaml").write_text(_login(f"{{mfa: {SECRET}}}"))
+    (project / "aws-sso.yaml").write_text(_login(f"{{url: u, mfa: {SECRET}}}"))
     sleep = _Recorder()
     assert _run(_args(), times=(10.0,), sleep=sleep) == 0
     assert sleep.calls == []

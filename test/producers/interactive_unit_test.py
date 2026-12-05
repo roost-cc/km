@@ -137,7 +137,7 @@ def test_login_menu_runs_when_url_present(tmp_path: Path, monkeypatch) -> None:
         (
             (_LOGIN, "acme"),
             {
-                "open_browser": True,
+                "open_login": True,
                 "exit_label": "continue to new values",
             },
         )

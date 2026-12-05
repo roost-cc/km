@@ -293,7 +293,16 @@ def test_login_is_the_block_as_written(tmp_path: Path) -> None:
     }
 
 
-@pytest.mark.parametrize("login", ["{url: https://x/}", "{id: me}", "{mfa: ABC}", "{password: pw}"])
+@pytest.mark.parametrize(
+    "login",
+    [
+        "{url: https://x/}",
+        "{url: u, id: me}",
+        "{url: u, mfa: ABC}",
+        "{url: u, password: pw}",
+        "{command: [aws], id: me}",
+    ],
+)
 def test_login_any_subset(tmp_path: Path, login: str) -> None:
     file = _manifest_file(tmp_path, f"login: {login}\n")
     assert login_errors(file) == []
@@ -302,9 +311,9 @@ def test_login_any_subset(tmp_path: Path, login: str) -> None:
 
 def test_password_comes_only_from_the_block(tmp_path: Path) -> None:
     # F-177 D9: `secrets.password` is not the login's password.
-    file = _manifest_file(tmp_path, "login: {id: me}\nsecrets:\n  password: pw\n")
+    file = _manifest_file(tmp_path, "login: {url: u, id: me}\nsecrets:\n  password: pw\n")
     assert login_errors(file) == []
-    assert effective_login(file) == {"id": "me"}
+    assert effective_login(file) == {"url": "u", "id": "me"}
 
 
 def test_each_value_may_be_a_ref(tmp_path: Path) -> None:
@@ -348,10 +357,10 @@ def test_a_login_ref_reads_the_named_manifest_unexpanded(
     file = _manifest_file(
         tmp_path,
         "login: {$ref: 'apple-user.yaml#/login'}\n",
-        apple_user="service: $BAR\nlogin: {id: '$BAR', password: {$ref: '#/secrets/password'}}\n"
+        apple_user="service: $BAR\nlogin: {url: u, id: '$BAR', password: {$ref: '#/secrets/password'}}\n"
         "secrets:\n  password: 'x$BAR'\n",
     )
-    assert effective_login(file) == {"id": "$BAR", "password": "x$BAR"}
+    assert effective_login(file) == {"url": "u", "id": "$BAR", "password": "x$BAR"}
 
 
 def test_a_value_not_set_yet_is_left_out(tmp_path: Path) -> None:
@@ -368,14 +377,16 @@ def test_a_value_not_set_yet_is_left_out(tmp_path: Path) -> None:
 def test_notes_may_be_empty_and_hold_anything(tmp_path: Path) -> None:
     assert login_errors(_manifest_file(tmp_path, "notes: {}\n")) == []
     file = _manifest_file(
-        tmp_path, "login: {id: me}\nnotes:\n  backup_codes: [1, 2]\n  sso: {a: b}\n"
+        tmp_path, "login: {url: u, id: me}\nnotes:\n  backup_codes: [1, 2]\n  sso: {a: b}\n"
     )
     assert login_errors(file) == []
     # km reads nothing from notes:
-    assert effective_login(file) == {"id": "me"}
+    assert effective_login(file) == {"url": "u", "id": "me"}
 
 
-_OTHER = "list: [a]\nbad: {mfa: 42}\nold: {from: x}\n"
+_OTHER = "list: [a]\nbad: {mfa: 42}\nold: {from: x}\ntext: aws\n"
+_EXACTLY_ONE = "`login:` needs exactly one of `url` and `command`"
+_COMMAND = "`login.command` must be a non-empty list of strings"
 
 
 @pytest.mark.parametrize(
@@ -410,6 +421,17 @@ _OTHER = "list: [a]\nbad: {mfa: 42}\nold: {from: x}\n"
         ("login: {$ref: 'missing.yaml#/login'}\n", "cannot load `manifests/missing.yaml`"),
         ("login: {$ref: '#/login'}\n", "the references form a cycle"),
         ("login: {$ref: 'other.yaml#/login', id: me}\n", "a `$ref` stands alone"),
+        ("login: {command: aws}\n", _COMMAND),
+        ("login: {command: []}\n", _COMMAND),
+        ("login: {command: [aws, 42]}\n", _COMMAND),
+        ("login: {command: {a: b}}\n", _COMMAND),
+        (
+            "login: {command: {$ref: 'other.yaml#/text'}}\n",
+            f"{_COMMAND} (read through `$ref: other.yaml#/text`)",
+        ),
+        ("login: {url: u, command: [aws]}\n", _EXACTLY_ONE),
+        ("login: {id: me}\n", _EXACTLY_ONE),
+        ("login: {url: ~, id: me}\n", _EXACTLY_ONE),
     ],
 )
 def test_login_rejections(tmp_path: Path, body: str, message: str) -> None:
@@ -447,15 +469,43 @@ def test_old_login_forms_name_their_replacement(tmp_path: Path, body: str, messa
         effective_login(file)
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("login: {id: me, command: [aws, sso, login]}\n", {"id": "me"}),
+        ("login: {id: me, command: {$ref: 'other.yaml#/cmd'}}\n", {"id": "me"}),
+        ("login: {id: me, command: [{$ref: 'other.yaml#/cmd/0'}, sso, login]}\n", {"id": "me"}),
+    ],
+    ids=["literal", "ref", "ref-inside-the-list"],
+)
+def test_login_command_is_a_list_of_strings(tmp_path: Path, body: str, expected: dict) -> None:
+    file = _manifest_file(tmp_path, body, other="cmd: [aws, sso, login]\n")
+    assert login_errors(file) == []
+    assert effective_login(file) == {**expected, "command": ["aws", "sso", "login"]}
+
+
+def test_a_null_command_is_absent(tmp_path: Path) -> None:
+    file = _manifest_file(tmp_path, "login: {url: u, command: null}\n")
+    assert login_errors(file) == []
+    assert effective_login(file) == {"url": "u"}
+
+
+def test_an_empty_login_names_every_key(tmp_path: Path) -> None:
+    file = _manifest_file(tmp_path, "login: {}\n")
+    assert login_errors(file) == [
+        "`login: {}` is empty; give it `command`, `id`, `mfa`, `password` or `url`"
+    ]
+
+
 def test_rejections_never_name_values(tmp_path: Path) -> None:
     file = _manifest_file(
         tmp_path,
         "login: {id: {$ref: '#/secrets/k'}, password: [hunter2], mfa: 42, hint: hunter2,"
-        " password_secret: hunter2}\n"
+        " password_secret: hunter2, command: [hunter2, 42]}\n"
         "account: {x: hunter2}\nsecrets: {k: [hunter2]}\n",
     )
     errors = login_errors(file)
-    assert len(errors) == 6, errors
+    assert len(errors) == 7, errors
     assert not any("hunter2" in e for e in errors)
 
 

@@ -26,17 +26,17 @@ km resolves the active project by walking up until a directory containing
 `config.yaml` is found. It starts from `-C/--dir` when given, else from
 `$KM_PROJECT_DIR` when set and non-empty, else from the cwd.
 
-| Command                                                                       | Purpose                                                                                                                      |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `km init [DIR]`                                                               | Write a new project in `DIR` (default: the cwd): `config.yaml` and its directories. See [New projects](#new-projects).       |
-| `km new (login \| vendor) <slug>`                                             | Write manifest `<slug>` from km's template of that kind. See [New projects](#new-projects).                                  |
-| `km publish <target> [<env>…] (--all \| --only <slug>[:<name>]…) [--execute]` | Write all or the selected manifest secrets to the target's destinations (dry run by default). See [Publishing](#publishing). |
-| `km validate <target> [<env>…] [--json] [--verbose] [--schema-only]`          | Verify the target is in a valid state (schema + freshness + publication). See [Validity](#validity) below.                   |
-| `km rotate [<slug>] [--force <group>]`                                        | Rotate stale or forced groups of every manifest, or of the one named by `<slug>`.                                            |
-| `km mfa <slug> [--no-copy]`                                                   | Print the current TOTP of manifest `<slug>`'s login and copy it to the clipboard. See [Logins](#logins).                     |
-| `km login <slug> [--no-open]`                                                 | Open manifest `<slug>`'s login `url`, then copy username, password or MFA token on keypress.                                 |
-| `km infisical rotate-encryption-key <target> [--execute]`                     | Rotate the target's Infisical `ENCRYPTION_KEY` (dry run by default). See [Infisical master keys](#infisical-master-keys).    |
-| `km infisical rotate-auth-secret <target> [--execute]`                        | Rotate the target's Infisical `AUTH_SECRET` and every token km records (dry run by default).                                 |
+| Command                                                                       | Purpose                                                                                                                                    |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `km init [DIR]`                                                               | Write a new project in `DIR` (default: the cwd): `config.yaml` and its directories. See [New projects](#new-projects).                     |
+| `km new (login \| vendor) <slug>`                                             | Write manifest `<slug>` from km's template of that kind. See [New projects](#new-projects).                                                |
+| `km publish <target> [<env>…] (--all \| --only <slug>[:<name>]…) [--execute]` | Write all or the selected manifest secrets to the target's destinations (dry run by default). See [Publishing](#publishing).               |
+| `km validate <target> [<env>…] [--json] [--verbose] [--schema-only]`          | Verify the target is in a valid state (schema + freshness + publication). See [Validity](#validity) below.                                 |
+| `km rotate [<slug>] [--force <group>]`                                        | Rotate stale or forced groups of every manifest, or of the one named by `<slug>`.                                                          |
+| `km mfa <slug> [--no-copy]`                                                   | Print the current TOTP of manifest `<slug>`'s login and copy it to the clipboard. See [Logins](#logins).                                   |
+| `km login <slug> [--no-open]`                                                 | Open manifest `<slug>`'s login `url` or start its `command`, then copy username, password or MFA token on keypress. See [Logins](#logins). |
+| `km infisical rotate-encryption-key <target> [--execute]`                     | Rotate the target's Infisical `ENCRYPTION_KEY` (dry run by default). See [Infisical master keys](#infisical-master-keys).                  |
+| `km infisical rotate-auth-secret <target> [--execute]`                        | Rotate the target's Infisical `AUTH_SECRET` and every token km records (dry run by default).                                               |
 
 `km login` and `km mfa` take the slug of any manifest with a `login:` block (written there, or
 a `$ref` to another manifest's) and read its effective login. An unknown slug, or a manifest
@@ -55,13 +55,15 @@ directory. It refuses a directory that has a `config.yaml`, and then writes noth
 
 `km new <kind> <slug>` writes `manifests/<slug>.yaml` (the project's `directories.manifests`)
 from the template of that kind for the project's `schema:`. A nested slug such as `a/b` creates
-`manifests/a/`. Each manifest passes `km validate` as written:
+`manifests/a/`:
 
-- `login`: a `login:` whose `password` is `{ $ref: "#/secrets/password" }`, the `password`
-  secret, and one rotation group named `<slug>` with the `interactive` producer.
+- `login`: a `login:` whose `password` is `{ $ref: "#/secrets/password" }`, with `url` and
+  `command` commented out, the `password` secret, and one rotation group named `<slug>` with the
+  `interactive` producer. It fails `km validate` until you give exactly one of `url` and
+  `command`.
 - `vendor`: a commented `# login: { $ref: "<login manifest>.yaml#/login" }` line (uncomment it
   and name the login's manifest), one `api_key` secret, and one rotation group named `<slug>`
-  with the `interactive` producer.
+  with the `interactive` producer. It passes `km validate` as written.
 
 `km new` refuses a text that is not a slug, a path outside the project (also through a symlink)
 and an existing file, and then writes nothing. The templates live inside km, one set per schema
@@ -298,8 +300,8 @@ target publishes.
 service: google
 
 # Optional: the login used to rotate this credential (see Logins below).
-# Some of url, id, password and mfa, or a `$ref` to another manifest's
-# login.
+# Exactly one of url and command, and some of id, password and mfa; or a
+# `$ref` to another manifest's login.
 login: { $ref: 'google-user.yaml#/login' }
 
 # Optional: anything else about the account (backup codes, SSO
@@ -382,10 +384,13 @@ the manifest. Without `secrets:` it may omit `rotation:` too, and
 
 ### Logins
 
-A login lives in one manifest (F-56 D2). `login:` is a mapping of some
-of `url` (the well-known login URL), `id` (the username), `password`
-and `mfa` (a base32 TOTP secret), each a string. `login:` itself and
-each of its values may be a `$ref` (see References below):
+A login lives in one manifest (F-56 D2). `login:` is a mapping of
+exactly one of `url` (the well-known login URL, a string) and `command`
+(the program `km login` starts and its arguments, a non-empty list of
+strings), and some of `id` (the username), `password` and `mfa` (a
+base32 TOTP secret), each a string. A null value counts as absent.
+`login:` itself and each of its values, or an item of `command`, may be
+a `$ref` (see References below):
 
 ```yaml
 # manifests/s3.yaml: the console login from the access key
@@ -396,7 +401,29 @@ login:
 
 # manifests/apple-api.yaml: the login used to rotate the API key
 login: { $ref: 'apple-user.yaml#/login' }
+
+# manifests/aws-sso.yaml: `km login aws-sso` runs `aws sso login` and
+# copies the credentials of `aws-user` (which has the console `url`)
+login:
+  command: [aws, sso, login, --profile, roost]
+  id: { $ref: 'aws-user.yaml#/login/id' }
+  password: { $ref: 'aws-user.yaml#/login/password' }
+  mfa: { $ref: 'aws-user.yaml#/login/mfa' }
 ```
+
+With `url`, `km login` opens the page in the browser. With `command`,
+it starts the program as a child process and shows the menu at once,
+without waiting for the program. The program runs in its own session
+with stdin `/dev/null` and no controlling terminal, so it cannot read
+keys from the terminal: every key goes to the menu. Its output goes to
+the terminal, mixed with the menu lines. When the program exits, km
+prints one line with its exit code (`aws exited with code 0`) and the
+menu stays open. When the operator leaves the menu while the program
+runs, km stops it (SIGTERM, then SIGKILL after 2 seconds). If the
+program cannot start (for example, it is not installed), km prints one
+`warn: cannot start <program>: …` line and still shows the menu.
+`--no-open` skips both. The `interactive` producer shows the menu only
+for a login with `url`, so a rotation never starts a command.
 
 A manifest's **effective login** is its `login:` with every `$ref`
 followed, each hop against its own file, so `apple-api`'s password is
@@ -412,9 +439,13 @@ Every other field goes in `notes:`, an optional mapping (`notes: {}`
 is allowed) that km never reads.
 
 `km validate`, `km login`, `km mfa` and `km rotate` report, naming the
-manifest and never a value: a `login:` key other than `url`, `id`,
-`password` and `mfa`; a value that is not a string or null (naming the
-`$ref` it was read through); `login: {}`; a `login:` that is not a
+manifest and never a value: a `login:` key other than `url`, `command`,
+`id`, `password` and `mfa`; a value that is not a string or null (naming
+the `$ref` it was read through); a `command` that is not a non-empty
+list of strings or null (`` `login.command` must be a non-empty list of
+strings ``, naming the `$ref` it was read through); a login with
+neither or both of `url` and `command` (`` `login:` needs exactly one
+of `url` and `command` ``); `login: {}`; a `login:` that is not a
 mapping; a `$ref` that does not resolve; a non-mapping `notes:`; and
 each retired form, with its replacement:
 

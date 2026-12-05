@@ -64,7 +64,7 @@ def _menu(
     *,
     clip=None,
     times=(10.0,),
-    open_browser=True,
+    open_login=True,
     isatty=True,
     **kw,
 ):
@@ -76,7 +76,7 @@ def _menu(
     result = run_login_menu(
         account,
         "aws-sso",
-        open_browser=open_browser,
+        open_login=open_login,
         read_key=lambda: next(key_it),
         copy=clip.copy,
         open_url=opened,
@@ -133,7 +133,7 @@ def test_t_waits_for_the_next_window(capsys) -> None:
 
 
 def test_hidden_keys_are_not_listed_and_do_nothing(capsys) -> None:
-    account = {"password": "hunter2"}
+    account = {"url": "u", "password": "hunter2"}
     _, clip, _, _ = _menu(["u", "t", "p", "x"], account=account)
     assert clip.copies == ["hunter2"]
     err = capsys.readouterr().err
@@ -171,7 +171,7 @@ def test_keyboard_interrupt_is_abort() -> None:
     result = run_login_menu(
         ACCOUNT,
         "aws-sso",
-        open_browser=False,
+        open_login=False,
         read_key=interrupt,
         isatty=lambda: True,
     )
@@ -194,27 +194,9 @@ def test_failed_copy_names_field_never_value(capsys) -> None:
     assert otp.totp(SECRET, at=10.0) not in err
 
 
-def test_no_url_still_shows_menu(capsys) -> None:
-    account = {k: v for k, v in ACCOUNT.items() if k != "url"}
-    result, _, opened, _ = _menu(["x"], account=account)
-    assert result is MenuExit.DONE
+def test_no_open_skips_browser() -> None:
+    _, _, opened, _ = _menu(["x"], open_login=False)
     assert opened.calls == []
-    err = capsys.readouterr().err
-    assert err.startswith("no login url; open the site yourself\naws-sso — press a key:\n")
-
-
-def test_login_url_is_not_read(capsys) -> None:
-    # `login_url` was the accounts/ field; the effective login has `url`.
-    account = {"id": "me", "login_url": "https://example.com/login"}
-    _, _, opened, _ = _menu(["x"], account=account)
-    assert opened.calls == []
-    assert "no login url" in capsys.readouterr().err
-
-
-def test_no_open_skips_browser(capsys) -> None:
-    _, _, opened, _ = _menu(["x"], open_browser=False)
-    assert opened.calls == []
-    assert "no login url" not in capsys.readouterr().err
 
 
 def test_not_a_tty_raises_before_opening() -> None:
@@ -223,15 +205,112 @@ def test_not_a_tty_raises_before_opening() -> None:
         run_login_menu(
             ACCOUNT,
             "aws-sso",
-            open_browser=True,
+            open_login=True,
             open_url=opened,
             isatty=lambda: False,
         )
     assert opened.calls == []
 
 
+# --- a login's command ------------------------------------------------------
+
+COMMAND_LOGIN = {"command": ["aws", "sso", "login"], "id": "me@example.com", "mfa": SECRET}
+
+
+class _Command:
+    """A fake started command that counts ``stop`` calls."""
+
+    def __init__(self) -> None:
+        self.stops = 0
+
+    def stop(self) -> None:
+        self.stops += 1
+
+
+class _Starter:
+    """A fake ``start_command``: records each argv and the ``on_exit`` it
+    got, and returns ``command`` (a :class:`_Command` by default)."""
+
+    def __init__(self, command: _Command | None = None, *, fails: bool = False) -> None:
+        self.command = None if fails else command or _Command()
+        self.argvs: list[list[str]] = []
+        self.on_exit = None
+
+    def __call__(self, argv, on_exit):
+        self.argvs.append(argv)
+        self.on_exit = on_exit
+        return self.command
+
+
+def test_command_starts_and_the_menu_shows_at_once(capsys) -> None:
+    starter = _Starter()
+    result, _, opened, _ = _menu(["x"], account=COMMAND_LOGIN, start_command=starter)
+    assert result is MenuExit.DONE
+    assert starter.argvs == [["aws", "sso", "login"]]
+    assert opened.calls == []
+    assert capsys.readouterr().err == (
+        "aws-sso — press a key:\n  u  copy username\n  t  copy MFA token\n  x  exit\n"
+    )
+
+
+def test_command_exit_prints_its_code_and_the_menu_stays(capsys) -> None:
+    starter = _Starter()
+
+    def keys():
+        starter.on_exit(3)  # the child exits while the menu waits for a key
+        yield "u"
+        yield "x"
+
+    result, clip, _, _ = _menu(keys(), account=COMMAND_LOGIN, start_command=starter)
+    assert result is MenuExit.DONE
+    assert clip.copies == ["me@example.com"]
+    assert capsys.readouterr().err.endswith("aws exited with code 3\nusername copied\n")
+
+
+@pytest.mark.parametrize(("key", "expected"), [("x", MenuExit.DONE), ("\x03", MenuExit.ABORT)])
+def test_menu_exit_stops_the_command_and_still_clears_at_exit(
+    exit_hooks: list, key: str, expected: MenuExit
+) -> None:
+    starter = _Starter()
+    result, _, _, _ = _menu([key], account=COMMAND_LOGIN, start_command=starter)
+    assert result is expected
+    assert starter.command.stops == 1
+    assert exit_hooks == [login_menu.clear_clipboard]
+
+
+def test_keyboard_interrupt_stops_the_command() -> None:
+    def interrupt():
+        raise KeyboardInterrupt
+
+    starter = _Starter()
+    result = run_login_menu(
+        COMMAND_LOGIN,
+        "aws-sso",
+        open_login=True,
+        read_key=interrupt,
+        start_command=starter,
+        isatty=lambda: True,
+    )
+    assert result is MenuExit.ABORT
+    assert starter.command.stops == 1
+
+
+def test_no_open_starts_no_command() -> None:
+    starter = _Starter()
+    _menu(["x"], account=COMMAND_LOGIN, open_login=False, start_command=starter)
+    assert starter.argvs == []
+
+
+def test_a_command_that_cannot_start_still_shows_the_menu(capsys) -> None:
+    starter = _Starter(fails=True)
+    result, clip, _, _ = _menu(["u", "x"], account=COMMAND_LOGIN, start_command=starter)
+    assert result is MenuExit.DONE
+    assert clip.copies == ["me@example.com"]
+    assert capsys.readouterr().err.startswith("aws-sso — press a key:\n")
+
+
 def test_invalid_mfa_reported_on_t_and_menu_stays_up(capsys) -> None:
-    account = {"password": "hunter2", "mfa": "not!base32"}
+    account = {"url": "u", "password": "hunter2", "mfa": "not!base32"}
     result, clip, _, _ = _menu(["t", "p", "x"], account=account)
     assert result is MenuExit.DONE
     assert clip.copies == ["hunter2"]
@@ -398,7 +477,7 @@ def _manifest(login: str, password: str | None = None) -> str:
     return f"service: x\nlogin: {login}\nsecrets:\n  password: {password}\n"
 
 
-def _login_run(args, keys=("x",), *, isatty=True, clip=None):
+def _login_run(args, keys=("x",), *, isatty=True, clip=None, starter=None):
     clip = clip or _Clipboard()
     opened = _Recorder()
     it = iter(keys)
@@ -407,6 +486,7 @@ def _login_run(args, keys=("x",), *, isatty=True, clip=None):
         read_key=lambda: next(it),
         copy=clip.copy,
         open_url=opened,
+        start_command=starter or _Starter(),
         now=lambda: 10.0,
         sleep=_Recorder(),
         isatty=lambda: isatty,
@@ -456,7 +536,7 @@ def test_km_login_copies_secrets_named_by_refs(project: Path) -> None:
 def test_km_login_without_password_offers_the_id_and_the_totp_only(project: Path, capsys) -> None:
     # F-177 D9: `secrets.password` is not the login's password.
     (project / "aws-sso.yaml").write_text(
-        f"service: x\nlogin: {{id: me, mfa: {SECRET}}}\nsecrets:\n  password: hunter2\n"
+        f"service: x\nlogin: {{url: u, id: me, mfa: {SECRET}}}\nsecrets:\n  password: hunter2\n"
     )
     rc, clip, _ = _login_run(_args(), keys=("u", "t", "x"))
     assert rc == 0
@@ -481,7 +561,7 @@ def test_km_login_password_must_be_a_string(project: Path, capsys) -> None:
 
 @pytest.mark.parametrize("key", ["x", "\x03", "\x04"])
 def test_km_login_exits_zero_for_done_and_abort(project: Path, key: str) -> None:
-    (project / "aws-sso.yaml").write_text(_manifest("{id: me}", "hunter2"))
+    (project / "aws-sso.yaml").write_text(_manifest("{url: u, id: me}", "hunter2"))
     rc, _, _ = _login_run(_args(), keys=(key,))
     assert rc == 0
 
@@ -493,8 +573,52 @@ def test_km_login_no_open(project: Path) -> None:
     assert opened.calls == []
 
 
+@pytest.mark.parametrize(
+    "login",
+    [
+        "{id: me, command: [aws, sso, login]}",
+        "{id: me, command: {$ref: '#/notes/cmd'}}",
+        "{id: me, command: [{$ref: '#/notes/cmd/0'}, sso, login]}",
+    ],
+    ids=["literal", "ref", "ref-inside-the-list"],
+)
+def test_km_login_starts_the_command(project: Path, login: str) -> None:
+    (project / "aws-sso.yaml").write_text(_manifest(login) + "notes:\n  cmd: [aws, sso, login]\n")
+    starter = _Starter()
+    rc, clip, opened = _login_run(_args(), keys=("u", "x"), starter=starter)
+    assert rc == 0
+    assert starter.argvs == [["aws", "sso", "login"]]
+    assert opened.calls == []
+    assert clip.copies == ["me"]
+    assert starter.command.stops == 1
+
+
+def test_km_login_no_open_starts_no_command(project: Path) -> None:
+    (project / "aws-sso.yaml").write_text(_manifest("{id: me, command: [aws, sso, login]}"))
+    starter = _Starter()
+    rc, _, opened = _login_run(_args(no_open=True), starter=starter)
+    assert rc == 0
+    assert starter.argvs == []
+    assert opened.calls == []
+
+
+@pytest.mark.parametrize(
+    "login", ["{id: me, url: u, command: [aws]}", "{id: me}", "{id: me, url: ~, command: ~}"]
+)
+def test_km_login_needs_exactly_one_of_url_and_command(project: Path, login: str, capsys) -> None:
+    path = project / "aws-sso.yaml"
+    path.write_text(_manifest(login))
+    starter = _Starter()
+    rc, _, opened = _login_run(_args(), starter=starter)
+    assert rc == 1
+    assert starter.argvs == [] and opened.calls == []
+    assert capsys.readouterr().err == (
+        f"error: {path.resolve()}: ValueError: `login:` needs exactly one of `url` and `command`\n"
+    )
+
+
 def test_km_login_clears_at_exit(project: Path, exit_hooks: list) -> None:
-    (project / "aws-sso.yaml").write_text(_manifest("{id: me}", "hunter2"))
+    (project / "aws-sso.yaml").write_text(_manifest("{url: u, id: me}", "hunter2"))
     rc, _, _ = _login_run(_args(), keys=("p", "x"))
     assert rc == 0
     assert exit_hooks == [login_menu.clear_clipboard]
@@ -535,13 +659,13 @@ def test_km_login_not_a_tty(project: Path, capsys) -> None:
 
 
 def _populate(project: Path) -> None:
-    (project / "a.yaml").write_text(_manifest("{id: me}"))
+    (project / "a.yaml").write_text(_manifest("{url: u, id: me}"))
     (project / "b.yaml").write_text("service: x\nlogin: {$ref: 'a.yaml#/login'}\n")
     (project / "old.yaml").write_text(_manifest("{from: a}"))
     (project / "c.yaml").write_text(_manifest("{url: 'https://example.com/'}"))
     (project / "jwt.yaml").write_text("service: jwt\nsecrets:\n  key: hunter2\n")
     (project / "notes-only.yaml").write_text("service: x\nnotes: {id: me}\n")
-    (project / "bad.yaml").write_text(_manifest("{id: me, hint: x}"))
+    (project / "bad.yaml").write_text(_manifest("{url: u, id: me, hint: x}"))
     (project / "sequence.yaml").write_text("- item\n")
     (project / "broken.yaml").write_text("x: [\n")
     (project / "empty.yaml").write_text("")
@@ -559,7 +683,7 @@ def test_km_login_unknown_or_login_less_slug_lists_logins(project: Path, slug: s
 
 @pytest.mark.parametrize("slug", ["../x", "a\\b", ".hidden"])
 def test_km_login_rejects_unsafe_names(project: Path, slug: str, capsys) -> None:
-    (project / ".hidden.yaml").write_text(_manifest("{id: me}"))
+    (project / ".hidden.yaml").write_text(_manifest("{url: u, id: me}"))
     rc, _, _ = _login_run(_args(slug))
     assert rc == 1
     assert capsys.readouterr().err == f"error: no login {slug!r}; logins: none\n"
@@ -576,14 +700,14 @@ def test_km_login_missing_manifests_dir(project: Path, capsys) -> None:
     ("body", "message"),
     [
         ("account: {id: me}\n", "`account:` was renamed to `login:`"),
-        (_manifest("{id: me, hint: hunter2}"), "unknown key(s) hint"),
+        (_manifest("{url: u, id: me, hint: hunter2}"), "unknown key(s) hint"),
         (_manifest("{from: hunter2}"), '`login.from` was replaced by `login: {$ref: "'),
         (
-            _manifest("{id_secret: hunter2}"),
+            _manifest("{url: u, id_secret: hunter2}"),
             '`login.id_secret` was replaced by `login.id: {$ref: "',
         ),
         (
-            _manifest("{password_secret: hunter2}"),
+            _manifest("{url: u, password_secret: hunter2}"),
             '`login.password_secret` was replaced by `login.password: {$ref: "',
         ),
         ("login: {$ref: 'nope.yaml#/login'}\n", "cannot load `manifests/nope.yaml`"),
@@ -636,7 +760,7 @@ def test_km_login_read_failure_is_a_controlled_error(
     project: Path, exc: Exception, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     path = project / "aws-sso.yaml"
-    path.write_text(_manifest("{id: me}", "hunter2"))
+    path.write_text(_manifest("{url: u, id: me}", "hunter2"))
     # km reads a file's bytes first, to test for git-crypt ciphertext (F-180 D5).
     real = Path.read_bytes
 

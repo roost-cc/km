@@ -87,7 +87,7 @@ class Interactive(Producer):
                 result = run_login_menu(
                     dict(login),
                     manifest_path.stem,
-                    open_browser=True,
+                    open_login=True,
                     exit_label="continue to new values",
                 )
             except NotATTY:

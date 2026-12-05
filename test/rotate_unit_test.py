@@ -286,7 +286,7 @@ def test_the_slug_resolves_from_anywhere_through_the_config(
 def test_run_single_login_without_rotation_exits_2(tmp_path: Path) -> None:
     proj = _make_project(tmp_path)
     manifest = proj / "manifests" / "aws-root.yaml"
-    manifest.write_text("service: aws\nlogin:\n  id: root\n  mfa: SECRET\n")
+    manifest.write_text("service: aws\nlogin:\n  url: u\n  id: root\n  mfa: SECRET\n")
     rc = _rotate.run(_make_args(slug=manifest.stem, config=str(_config_path(proj))))
     assert rc == 2
 
@@ -323,6 +323,7 @@ def test_run_single_interactive_producer_writes_secrets(
     manifest.write_text(
         "service: acme\n"
         "login:\n"
+        "  command: [acme-login]\n"
         "  id: ops@acme.example\n"
         "secrets:\n"
         "  api_key: OLD\n"
@@ -628,7 +629,9 @@ def test_run_batch_skips_interactive_groups(
 ) -> None:
     proj = _make_project(tmp_path)
     # Login-only manifest without rotation: silently skipped.
-    (proj / "manifests" / "login-only.yaml").write_text("service: aws\nlogin:\n  id: root\n")
+    (proj / "manifests" / "login-only.yaml").write_text(
+        "service: aws\nlogin:\n  url: u\n  id: root\n"
+    )
     # Interactive: silently skipped in batch.
     (proj / "manifests" / "interactive.yaml").write_text(
         "service: acme\n"
@@ -763,7 +766,7 @@ def test_rotate_calls_no_publisher(tmp_path: Path, monkeypatch, capsys) -> None:
 @pytest.mark.parametrize(
     "login",
     [
-        "{id: {$ref: '#/secrets/key_old'}, password: {$ref: '#/secrets/password_old'}}",
+        "{url: u, id: {$ref: '#/secrets/key_old'}, password: {$ref: '#/secrets/password_old'}}",
         # A same-file alias, and a second file's login that reads back.
         "{$ref: '#/alias'}",
         "{$ref: 'helper.yaml#/login'}",
@@ -775,7 +778,7 @@ def test_remove_rejects_indirect_login_secret_reference(tmp_path: Path, capsys, 
     manifest keeps its secrets."""
     proj = _make_project(tmp_path)
     (proj / "manifests" / "helper.yaml").write_text(
-        "login: {password: {$ref: 'keys.yaml#/secrets/password_old'}}\n"
+        "login: {url: u, password: {$ref: 'keys.yaml#/secrets/password_old'}}\n"
     )
     (proj / "producers").mkdir()
     (proj / "producers" / "login_pruning.py").write_text(
@@ -790,7 +793,7 @@ def test_remove_rejects_indirect_login_secret_reference(tmp_path: Path, capsys, 
     text = (
         "service: keys\n"
         f"login: {login}\n"
-        "alias: {password: {$ref: '#/secrets/password_old'}}\n"
+        "alias: {url: u, password: {$ref: '#/secrets/password_old'}}\n"
         "secrets:\n"
         "  key_old: ID\n"
         "  password_old: PW\n"

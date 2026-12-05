@@ -42,7 +42,7 @@ def run(args: argparse.Namespace, **menu_io) -> int:
         )
 
     try:
-        login_menu.run_login_menu(login, slug, open_browser=not args.no_open, **menu_io)
+        login_menu.run_login_menu(login, slug, open_login=not args.no_open, **menu_io)
     except login_menu.NotATTY:
         return _error("km login needs an interactive terminal")
     return 0

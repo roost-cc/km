@@ -93,7 +93,7 @@ def test_login_with_password_and_rotation_is_valid(tmp_path: Path) -> None:
         proj,
         "apple-user.yaml",
         "service: apple\n"
-        "login: {id: me}\n"
+        "login: {url: u, id: me}\n"
         "notes:\n"
         "  backup_codes: [1, 2]\n"
         "secrets:\n"
@@ -122,7 +122,7 @@ def test_a_login_ref_to_a_manifest_with_a_login_is_valid(tmp_path: Path) -> None
     proj, cfg = _project(tmp_path)
     d = _manifests(
         proj,
-        apple_user="service: apple\nlogin: {id: me, password: {$ref: '#/secrets/pw'}}\n"
+        apple_user="service: apple\nlogin: {url: u, id: me, password: {$ref: '#/secrets/pw'}}\n"
         "secrets: {pw: x}\n",
         apple_api="service: apple\nlogin: {$ref: 'apple-user.yaml#/login'}\n",
         chained="service: apple\nlogin: {$ref: 'apple-api.yaml#/login'}\n",
@@ -136,22 +136,25 @@ _LOGIN_ERRORS = [
     ("account:\n  id: me\n", "`account:` was renamed to `login:`"),
     ("login: {}\n", "`login: {}` is empty"),
     ("login: [a]\n", "`login:` must be a mapping"),
-    ("login: {id: me, hint: HUNTER2}\n", "unknown key(s) hint"),
-    ("login: {mfa: 123}\n", "`login.mfa` must be a string"),
+    ("login: {url: u, id: me, hint: HUNTER2}\n", "unknown key(s) hint"),
+    ("login: {url: u, mfa: 123}\n", "`login.mfa` must be a string"),
+    ("login: {command: [HUNTER2, 42]}\n", "`login.command` must be a non-empty list of strings"),
+    ("login: {id: me}\n", "`login:` needs exactly one of `url` and `command`"),
+    ("login: {url: u, command: [aws]}\n", "`login:` needs exactly one of `url` and `command`"),
     (
-        "login: {id: {$ref: '#/notes/k'}}\nnotes: {k: [HUNTER2]}\n",
+        "login: {url: u, id: {$ref: '#/notes/k'}}\nnotes: {k: [HUNTER2]}\n",
         "`login.id` must be a string (read through `$ref: #/notes/k`)",
     ),
     (
-        "login: {from: apple-user}\n",
+        "login: {url: u, from: apple-user}\n",
         '`login.from` was replaced by `login: {$ref: "<file>.yaml#/login"}`',
     ),
     (
-        "login: {id_secret: k}\n",
+        "login: {url: u, id_secret: k}\n",
         '`login.id_secret` was replaced by `login.id: {$ref: "#/secrets/<name>"}`',
     ),
     (
-        "login: {password_secret: k}\n",
+        "login: {url: u, password_secret: k}\n",
         '`login.password_secret` was replaced by `login.password: {$ref: "#/secrets/<name>"}`',
     ),
     ("login: {$ref: 'no-login.yaml#/login'}\n", "has no `login`"),
@@ -195,7 +198,7 @@ _LISTED = (
         # cannot load a file that has one (PyYAML refuses such a key).
         ("secrets:\n  ? {$ref: '#/x'}\n  : y\n", "YAML parse error: ConstructorError: line 3"),
         # One in `login:` or `notes:` is checked.
-        ("login: {id: {$ref: '#/secrets/nope'}}\nsecrets: {k: v}\n", "has no `nope`"),
+        ("login: {url: u, id: {$ref: '#/secrets/nope'}}\nsecrets: {k: v}\n", "has no `nope`"),
         ("notes: {a: {$ref: '#/nope'}, b: {$ref: '#/also'}}\n", "has no `also`"),
     ],
 )
@@ -212,7 +215,7 @@ def test_validate_checks_login_schema_for_every_manifest(
     _manifests(
         proj,
         published=_LISTED,
-        apple_user="service: apple\nlogin: {id: me}\n",
+        apple_user="service: apple\nlogin: {url: u, id: me}\n",
         chained="service: apple\nlogin: {$ref: 'apple-user.yaml#/login'}\n",
         no_login="service: none\n",
         unlisted=block if block.startswith("-") else "service: unlisted\n" + block,
@@ -470,7 +473,11 @@ _K_SECTIONS: dict[str, Any] = {
 @pytest.mark.parametrize("publisher", sorted(_K_SECTIONS))
 @pytest.mark.parametrize(
     "manifest",
-    ["service: x\nlogin: {id: a}\n", "service: x\nsecrets: {}\n", "service: x\nsecret: {k: v}\n"],
+    [
+        "service: x\nlogin: {url: u, id: a}\n",
+        "service: x\nsecrets: {}\n",
+        "service: x\nsecret: {k: v}\n",
+    ],
     ids=["login-only", "empty-secrets", "misspelt-secrets-key"],
 )
 def test_validate_reports_a_mapping_entry_for_a_manifest_with_no_secrets(
@@ -576,7 +583,7 @@ def test_validate_file_returns_tuple_with_parsed_on_success(tmp_path: Path) -> N
     p = _write(
         proj,
         "ok.yaml",
-        "service: ok\nlogin:\n  id: v\n",
+        "service: ok\nlogin:\n  url: u\n  id: v\n",
     )
     errs, parsed = _validate_file(p, proj, cfg=cfg)
     assert errs == []

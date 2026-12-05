@@ -19,7 +19,7 @@ import tty
 from atexit import register as _at_exit
 from collections.abc import Callable
 
-from km import browser, clipboard, otp
+from km import browser, clipboard, login_command, otp
 from km.errors import describe_error
 
 # (key, login field, label) in menu order.
@@ -90,32 +90,38 @@ def run_login_menu(
     login: dict,
     label: str,
     *,
-    open_browser: bool,
+    open_login: bool,
     exit_label: str = "exit",
     read_key: Callable[[], str] = read_key,
     copy: Callable[[str], bool] = clipboard.copy,
     open_url: Callable[[str], bool] = browser.open_url,
+    start_command: Callable[
+        [list[str], Callable[[int], None]], login_command.LoginCommand | None
+    ] = login_command.start,
     now: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     isatty: Callable[[], bool] = lambda: sys.stdin.isatty(),
 ) -> MenuExit:
-    """Open the login page, then copy fields on keypress until an exit key.
+    """Open the login's ``url`` or start its ``command``, then copy fields
+    on keypress until an exit key. ``open_login`` False does neither.
 
-    Raises ``NotATTY`` before doing anything when stdin is not a terminal.
-    Each key overwrites the clipboard, and the clipboard is cleared when the
-    km process exits (see ``clear_clipboard_at_exit``), so a rotation's
-    paste-back still has what the operator copied from the site.
+    The command runs beside the menu (``km.login_command``): its exit code
+    is one status line and the menu stays open. The menu stops it on every
+    exit path. Raises ``NotATTY`` before doing anything when stdin is not a
+    terminal. Each key overwrites the clipboard, and the clipboard is
+    cleared when the km process exits (see ``clear_clipboard_at_exit``), so
+    a rotation's paste-back still has what the operator copied from the site.
     """
     if not isatty():
         raise NotATTY("stdin is not a terminal")
     clear_clipboard_at_exit()
 
-    url = login.get("url")
-    if isinstance(url, str) and url.strip():
-        if open_browser:
-            open_url(url)
-    else:
-        _say("no login url; open the site yourself")
+    command = None
+    if open_login and "command" in login:
+        argv = login["command"]
+        command = start_command(argv, lambda code: _say(f"{argv[0]} exited with code {code}"))
+    elif open_login:
+        open_url(login["url"])
 
     fields = {key: (field, name) for key, field, name in usable_fields(login)}
     _say(f"{label} — press a key:")
@@ -156,6 +162,9 @@ def run_login_menu(
                 _say(f"{name} not copied (no clipboard available)")
     except KeyboardInterrupt:
         result = MenuExit.ABORT
+    finally:
+        if command is not None:
+            command.stop()
     return result
 
 

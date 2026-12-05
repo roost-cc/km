@@ -1321,7 +1321,7 @@ def test_a_nested_manifest_is_named_by_its_path(tmp_path, monkeypatch, capsys):
         G_MANIFEST,
         {"fake": {"dev": {"client_id": "/local/client_id"}}},
     )
-    _write_manifest(proj, "accounts/deep/aws.yaml", "service: aws\nlogin: {id: me}\n")
+    _write_manifest(proj, "accounts/deep/aws.yaml", "service: aws\nlogin: {url: u, id: me}\n")
     _write_manifest(proj, "accounts/notes.md", "not yaml\n")
 
     assert _validate.run(_validate_args(proj, schema_only=True)) == 0
