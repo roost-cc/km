@@ -1306,8 +1306,8 @@ def test_validate_checks_only_the_listed_manifests(tmp_path, monkeypatch, capsys
 def test_a_nested_manifest_is_named_by_its_path(tmp_path, monkeypatch, capsys):
     """F-177 D14: manifests/infisical/local.yaml has the slug
     infisical/local in a target's `manifests:` and in `--only`, and
-    validate reports no manifest for sitting in a subdirectory. A nested
-    template and a file that is not yaml are not manifests."""
+    validate reports no manifest for sitting in a subdirectory. A file that
+    is not yaml is not a manifest."""
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     _patch_destinations(monkeypatch, _validate, fake)
@@ -1322,7 +1322,6 @@ def test_a_nested_manifest_is_named_by_its_path(tmp_path, monkeypatch, capsys):
         {"fake": {"dev": {"client_id": "/local/client_id"}}},
     )
     _write_manifest(proj, "accounts/deep/aws.yaml", "service: aws\nlogin: {id: me}\n")
-    _write_manifest(proj, "accounts/_template.yaml", "service: example\n")
     _write_manifest(proj, "accounts/notes.md", "not yaml\n")
 
     assert _validate.run(_validate_args(proj, schema_only=True)) == 0

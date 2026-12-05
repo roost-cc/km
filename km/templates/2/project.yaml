@@ -1,0 +1,24 @@
+# A km credentials project. km finds this file by walking up from the
+# current directory (or from `-C/--dir`, or from $$KM_PROJECT_DIR).
+
+# Required: the number of the layout of this file, of every manifest and of
+# every mapping file. The schema belongs to km.
+schema: ${schema}
+
+# Optional: other credentials projects that a `$$ref` may read. Each key is an
+# absolute `https://` URL prefix that ends in `/`; each value is the directory
+# of a local, unlocked checkout of that project. km never fetches the URL.
+#   projects:
+#     https://github.com/example/credentials/: $$HOME/work/credentials
+
+# Project-relative directories.
+directories: ${directories}
+
+# The application's deployment environments, declared once (for example
+# [dev, test]).
+environments: []
+
+# Targets: each lists the manifests it publishes (`manifests:`, by slug) and
+# an ordered list of `destinations:`, each a publisher with its `envs:`, its
+# `mapping:` file and its configuration.
+targets: {}

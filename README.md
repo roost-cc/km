@@ -28,6 +28,8 @@ km resolves the active project by walking up until a directory containing
 
 | Command                                                                       | Purpose                                                                                                                      |
 | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `km init [DIR]`                                                               | Write a new project in `DIR` (default: the cwd): `config.yaml` and its directories. See [New projects](#new-projects).       |
+| `km new (login \| vendor) <slug>`                                             | Write manifest `<slug>` from km's template of that kind. See [New projects](#new-projects).                                  |
 | `km publish <target> [<env>…] (--all \| --only <slug>[:<name>]…) [--execute]` | Write all or the selected manifest secrets to the target's destinations (dry run by default). See [Publishing](#publishing). |
 | `km validate <target> [<env>…] [--json] [--verbose] [--schema-only]`          | Verify the target is in a valid state (schema + freshness + publication). See [Validity](#validity) below.                   |
 | `km rotate [<slug>] [--force <group>]`                                        | Rotate stale or forced groups of every manifest, or of the one named by `<slug>`.                                            |
@@ -45,6 +47,26 @@ listed, and no value is ever printed. Running the command hands km the clipboard
 overwrites it, and km always clears it when the process exits. km never reads the clipboard.
 Clearing does not stop a clipboard-history manager from keeping the value.
 
+### New projects
+
+`km init [DIR]` writes `config.yaml` in `DIR` (default: the cwd) with the newest `schema:` km
+supports, every `directories:` key, and empty `environments:` and `targets:`, and creates each
+directory. It refuses a directory that has a `config.yaml`, and then writes nothing.
+
+`km new <kind> <slug>` writes `manifests/<slug>.yaml` (the project's `directories.manifests`)
+from the template of that kind for the project's `schema:`. A nested slug such as `a/b` creates
+`manifests/a/`. Each manifest passes `km validate` as written:
+
+- `login`: a `login:` whose `password` is `{ $ref: "#/secrets/password" }`, the `password`
+  secret, and one rotation group named `<slug>` with the `interactive` producer.
+- `vendor`: a commented `# login: { $ref: "<login manifest>.yaml#/login" }` line (uncomment it
+  and name the login's manifest), one `api_key` secret, and one rotation group named `<slug>`
+  with the `interactive` producer.
+
+`km new` refuses a text that is not a slug, a path outside the project (also through a symlink)
+and an existing file, and then writes nothing. The templates live inside km, one set per schema
+number (`km/templates/<schema>/`).
+
 ## Projects
 
 A "project" is any directory containing a `config.yaml`. The directory
@@ -59,8 +81,8 @@ names a manifest by its slug: `km rotate <slug>`, `km publish --only
 `manifests:` list. A slug's
 segments are separated by `/`; a slug with an empty segment, a segment
 that starts with `.` (so also `..`), or a `\` names no manifest, so a
-file below a dot directory is not a manifest. `_template.yaml` is
-ignored at every depth.
+file below a dot directory is not a manifest. To start a manifest from
+km's template, run `km new` (see [New projects](#new-projects)).
 
 `config.yaml` is per-project. Its first key is the required `schema:`,
 the number of the layout of `config.yaml`, every manifest and every
@@ -194,8 +216,12 @@ shape; its `producer:` entries move into `destinations` unchanged). See
 `config.example.yaml` for the full
 annotated shape. String values support `$VAR` / `${VAR}` env-var
 expansion (an undefined variable is an error, not a silent empty
-string). Any value except `schema:` may be a `$ref` (see
-[References](#references)); km follows it after the expansion. Each
+string). Any value except `schema:` and `projects:` may be a `$ref`
+(see [References](#references)); km follows it after the expansion. The
+optional `projects:` maps an `https://` URL prefix to a local checkout of
+another credentials project, so a `$ref` can read that project's files
+(see [References](#references)); km expands its `$VAR` only when a
+reference uses the entry. Each
 target expands and follows its references on its own: a target that
 references an unset variable, or a `$ref` km cannot read, fails, naming
 it, only when a command names that target, so `km publish local` needs
@@ -429,8 +455,8 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
 - Any value of `config.yaml` or of a manifest may be a `$ref`, and
   every reader of those files gets plain data: publishers and producers
   never see a `$ref`. These places are refused: a mapping key (a `$ref`
-  is a value), `schema:` in `config.yaml` (km reads it before it follows
-  anything; the load fails), and a secret of a rotation group
+  is a value), `schema:` and `projects:` in `config.yaml` (km reads them
+  before it follows anything; the load fails), and a secret of a rotation group
   (`km rotate` writes it).
 - km follows a `$ref` wherever it meets one: at the node a pointer
   names, inside that node, and at any step of the path. Each hop
@@ -438,8 +464,49 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
   km expands `$VAR` in a file's own values first (in `config.yaml`, and
   in a manifest outside `secrets:`, `login:` and `notes:`), and never in
   a value read through a `$ref`.
-- A reference names a file in the project directory: no scheme other
-  than `file:`, no host, and no path outside the project.
+- A reference names a file in the project directory, or (below) a file
+  of another project: no scheme other than `file:` and `https:`, no host
+  for `file:`, no query for `https:`, and no path outside the project.
+- An absolute `https://` URL names a file of another credentials project
+  (F-180). The URL is a name: km never fetches or clones it. The
+  `projects:` map of the referring project's `config.yaml` maps a URL
+  prefix to a local, unlocked checkout of that project:
+
+  ```yaml
+  # config.yaml
+  projects:
+    https://github.com/roost-cc/credentials/: $ROOST_DIR/credentials
+  # manifests/cloudflare-workers.yaml
+  login: { $ref: 'https://github.com/roost-cc/credentials/manifests/cloudflare-user.yaml#/login' }
+  ```
+
+  Each key is an absolute `https://` URL that ends in `/` and has no
+  query or fragment; each value is a directory. The longest key that the
+  URL starts with wins, and the rest of the URL's path, percent-decoded,
+  is the file's path inside that checkout (never outside it). A URL that
+  no key matches is an error that says to add a `projects:` entry. km
+  expands `$VAR` in the directory when a reference uses the entry, so an
+  unset variable fails only the references through that entry; a
+  relative directory resolves against the project directory. km reads
+  the other project's `config.yaml` first and stops when its `schema:`
+  is one km does not support. Each hop resolves against its own file and
+  its own project's `projects:`, and each project opens once per run. km
+  never writes to a file of another project. `projects:` itself may not
+  be a `$ref`, and errors name a file of another project by its URL.
+
+  When km cannot read a file of another project, a command that needs
+  it stops with one error that names the reference, the URL prefix and
+  the fix. The cases are: the checkout directory is missing, km cannot
+  open its `config.yaml` or the file (it is missing or not readable),
+  the `projects:` entry names an unset variable, or the file is still
+  git-crypt ciphertext. km treats a file whose first 10 bytes
+  are `\0GITCRYPT\0` (git-crypt's header) as ciphertext, in every
+  project, and never reports it as a YAML error. In `km validate`, such
+  a `$ref` in a manifest is a `warn:` line and does not fail the check:
+  km checks the rest of the manifest as if that node were absent. A
+  target in `config.yaml` with such a `$ref` stays unresolved, and
+  `km validate` of that target fails.
+
 - km writes a file as written and never through a reference. When a
   `$ref` is at or above a node that km would change, km writes nothing
   and the error names the reference.

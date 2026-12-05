@@ -52,9 +52,12 @@ _RETIRED_LOGIN_KEYS = {
 _LAST_ROTATED_DEFAULT = object()
 
 
-def load_manifest(loader: refs.Loader, path: Path) -> dict | None:
+def load_manifest(loader: refs.Loader, path: Path, skip: Iterable[str] = ()) -> dict | None:
     """Read + parse a manifest yaml through ``loader``, env-expanding
-    non-secret cells and then following every ``$ref``.
+    non-secret cells and then following every ``$ref``. The node at each
+    pointer of ``skip`` is left out before (:meth:`km.refs.File.written`):
+    ``km validate`` passes the ``$ref``s km cannot read (F-180 D7), and a
+    command passes none, so it fails on them.
 
     Returns ``None`` for empty files or non-mapping top levels. Yaml
     parse errors propagate as :class:`yaml.YAMLError`, and a ``$ref`` km
@@ -64,7 +67,7 @@ def load_manifest(loader: refs.Loader, path: Path) -> dict | None:
     the config loader).
     """
     file = loader.file(path)
-    parsed = file.written()
+    parsed = file.written(skip)
     if not isinstance(parsed, dict):
         return None
     moved = publishers_error(file)
@@ -116,10 +119,11 @@ def _through(written: Any, key: str | None = None) -> str:
     return ""
 
 
-def login_errors(file: refs.File) -> list[str]:
+def login_errors(file: refs.File, skip: Iterable[str] = ()) -> list[str]:
     """Schema errors of the manifest's ``account:``, ``login:`` and
     ``notes:`` blocks (F-56 D2, F-177 D9). An empty list means the shapes
-    are good.
+    are good. The nodes at the pointers of ``skip`` are left out, as in
+    :func:`load_manifest`.
 
     ``login:`` is a mapping of some of ``url``, ``id``, ``password`` and
     ``mfa``, read through ``file``'s loader: ``login:`` itself and each
@@ -130,15 +134,15 @@ def login_errors(file: refs.File) -> list[str]:
     ``notes:`` is a mapping km never reads. Messages name keys and
     references, never values.
     """
-    return _resolve_login(file)[0]
+    return _resolve_login(file, skip)[0]
 
 
-def _resolve_login(file: refs.File) -> tuple[list[str], dict | None]:
+def _resolve_login(file: refs.File, skip: Iterable[str] = ()) -> tuple[list[str], dict | None]:
     """``(errors, login)``: the errors of :func:`login_errors` and the
     ``login:`` they checked, as plain data (``None`` when there is none
     or it cannot be read). ``login:`` is read once, so
     :func:`effective_login` returns the same state that was checked."""
-    parsed = file.written()
+    parsed = file.written(skip)
     errors: list[str] = []
     if "account" in parsed:
         errors.append("`account:` was renamed to `login:` (other fields go in `notes:`)")
@@ -148,7 +152,7 @@ def _resolve_login(file: refs.File) -> tuple[list[str], dict | None]:
         return errors, None
     written = parsed["login"]
     try:
-        login, ref_errors = file.read_each("/login")
+        login, ref_errors = file.read_each("/login", parsed)
     except refs.RefError as err:
         return [*errors, describe_error(err)], None
     # Each `$ref` in `login:` that does not resolve, and the checks below

@@ -14,23 +14,17 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-TEMPLATE_FILENAMES = frozenset({"_template.yaml"})
-
 MANIFEST_SUFFIX = ".yaml"
 
 
 def is_slug(text: Any) -> bool:
     """True when ``text`` can name a manifest (F-177 D14): ``/``-separated
     segments, each non-empty and not starting with ``.`` (so no ``..``),
-    no ``\\`` anywhere, and the last segment not the manifest template's
-    name. A slug therefore never reaches outside the manifests directory."""
+    and no ``\\`` anywhere. A slug therefore never reaches outside the
+    manifests directory."""
     if not isinstance(text, str) or not text or "\\" in text:
         return False
-    segments = text.split("/")
-    return (
-        all(s and not s.startswith(".") for s in segments)
-        and f"{segments[-1]}{MANIFEST_SUFFIX}" not in TEMPLATE_FILENAMES
-    )
+    return all(s and not s.startswith(".") for s in text.split("/"))
 
 
 def manifest_files(manifests_dir: Path) -> dict[str, Path]:
@@ -49,11 +43,15 @@ def manifest_files(manifests_dir: Path) -> dict[str, Path]:
     return out
 
 
+def slug_path(manifests_dir: Path, slug: Any) -> Path | None:
+    """Where the manifest ``slug`` is or would be, or None when ``slug`` is
+    not a slug (:func:`is_slug`)."""
+    return manifests_dir / f"{slug}{MANIFEST_SUFFIX}" if is_slug(slug) else None
+
+
 def manifest_path(manifests_dir: Path, slug: Any) -> Path | None:
     """The manifest file for ``slug``, or None when ``slug`` is not a slug
     (:func:`is_slug`) or names no file; the inverse of
     :func:`manifest_files` for one slug."""
-    if not is_slug(slug):
-        return None
-    path = manifests_dir / f"{slug}{MANIFEST_SUFFIX}"
-    return path if path.is_file() else None
+    path = slug_path(manifests_dir, slug)
+    return path if path is not None and path.is_file() else None

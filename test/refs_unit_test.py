@@ -45,12 +45,82 @@ def test_parse_ref(tmp_path: Path, text: str, path: str, parts: list[str]) -> No
     assert pointer.parts == parts
 
 
+def test_parse_ref_keeps_an_https_url(tmp_path: Path) -> None:
+    url, pointer = parse_ref("https://example.test/p/m%20x.yaml#/a", tmp_path / "base.yaml")
+    assert url == "https://example.test/p/m%20x.yaml"
+    assert pointer.parts == ["a"]
+
+
 @pytest.mark.parametrize(
-    "text", ["https://example.com/x.yaml#/a", "//host/x.yaml#/a", "#a", "#/a~2", "mailto:x"]
+    "text",
+    [
+        "http://example.com/x.yaml#/a",
+        "https://example.com/x.yaml?v=1#/a",
+        "https:///x.yaml#/a",
+        "//host/x.yaml#/a",
+        "#a",
+        "#/a~2",
+        "mailto:x",
+    ],
 )
 def test_parse_ref_refuses(tmp_path: Path, text: str) -> None:
     with pytest.raises(RefError, match=re.escape(f"`{text}`")):
         parse_ref(text, tmp_path / "base.yaml")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://[bad/x.yaml#/a",
+        "file://[bad/x.yaml#/a",
+        "//[bad/x.yaml#/a",
+        "https://x＃y/x.yaml#/a",
+    ],
+)
+def test_parse_ref_reports_malformed_authority(tmp_path: Path, text: str) -> None:
+    with pytest.raises(RefError, match=re.escape(f"`{text}` is not a well-formed URL: ")):
+        parse_ref(text, tmp_path / "base.yaml")
+
+
+_AUTHORITIES = [
+    ("https://@/", "names no file"),
+    ("https://user@/", "names no file"),
+    ("https://:443/", "names no file"),
+    ("https://example.test:abc/", "is not a well-formed URL: ValueError: Port could not be cast"),
+    ("https://example.test:99999/", "is not a well-formed URL: ValueError: Port out of range"),
+    ("https://example.test:-1/", "is not a well-formed URL: ValueError: Port"),
+]
+
+
+@pytest.mark.parametrize(("authority", "problem"), _AUTHORITIES)
+def test_parse_ref_rejects_missing_host_and_invalid_ports(
+    tmp_path: Path, authority: str, problem: str
+) -> None:
+    """A `$ref` follows the authority rule of a `projects:` key."""
+    text = f"{authority}m.yaml#/a"
+    with pytest.raises(RefError, match=re.escape(f"`{text}` {problem}")):
+        parse_ref(text, tmp_path / "base.yaml")
+
+
+@pytest.mark.parametrize(
+    "authority", ["https://example.test/", "https://example.test:8443/", "https://u@[::1]:0/"]
+)
+def test_a_host_and_a_valid_port_pass_both_url_inputs(tmp_path: Path, authority: str) -> None:
+    assert parse_ref(f"{authority}m.yaml", tmp_path / "base.yaml")[0] == f"{authority}m.yaml"
+    assert refs._check_projects({authority: "x"}, "config.yaml") == {authority: "x"}
+
+
+@pytest.mark.parametrize(
+    "text", ["a%00b.yaml#/v", "file:///a%00b.yaml#/v", "https://example.test/other/a%00b.yaml#/v"]
+)
+def test_a_nul_in_a_reference_path_is_a_ref_error(tmp_path: Path, text: str) -> None:
+    _files(tmp_path, {"other/config.yaml": "schema: 2\n"})
+    _files(
+        tmp_path, {"config.yaml": "schema: 2\nprojects: {'https://example.test/other/': other}\n"}
+    )
+    loader = Loader.open(tmp_path / "config.yaml")
+    with pytest.raises(RefError, match="is not a file name"):
+        loader.ref(text, tmp_path / "m.yaml")
 
 
 def test_parse_ref_is_the_only_reference_parser() -> None:
@@ -205,9 +275,14 @@ _FAILURES = {
         "outside.yaml` is outside the project directory",
     ),
     "ref with another scheme": (
+        {"a.yaml": f"s: {SECRET}\nv: {{$ref: 'http://example.com/x.yaml#/s'}}\n"},
+        "/v",
+        "names no file on this computer or of another project",
+    ),
+    "https ref without a projects entry": (
         {"a.yaml": f"s: {SECRET}\nv: {{$ref: 'https://example.com/x.yaml#/s'}}\n"},
         "/v",
-        "names no file on this computer",
+        "`https://example.com/x.yaml` matches no `projects:` entry",
     ),
     "unparsable file": (
         {"a.yaml": "v: {$ref: 'b.yaml#/s'}\n", "b.yaml": f"s: !!int {SECRET}\n"},
@@ -458,7 +533,7 @@ def test_problems_reports_bad_key_and_other_bad_refs(
     problems = loader.file("m.yaml").problems()
     assert len(problems) == len(expected), problems
     for problem, start in zip(problems, expected, strict=True):
-        assert start in problem, problems
+        assert start in problem.message, problems
 
 
 @pytest.mark.parametrize(
@@ -490,7 +565,7 @@ def test_problems_skips_ref_keys_under_skipped_nodes(
     problems = _files(tmp_path, {"m.yaml": text}).file("m.yaml").problems(skip=["/secrets"])
     assert len(problems) == len(expected), problems
     for problem, start in zip(problems, expected, strict=True):
-        assert start in problem, problems
+        assert start in problem.message, problems
 
 
 @pytest.mark.parametrize(
@@ -519,7 +594,7 @@ def test_problems_checks_only_the_kept_top_level_keys(
     problems = _files(tmp_path, {"m.yaml": text}).file("m.yaml").problems(only=["notes"])
     assert len(problems) == len(expected), problems
     for problem, start in zip(problems, expected, strict=True):
-        assert start in problem, problems
+        assert start in problem.message, problems
 
 
 def test_check_write_refuses_a_ref_at_the_node_or_on_its_path(tmp_path: Path) -> None:
@@ -532,6 +607,456 @@ def test_check_write_refuses_a_ref_at_the_node_or_on_its_path(tmp_path: Path) ->
             f.check_write(pointer)
 
 
+# --- Another project through `projects:` (F-180 D1, D3, D6) ---
+
+OTHER = "https://example.test/other/"
+
+
+def _projects(tmp_path: Path, projects: str, files: dict[str, str]) -> Loader:
+    """The home project at ``tmp_path/home``, whose config's ``projects:``
+    is ``projects``, after writing ``files`` (paths under ``tmp_path``).
+    ``other/config.yaml`` is ``schema: 2`` unless ``files`` names it."""
+    files = {"other/config.yaml": "schema: 2\n", **files}
+    files["home/config.yaml"] = f"schema: 2\nprojects: {projects}\n"
+    _files(tmp_path, files)
+    return Loader.open(tmp_path / "home" / "config.yaml")
+
+
+def test_a_ref_reads_a_file_of_another_project(tmp_path: Path) -> None:
+    home = _projects(
+        tmp_path,
+        f"{{'{OTHER}': ../other}}",
+        {
+            "home/m.yaml": f"login: {{$ref: '{OTHER}manifests/user.yaml#/login'}}\n",
+            # `#/secrets/pw` and `../shared/u.yaml` resolve inside the other project.
+            "other/manifests/user.yaml": (
+                "login: {id: me, password: {$ref: '#/secrets/pw'}, "
+                "url: {$ref: '../shared/u.yaml#/url'}}\nsecrets: {pw: PW}\n"
+            ),
+            "other/shared/u.yaml": "url: https://dash.example.test\n",
+        },
+    )
+    assert home.file("m.yaml").read("/login") == {
+        "id": "me",
+        "password": "PW",
+        "url": "https://dash.example.test",
+    }
+
+
+def test_a_percent_encoded_path_and_the_label_of_a_file_of_another_project(
+    tmp_path: Path,
+) -> None:
+    home = _projects(tmp_path, f"{{'{OTHER}': ../other}}", {"other/a b.yaml": "v: 1\n"})
+    file, pointer = home.ref(f"{OTHER}a%20b.yaml#/v", home.root / "m.yaml")
+    assert file.path == tmp_path / "other" / "a b.yaml"
+    assert file.label == f"{OTHER}a%20b.yaml"
+    assert file.read(pointer.path) == 1
+
+
+@pytest.mark.parametrize("rest", ["../home/m.yaml", "%2E%2E/home/m.yaml", "%2Fetc/passwd"])
+def test_a_ref_cannot_leave_the_other_checkout(tmp_path: Path, rest: str) -> None:
+    home = _projects(tmp_path, f"{{'{OTHER}': ../other}}", {"home/m.yaml": "v: 1\n"})
+    with pytest.raises(RefError, match="outside the project directory"):
+        home.ref(f"{OTHER}{rest}#/v", home.root / "m.yaml")
+
+
+def test_the_longest_matching_prefix_wins(tmp_path: Path) -> None:
+    home = _projects(
+        tmp_path,
+        "{'https://example.test/': ../short, 'https://example.test/other/': ../other}",
+        {
+            "short/config.yaml": "schema: 2\n",
+            "short/other/m.yaml": "v: short\n",
+            "short/x.yaml": "v: x\n",
+            "other/m.yaml": "v: long\n",
+        },
+    )
+    base = home.root / "m.yaml"
+    file, _ = home.ref(f"{OTHER}m.yaml", base)
+    assert file.read("/v") == "long"
+    file, _ = home.ref("https://example.test/x.yaml", base)
+    assert file.read("/v") == "x"
+
+
+def test_a_project_opens_once_per_run(tmp_path: Path) -> None:
+    home = _projects(
+        tmp_path,
+        f"{{'{OTHER}': ../other, 'https://alias.test/': ../other}}",
+        {"other/a.yaml": "v: 1\n", "other/b.yaml": "v: 2\n"},
+    )
+    base = home.root / "m.yaml"
+    a, _ = home.ref(f"{OTHER}a.yaml", base)
+    b, _ = home.ref("https://alias.test/b.yaml", base)
+    assert a.loader is b.loader
+    assert a.loader.foreign and not home.foreign
+
+
+def test_a_url_without_a_matching_prefix_names_the_url(tmp_path: Path) -> None:
+    home = _projects(tmp_path, f"{{'{OTHER}': ../other}}", {})
+    with pytest.raises(RefError) as ei:
+        home.ref("https://example.test/elsewhere/m.yaml#/login", home.root / "m.yaml")
+    assert str(ei.value) == (
+        "`https://example.test/elsewhere/m.yaml` matches no `projects:` entry of "
+        f"{tmp_path / 'home' / 'config.yaml'}; add one that maps a prefix of the URL to a "
+        "checkout of that project"
+    )
+
+
+@pytest.mark.parametrize(
+    ("schema", "problem"),
+    [
+        ("", "schema: is required; km supports: 2"),
+        ("schema: 1\n", "schema: 1 is not supported; km supports: 2"),
+        (
+            "schema: {$ref: 'm.yaml#/v'}\n",
+            # A file of another project is named by its URL.
+            f"`{OTHER}config.yaml#/schema` is a `$ref`; km reads `schema:` before it follows "
+            "any reference, so write the number (km supports: 2)",
+        ),
+        ("- 2\n", "top-level must be a mapping"),
+    ],
+)
+def test_a_hop_into_an_unsupported_schema_names_the_config_file(
+    tmp_path: Path, schema: str, problem: str
+) -> None:
+    home = _projects(
+        tmp_path,
+        f"{{'{OTHER}': ../other}}",
+        {
+            "home/m.yaml": f"v: {{$ref: '{OTHER}m.yaml#/v'}}\n",
+            "other/config.yaml": schema,
+            "other/m.yaml": "v: 1\n",
+        },
+    )
+    with pytest.raises(RefError) as ei:
+        home.file("m.yaml").read("/v")
+    config = tmp_path / "other" / "config.yaml"
+    assert f"`{config}` of `{OTHER}`: {problem}" in str(ei.value)
+
+
+def test_a_wrong_projects_in_the_other_project_fails_the_hop(tmp_path: Path) -> None:
+    home = _projects(
+        tmp_path,
+        f"{{'{OTHER}': ../other}}",
+        {"other/config.yaml": "schema: 2\nprojects: {'http://x/': y}\n", "other/m.yaml": "v: 1\n"},
+    )
+    with pytest.raises(RefError, match=re.escape("`projects:` key `http://x/`")):
+        home.ref(f"{OTHER}m.yaml", home.root / "m.yaml")
+
+
+def test_a_missing_checkout_names_its_config_file(tmp_path: Path) -> None:
+    home = _projects(tmp_path, f"{{'{OTHER}': ../absent}}", {})
+    with pytest.raises(RefError) as ei:
+        home.ref(f"{OTHER}m.yaml", home.root / "m.yaml")
+    assert str(ei.value).startswith(
+        f"cannot load `{tmp_path / 'absent' / 'config.yaml'}` of `{OTHER}`: FileNotFoundError"
+    )
+
+
+def test_a_cycle_across_two_projects_lists_the_chain(tmp_path: Path) -> None:
+    home_url = "https://example.test/home/"
+    home = _projects(
+        tmp_path,
+        f"{{'{OTHER}': ../other}}",
+        {
+            "home/a.yaml": f"x: {{$ref: '{OTHER}b.yaml#/y'}}\n",
+            "other/config.yaml": f"schema: 2\nprojects: {{'{home_url}': ../home}}\n",
+            "other/b.yaml": f"y: {{$ref: '{home_url}a.yaml#/x'}}\n",
+        },
+    )
+    with pytest.raises(RefError) as ei:
+        home.file("a.yaml").read("/x")
+    assert str(ei.value) == (
+        f"cannot read `a.yaml#/x` through `a.yaml#/x` ($ref: {OTHER}b.yaml#/y)"
+        f" → `{OTHER}b.yaml#/y` ($ref: {home_url}a.yaml#/x)"
+        f" → `a.yaml#/x` ($ref: {OTHER}b.yaml#/y): the references form a cycle"
+    )
+
+
+def test_a_write_to_a_file_of_another_project_is_refused(tmp_path: Path) -> None:
+    text = "secrets: {pw: OLD}\n"
+    home = _projects(tmp_path, f"{{'{OTHER}': ../other}}", {"other/m.yaml": text})
+    file, _ = home.ref(f"{OTHER}m.yaml", home.root / "m.yaml")
+    other = file.loader.file("m.yaml")
+    assert other is file
+    for refused in (lambda: other.write({"/secrets/pw": "NEW"}), lambda: other.check_write("/x")):
+        with pytest.raises(RefError) as ei:
+            refused()
+        message = str(ei.value)
+        assert str(tmp_path / "other" / "m.yaml") in message
+        assert OTHER in message and "km never writes to one" in message
+    assert (tmp_path / "other" / "m.yaml").read_text() == text
+
+
+def test_an_unset_variable_fails_only_the_refs_through_its_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    monkeypatch.setenv("KM_TEST_SET", str(tmp_path / "other"))
+    home = _projects(
+        tmp_path,
+        f"{{'{OTHER}': $KM_TEST_SET, 'https://example.test/gone/': '${{KM_TEST_UNSET}}/x'}}",
+        {
+            "home/m.yaml": (
+                f"ok: {{$ref: '{OTHER}m.yaml#/v'}}\n"
+                "gone: {$ref: 'https://example.test/gone/m.yaml#/v'}\n"
+            ),
+            "other/m.yaml": "v: 1\n",
+        },
+    )
+    file = home.file("m.yaml")
+    assert file.read("/ok") == 1
+    with pytest.raises(RefError, match=re.escape("needs undefined env var(s): $KM_TEST_UNSET")):
+        file.read("/gone")
+
+
+@pytest.mark.parametrize(
+    ("projects", "named"),
+    [
+        ("{'http://example.test/': x}", "`projects:` key `http://example.test/`"),
+        ("{'https://example.test/p': x}", "`projects:` key `https://example.test/p`"),
+        ("{'https://example.test/p/?q=/': x}", "`projects:` key `https://example.test/p/?q=/`"),
+        ("{'https://example.test/p/#f/': x}", "`projects:` key `https://example.test/p/#f/`"),
+        ("{'/local/': x}", "`projects:` key `/local/`"),
+        ("{1: x}", "`projects:` key `1`"),
+        ("{'https://example.test/p/': 3}", "`projects:` entry `https://example.test/p/`"),
+        ('{"https://example.test/p/": "a\\0b"}', "`projects:` entry `https://example.test/p/`"),
+        (
+            "{'https://example.test/p/': {$ref: 'm.yaml#/d'}}",
+            "`projects:` entry `https://example.test/p/`",
+        ),
+        ("{$ref: 'm.yaml#/p'}", "`config.yaml#/projects` is a `$ref`"),
+        ("[a]", "`projects:` must be a mapping"),
+    ],
+)
+def test_a_wrong_projects_fails_the_open(tmp_path: Path, projects: str, named: str) -> None:
+    with pytest.raises(RefError, match=re.escape(named)):
+        _projects(tmp_path, projects, {})
+
+
+@pytest.mark.parametrize(
+    ("projects", "named"),
+    [
+        # A `projects:` that is present is checked, also when it is null.
+        ("null", "`projects:` must be a mapping"),
+        ("~", "`projects:` must be a mapping"),
+        ("", "`projects:` must be a mapping"),
+        ("x", "`projects:` must be a mapping"),
+        ("3", "`projects:` must be a mapping"),
+        # A key that urllib.parse cannot split names the key.
+        (
+            "{'https://[bad/': x}",
+            "`projects:` key `https://[bad/` is not a well-formed URL: ValueError: Invalid IPv6 URL",
+        ),
+        ("{'https://x＃y/': x}", "`projects:` key `https://x＃y/` is not a well-formed"),
+    ],
+)
+def test_projects_reject_malformed_url_and_null(tmp_path: Path, projects: str, named: str) -> None:
+    with pytest.raises(RefError, match=re.escape(named)):
+        _projects(tmp_path, projects, {})
+
+
+@pytest.mark.parametrize(("authority", "problem"), _AUTHORITIES)
+def test_projects_reject_missing_host_and_invalid_ports(
+    tmp_path: Path, authority: str, problem: str
+) -> None:
+    """A `projects:` key follows the authority rule of a `$ref`."""
+    named = f"`projects:` key `{authority}` " + (
+        "is not an absolute `https://` URL" if problem == "names no file" else problem
+    )
+    with pytest.raises(RefError, match=re.escape(named)):
+        _projects(tmp_path, f"{{'{authority}': x}}", {})
+
+
+def test_an_absent_projects_is_an_empty_map(tmp_path: Path) -> None:
+    _files(tmp_path, {"config.yaml": "schema: 2\n"})
+    assert Loader.open(tmp_path / "config.yaml").projects == {}
+
+
+# --- A file km cannot read (F-180 D2, D5, D7) ---
+
+# A git-crypt file: the header, then bytes that are neither UTF-8 nor YAML.
+CIPHERTEXT = refs.GIT_CRYPT_HEADER + b"\x00\x8f\xff\xfe SECRET-VALUE: [\n"
+REF_TEXT = f"{OTHER}manifests/user.yaml#/login"
+
+
+def _unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> Loader:
+    """A home project whose ``m.yaml`` has ``login: {$ref: REF_TEXT}``, and
+    whose ``projects:`` entry for :data:`OTHER` is ``$KM_TEST_OTHER``, set
+    up so that km cannot read that file for the reason ``case``."""
+    monkeypatch.setenv("KM_TEST_OTHER", str(tmp_path / "other"))
+    files = {
+        "home/m.yaml": f"login: {{$ref: '{REF_TEXT}'}}\nsecrets: {{pw: SECRET-VALUE}}\n",
+        "other/manifests/user.yaml": "login: {id: SECRET-VALUE}\n",
+    }
+    home = _projects(tmp_path, f"{{'{OTHER}': $KM_TEST_OTHER}}", files)
+    if case == "unset":
+        monkeypatch.delenv("KM_TEST_OTHER")
+    elif case == "no-checkout":
+        monkeypatch.setenv("KM_TEST_OTHER", str(tmp_path / "absent"))
+    elif case == "no-config":
+        (tmp_path / "other" / "config.yaml").unlink()
+    elif case == "locked":
+        (tmp_path / "other" / "manifests" / "user.yaml").write_bytes(CIPHERTEXT)
+    elif case == "locked-config":
+        (tmp_path / "other" / "config.yaml").write_bytes(CIPHERTEXT)
+    elif case == "no-file":
+        (tmp_path / "other" / "manifests" / "user.yaml").unlink()
+    elif case == "loop-checkout":
+        (tmp_path / "loop").symlink_to(tmp_path / "loop")
+        monkeypatch.setenv("KM_TEST_OTHER", str(tmp_path / "loop"))
+    elif case in ("loop", "loop-config"):
+        looped = (
+            tmp_path / "other" / ("config.yaml" if case == "loop-config" else "manifests/user.yaml")
+        )
+        looped.unlink()
+        looped.symlink_to(looped)
+    elif case in ("denied", "denied-config"):
+        _deny(
+            monkeypatch,
+            tmp_path
+            / "other"
+            / ("config.yaml" if case == "denied-config" else "manifests/user.yaml"),
+        )
+    return home
+
+
+def _deny(monkeypatch: pytest.MonkeyPatch, denied: Path) -> None:
+    """Make every read of the file ``denied`` fail as a file without read
+    permission does (a test that runs as root ignores a chmod)."""
+    read_bytes = Path.read_bytes
+
+    def blocked(self: Path) -> bytes:
+        if self == denied:
+            raise PermissionError(13, "Permission denied", str(self))
+        return read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", blocked)
+
+
+_FIXES = {
+    "unset": "needs undefined env var(s): $KM_TEST_OTHER; set it to the directory of a checkout",
+    "no-checkout": "FileNotFoundError",
+    "no-config": "FileNotFoundError",
+    "locked": "is git-crypt ciphertext; run `git-crypt unlock` in",
+    "locked-config": "is git-crypt ciphertext; run `git-crypt unlock` in",
+    "no-file": "FileNotFoundError",
+    "denied": "PermissionError",
+    "denied-config": "PermissionError",
+    # A symlink loop is a path km cannot resolve: the file, the checkout
+    # directory, or the config file.
+    "loop": "Too many levels of symbolic links",
+    "loop-checkout": "Too many levels of symbolic links",
+    "loop-config": "Too many levels of symbolic links",
+}
+
+
+@pytest.mark.parametrize("case", list(_FIXES))
+def test_a_file_of_another_project_km_cannot_read_is_ref_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Each D7 case raises RefUnavailable. The message names the
+    reference, the URL prefix and the fix, and no value."""
+    home = _unreadable(tmp_path, monkeypatch, case)
+    with pytest.raises(refs.RefUnavailable) as ei:
+        home.file("m.yaml").read("/login")
+    message = str(ei.value)
+    assert message.startswith(
+        f"cannot read `m.yaml#/login` through `m.yaml#/login` ($ref: {REF_TEXT})"
+    )
+    assert f"`{OTHER}" in message and _FIXES[case] in message, message
+    if case in ("no-checkout", "no-config", "denied-config", "loop-checkout", "loop-config"):
+        assert "put a checkout of that project at" in message
+    if case in ("no-file", "denied", "loop"):
+        assert f"update the checkout of `{OTHER}` at {tmp_path / 'other'}" in message
+    assert "SECRET-VALUE" not in message and "YAML" not in message
+
+
+def test_a_missing_pointer_in_a_readable_file_of_another_project_is_a_plain_ref_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _unreadable(tmp_path, monkeypatch, "ok")
+    (home.root / "m.yaml").write_text(f"login: {{$ref: '{OTHER}manifests/user.yaml#/nope'}}\n")
+    with pytest.raises(RefError) as ei:
+        home.file("m.yaml").read("/login")
+    assert type(ei.value) is RefError
+    assert "has no `nope`" in str(ei.value)
+
+
+def test_a_file_of_the_home_project_km_cannot_open_is_a_plain_ref_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loader = _files(
+        tmp_path,
+        {
+            "m.yaml": (
+                "a: {$ref: 'gone.yaml#/v'}\nb: {$ref: 'denied.yaml#/v'}\n"
+                "c: {$ref: 'loop.yaml#/v'}\n"
+            )
+        },
+    )
+    (tmp_path / "denied.yaml").write_text("v: 1\n")
+    _deny(monkeypatch, tmp_path / "denied.yaml")
+    (tmp_path / "loop.yaml").symlink_to(tmp_path / "loop.yaml")
+    for pointer, error in (
+        ("/a", "FileNotFoundError"),
+        ("/b", "PermissionError"),
+        ("/c", "Too many levels of symbolic links"),
+    ):
+        with pytest.raises(RefError) as ei:
+            loader.file("m.yaml").read(pointer)
+        assert type(ei.value) is RefError and error in str(ei.value)
+
+
+def test_a_ciphertext_file_of_the_home_project_is_a_plain_ref_error(tmp_path: Path) -> None:
+    loader = _files(tmp_path, {"m.yaml": "v: {$ref: 'locked.yaml#/v'}\n"})
+    (tmp_path / "locked.yaml").write_bytes(CIPHERTEXT)
+    for read in (
+        lambda: loader.file("m.yaml").read("/v"),
+        lambda: loader.file("locked.yaml").written(),
+        lambda: loader.file("locked.yaml").problems(),
+        lambda: loader.file("locked.yaml").write({"/v": 1}),
+    ):
+        with pytest.raises(RefError) as ei:
+            read()
+        assert type(ei.value) is RefError
+        assert "`locked.yaml` is git-crypt ciphertext; run `git-crypt unlock`" in str(ei.value)
+        assert "SECRET-VALUE" not in str(ei.value)
+    assert (tmp_path / "locked.yaml").read_bytes() == CIPHERTEXT
+
+
+def test_a_file_that_only_contains_the_header_later_is_yaml(tmp_path: Path) -> None:
+    loader = _files(tmp_path, {"m.yaml": "v: ' GITCRYPT '\n"})
+    assert loader.file("m.yaml").read("/v") == " GITCRYPT "
+
+
+def test_problems_names_the_pointer_and_marks_an_unreadable_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _unreadable(tmp_path, monkeypatch, "unset")
+    (home.root / "m.yaml").write_text(
+        f"login: {{$ref: '{REF_TEXT}'}}\nnotes: {{a: {{$ref: '#/nope'}}}}\n"
+    )
+    problems = home.file("m.yaml").problems()
+    assert [(p.pointer, p.unavailable) for p in problems] == [
+        ("/login", True),
+        ("/notes/a", False),
+    ]
+    assert "needs undefined env var(s)" in problems[0].message
+    assert "has no `nope`" in problems[1].message
+
+
+def test_written_leaves_out_the_skipped_nodes(tmp_path: Path) -> None:
+    loader = _files(tmp_path, {"m.yaml": "login: {id: me}\nl: [a, b]\nn: {1: x, y: z}\n"})
+    file = loader.file("m.yaml")
+    assert file.written(["/login", "/l/0", "/n/1", "/absent/x"]) == {
+        "l": [None, "b"],
+        "n": {"y": "z"},
+    }
+    assert file.written([""]) is None
+    assert file.written()["login"] == {"id": "me"}
+
+
 # --- README ---
 
 
@@ -542,5 +1067,8 @@ def test_the_readme_references_parse(tmp_path: Path) -> None:
     assert len(examples) >= 3
     base = tmp_path / "manifests" / "a.yaml"
     for text in examples:
-        path, _ = parse_ref(text, base)
-        assert path.is_relative_to(tmp_path)
+        target, _ = parse_ref(text, base)
+        if isinstance(target, str):
+            assert target.startswith("https://")
+        else:
+            assert target.is_relative_to(tmp_path)

@@ -43,13 +43,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     from km.commands import (
         infisical,
+        init,
         login,
         mfa,
+        new,
         publish,
         rotate,
         validate,
     )
 
+    init.add_parser(subparsers)
+    new.add_parser(subparsers)
     validate.add_parser(subparsers)
     publish.add_parser(subparsers)
     rotate.add_parser(subparsers)

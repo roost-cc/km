@@ -237,8 +237,7 @@ class InfisicalPublisher(Publisher):
         resolves against ``config.yaml``, like a ``$ref`` written there.
         Raises :class:`km.refs.RefError` for a malformed pointer or a file
         outside the project."""
-        path, pointer = refs.parse_ref(self._credentials_ref, cfg.path)
-        self._file = cfg.loader.file(path)
+        self._file, pointer = cfg.loader.ref(self._credentials_ref, cfg.path)
         self._parts = tuple(pointer.parts)
 
     # --- the credentials node ---
