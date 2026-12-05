@@ -38,6 +38,9 @@ km = ["templates/*/*.yaml"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# Vendored from roost-cc/shared-config (.rrepo-shared/MANIFEST.json); the
+# pre-commit hooks exclude it too.
+extend-exclude = [".rrepo-shared"]
 
 [tool.ruff.format]
 quote-style = "double"
