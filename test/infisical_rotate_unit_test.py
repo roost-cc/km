@@ -12,6 +12,7 @@ import argparse
 import base64
 from pathlib import Path
 
+import httpx
 import pytest
 import yaml
 from _fake_infisical import CREDENTIALS, FakeAdmin, bind, credentials_manifest, recorded
@@ -19,7 +20,7 @@ from _fake_infisical import CREDENTIALS, FakeAdmin, bind, credentials_manifest, 
 from km import refs
 from km.commands import _infisical, _publish
 from km.infisical import TokenRecord
-from km.publishers.infisical import InfisicalPublisher
+from km.publishers.infisical import _TOKENS, InfisicalPublisher
 
 KEY_SLOT = "infisical/t:encryption_key"
 SECRET_SLOT = "infisical/t:auth_secret"
@@ -683,6 +684,20 @@ def test_auth_secret_rerun_after_the_publish_fails(rig, capsys) -> None:
     _assert_reissued(proj, admin)
 
 
+def test_auth_secret_finishes_when_services_fail_to_start_on_the_old_token(rig, capsys) -> None:
+    """The new secret invalidates the services' token, so a service that
+    reads Infisical at start fails in the first `apply` after Infisical
+    restarted. The run goes on: the services' token publish restarts them."""
+    proj, admin, recorder = rig
+    recorder.fail_after_restart.add(SECRET_SLOT)
+
+    assert _run(proj, "rotate-auth-secret", execute=True) == 0, capsys.readouterr().err
+
+    assert "the services restart with the new token below" in capsys.readouterr().err
+    _assert_reissued(proj, admin)
+    assert recorder.calls[-1] == (SERVICES_SLOT, True)
+
+
 def test_auth_secret_rerun_after_a_mint_fails(rig, monkeypatch, capsys) -> None:
     proj, admin, _ = rig
     real = admin.create_token
@@ -702,6 +717,165 @@ def test_auth_secret_rerun_after_a_mint_fails(rig, monkeypatch, capsys) -> None:
     monkeypatch.setattr(admin, "create_token", real)
     assert _run(proj, "rotate-auth-secret", execute=True) == 0
     _assert_reissued(proj, admin)
+
+
+def _unrecorded_new_tokens(proj: Path, admin: FakeAdmin, before: set[str]) -> list[str]:
+    """The usable tokens minted since ``before`` that the manifest does not record."""
+    kept = set(_recorded_tokens(proj).values())
+    return [t for t in admin.tokens if t not in before and t not in kept]
+
+
+@pytest.mark.parametrize("key", ["admin_token", "token", "services_token"])
+def test_reissue_token_record_write_failure_has_no_unrecorded_live_token(
+    rig, monkeypatch, capsys, key
+) -> None:
+    """A failed record of a minted token revokes that token; a rerun finishes."""
+    proj, admin, _ = rig
+    before = set(admin.tokens)
+    _fail_recording(monkeypatch, key)
+
+    assert _run(proj, "rotate-auth-secret", execute=True) == 1
+
+    assert "km revoked that token" in capsys.readouterr().err
+    assert _unrecorded_new_tokens(proj, admin, before) == []
+    assert _run(proj, "rotate-auth-secret", execute=True) == 0
+    _assert_reissued(proj, admin)
+
+
+def _publisher(proj: Path) -> InfisicalPublisher:
+    pub = InfisicalPublisher(
+        {
+            "host": "http://x",
+            "admin_email": "admin@example.com",
+            "org_name": "Roost",
+            "project_name": "roost",
+            "credentials": CREDENTIALS,
+        }
+    )
+    pub.target_name = "t"
+    bind(pub, proj)
+    return pub
+
+
+def _ensure_mints(proj: Path, key: str) -> InfisicalPublisher:
+    """A publisher whose ensure mints ``key`` again: the manifest lacks it."""
+    refs.Loader(proj).file(_manifest(proj)).write({f"/secrets/{key}": refs.DELETE})
+    return _publisher(proj)
+
+
+@pytest.mark.parametrize("key", ["token", "services_token"])
+def test_ensure_token_record_write_failure_has_no_unrecorded_live_token(
+    rig, monkeypatch, key
+) -> None:
+    """Ensure's token creation follows the same rule as the reissue."""
+    proj, admin, _ = rig
+    pub = _ensure_mints(proj, key)
+    before = set(admin.tokens)
+    _fail_recording(monkeypatch, key)
+
+    with pytest.raises(RuntimeError, match="km revoked that token"):
+        pub.ensure(env="dev", manifests=[], dry_run=False)
+
+    assert _unrecorded_new_tokens(proj, admin, before) == []
+
+
+# Each place km mints a token: the reissue of each recorded token, and
+# ensure's mint of each token the manifest lacks.
+MINTS = [("reissue", "admin_token"), ("reissue", "token"), ("reissue", "services_token")] + [
+    ("ensure", "token"),
+    ("ensure", "services_token"),
+]
+
+
+def _mint_and_fail(proj: Path, path: str, key: str, capsys) -> str:
+    """Run the mint of ``key`` on ``path``; it must fail. Return the error."""
+    if path == "reissue":
+        assert _run(proj, "rotate-auth-secret", execute=True) == 1
+        return capsys.readouterr().err
+    with pytest.raises(RuntimeError) as failed:
+        _ensure_mints(proj, key).ensure(env="dev", manifests=[], dry_run=False)
+    return str(failed.value)
+
+
+@pytest.mark.parametrize(("path", "key"), MINTS)
+def test_write_error_after_the_record_keeps_the_recorded_token(
+    rig, monkeypatch, capsys, path, key
+) -> None:
+    """A write that records the token and then reports an error leaves the
+    recorded token usable: km reads the file again before it revokes."""
+    proj, admin, _ = rig
+    real = refs.File.write
+    raised = []
+
+    def write(self, changes, **kw):
+        real(self, changes, **kw)
+        if not raised and any(
+            p.endswith(f"/{key}") and v is not refs.DELETE for p, v in changes.items()
+        ):
+            raised.append(key)
+            raise OSError("fsync failed after the replace")
+
+    monkeypatch.setattr(refs.File, "write", write)
+
+    error = _mint_and_fail(proj, path, key, capsys)
+
+    assert raised == [key]
+    assert "the file records the token; km kept it" in error
+    assert recorded(_manifest(proj))[key] in admin.tokens
+
+
+@pytest.mark.parametrize(
+    "error",
+    [httpx.ReadTimeout("response lost"), KeyError("accessToken")],
+    ids=["timeout", "no-access-token"],
+)
+@pytest.mark.parametrize(("path", "key"), MINTS)
+def test_mint_answer_failure_leaves_no_unrecorded_token(
+    rig, monkeypatch, capsys, path, key, error
+) -> None:
+    """Infisical makes the token, but its answer fails: km revokes each
+    token record the identity got during the mint."""
+    proj, admin, _ = rig
+    name = dict(_TOKENS)[key]
+    before = set(admin.tokens)
+    real = admin.create_token
+
+    def mint_then_fail(identity_id, token_name):
+        token = real(identity_id, token_name)
+        if admin.identities[identity_id].name == name:
+            raise error
+        return token
+
+    monkeypatch.setattr(admin, "create_token", mint_then_fail)
+
+    assert "km revoked that token" in _mint_and_fail(proj, path, key, capsys)
+    assert _unrecorded_new_tokens(proj, admin, before) == []
+
+
+def test_interleaved_reissues_leave_no_unrecorded_token(rig, monkeypatch, capsys) -> None:
+    """A second reissue that records its tokens while the first one mints
+    wins: the first keeps the second's tokens and revokes its own."""
+    proj, admin, _ = rig
+    first, second = _publisher(proj), _publisher(proj)
+    plan = first.token_plan(admin)
+    before = set(admin.tokens)
+    real = admin.create_token
+    nested = []
+
+    def interleaved_mint(identity_id, name):
+        token = real(identity_id, name)
+        if not nested:
+            nested.append(identity_id)
+            second.reissue_tokens(admin, plan)
+        return token
+
+    monkeypatch.setattr(admin, "create_token", interleaved_mint)
+
+    first.reissue_tokens(admin, plan)
+
+    assert _unrecorded_new_tokens(proj, admin, before) == []
+    assert all(v not in before for v in _recorded_tokens(proj).values())
+    assert capsys.readouterr().err.count("another run recorded a new") == 3
 
 
 def test_auth_secret_rerun_after_the_services_publish_fails(rig, capsys) -> None:
