@@ -304,11 +304,12 @@ def run_login_menu(
                     line = f"{argv[0]} exited with code {code}"
                     say(f"{line}; typing ended" if end_command() else line)
 
-            # Set before the start: the child can exit before it returns.
-            command_runs = True
-            command = start_command(argv, on_exit=on_exit, on_output=on_output, size=size)
-            if command is None:
-                with lock:
+            # Under the lock, so an exit or a resize during the start waits
+            # for ``command``: a resize then reaches the pty.
+            with lock:
+                command_runs = True
+                command = start_command(argv, on_exit=on_exit, on_output=on_output, size=size)
+                if command is None:
                     end_command()
         elif open_login:
             open_url(login["url"])

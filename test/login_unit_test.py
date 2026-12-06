@@ -743,6 +743,32 @@ def test_terminal_size_comes_from_the_menu_terminal_when_stdout_is_redirected(
     assert term.data.endswith(b"\x1b[r\x1b[7;1H\x1b[J")
 
 
+def test_region_mode_a_resize_during_start_reaches_the_pty() -> None:
+    term = _Screen()
+
+    class _SlowStart(_Starter):
+        def __call__(self, argv, **kw):
+            # The resize comes while the command starts; its redraw runs on
+            # the screen thread.
+            term.size = os.terminal_size((100, 30))
+            os.kill(os.getpid(), signal.SIGWINCH)
+            threading.Event().wait(0.2)
+            return super().__call__(argv, **kw)
+
+    starter = _SlowStart()
+
+    def keys():
+        for _ in range(500):
+            if starter.command.resizes:
+                break
+            threading.Event().wait(0.01)
+        yield "x"
+
+    _region_menu(keys(), term=term, starter=starter)
+    assert starter.size == (14, 80)
+    assert starter.command.resizes == [(24, 100)]
+
+
 @pytest.mark.parametrize(
     ("account", "lines", "stderr_isatty"),
     [(ACCOUNT, 20, True), (COMMAND_LOGIN, 7, True), (COMMAND_LOGIN, 20, False)],
