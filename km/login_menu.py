@@ -203,13 +203,15 @@ def run_login_menu(
     result = MenuExit.ABORT
     try:
         if region:
-            screen = login_screen.Screen(
+            opening = login_screen.Screen(
                 menu_lines(command_runs=True),
                 write=write_screen,
                 terminal_size=terminal_size,
                 on_resize=resize_command,
             )
-            size = screen.open()
+            # A failed open undoes itself, so ``screen`` is set only after it.
+            size = opening.open()
+            screen = opening
             say, on_output = screen.status, screen.output
         else:
             full = terminal_size()

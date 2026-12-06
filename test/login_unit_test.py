@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from km import login_menu, otp
+from km import login_menu, login_screen, otp
 from km.commands import _login
 from km.config import Directories, LoadedConfig
 from km.login_menu import MenuExit, NotATTY, run_login_menu
@@ -622,6 +622,17 @@ def test_region_mode_an_exception_still_resets_the_region() -> None:
     assert term.data.endswith(b"\x1b[r\x1b[15;1H\x1b[J")
     assert starter.command.stops == 1
     assert signal.getsignal(signal.SIGWINCH) is before
+
+
+def test_region_mode_a_failed_screen_open_raises_its_own_error(monkeypatch) -> None:
+    def fail() -> None:
+        raise OSError("pipe failed")
+
+    monkeypatch.setattr(login_screen.os, "pipe", fail)
+    starter = _Starter()
+    with pytest.raises(OSError, match="pipe failed"):
+        _region_menu(["x"], starter=starter)
+    assert starter.argvs == []
 
 
 def test_region_mode_a_resize_redraws_and_resizes_the_pty() -> None:

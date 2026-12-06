@@ -426,6 +426,34 @@ def test_startup_failures_warn_once_and_leave_the_menu_open(
     assert warnings[0].startswith(f"warn: cannot start {sys.executable}: ")
 
 
+def _open_fds() -> set[int]:
+    return {int(fd) for fd in os.listdir("/proc/self/fd")}
+
+
+@pytest.mark.parametrize("failure", _STARTUP_FAILURES)
+def test_start_cleans_up_after_preexec_and_constructor_failures(
+    monkeypatch, capsys, failure: str
+) -> None:
+    before = _open_fds()
+    children = _fail_startup(monkeypatch, failure)
+    try:
+        assert _start(_SLEEPER) is None
+        assert all(child.returncode is not None for child in children)
+    finally:
+        for child in children:
+            if child.returncode is None:
+                child.kill()
+                child.wait()
+    assert _open_fds() <= before
+    # The warning names the step's own error, not one from the clean-up.
+    own_error = {
+        "terminal setup": "SubprocessError: ",
+        "reader thread": "RuntimeError: can't start new thread",
+        "watcher thread": "RuntimeError: can't start new thread",
+    }.get(failure, f"OSError: {failure} failed")
+    assert own_error in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("argv", [["/"], ["/dev/null"]], ids=["directory", "not-executable"])
 def test_a_program_that_cannot_run_warns(capsys, argv: list[str]) -> None:
     assert _start(argv) is None

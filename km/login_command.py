@@ -68,10 +68,21 @@ class LoginCommand:
         # the one that ends second closes the descriptors.
         self._close_lock = threading.Lock()
         self._read_ended = self._stop_ended = False
-        self._stop_read, self._stop_write = os.pipe()
+        self._stop_read: int | None = None
+        self._stop_write: int | None = None
         self._reader = threading.Thread(target=self._read, daemon=True)
-        self._reader.start()
-        threading.Thread(target=self._watch, daemon=True).start()
+        try:
+            self._stop_read, self._stop_write = os.pipe()
+            self._reader.start()
+            threading.Thread(target=self._watch, daemon=True).start()
+        except BaseException:
+            # Leave nothing behind and raise this error: ``stop`` ends the
+            # child and the reader thread and closes the descriptors.
+            if not self._reader.is_alive():
+                self._read_ended = True  # the reader thread never started
+            with contextlib.suppress(OSError):
+                self.stop()
+            raise
 
     def _watch(self) -> None:
         returncode = self._process.wait()
@@ -104,6 +115,8 @@ class LoginCommand:
 
     def _close(self) -> None:
         for fd in (self._master, self._stop_read, self._stop_write):
+            if fd is None:  # the stop pipe was not made
+                continue
             # After a failed close, Linux has released the descriptor too.
             with contextlib.suppress(OSError):
                 os.close(fd)
@@ -135,8 +148,9 @@ class LoginCommand:
         that error is raised after."""
         self._stopped = True
         try:
-            os.write(self._stop_write, b"\0")
-            self._reader.join(_STOP_TIMEOUT)
+            if self._reader.is_alive():
+                os.write(self._stop_write, b"\0")
+                self._reader.join(_STOP_TIMEOUT)
             if self._process.poll() is None:
                 self._process.terminate()
                 try:

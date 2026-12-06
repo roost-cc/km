@@ -16,6 +16,7 @@ scrollback.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import threading
@@ -98,22 +99,31 @@ class Screen:
     def open(self) -> tuple[int, int]:
         """Make room for the menu rows, set the region above them, draw the
         rows and start following resizes. Returns the region's size (rows,
-        columns)."""
-        self._wake_read, self._wake_write = os.pipe()
-        os.set_blocking(self._wake_write, False)
-        self._previous_handler = signal.signal(signal.SIGWINCH, self._on_sigwinch)
-        self._thread = threading.Thread(target=self._follow_resizes, daemon=True)
-        self._thread.start()
-        with self._lock:
-            self._layout()
-            self._write(
-                b"\n" * _menu_rows(self._menu_lines)
-                + _region(self._last)
-                + self._menu()
-                + _move(self._last)
-            )
-            self._open = True
-            return self._last, self._cols
+        columns). When a step fails, the steps before it are undone and its
+        error is raised."""
+        with contextlib.ExitStack() as undo:
+            self._wake_read, self._wake_write = os.pipe()
+            undo.callback(os.close, self._wake_read)
+            undo.callback(os.close, self._wake_write)
+            os.set_blocking(self._wake_write, False)
+            previous_handler = signal.signal(signal.SIGWINCH, self._on_sigwinch)
+            undo.callback(signal.signal, signal.SIGWINCH, previous_handler)
+            self._thread = threading.Thread(target=self._follow_resizes, daemon=True)
+            self._thread.start()
+            undo.callback(self._stop_following)
+            with self._lock:
+                self._layout()
+                self._write(
+                    b"\n" * _menu_rows(self._menu_lines)
+                    + _region(self._last)
+                    + self._menu()
+                    + _move(self._last)
+                )
+                self._open = True
+                size = self._last, self._cols
+            # ``close`` undoes the steps.
+            self._undo = undo.pop_all()
+        return size
 
     def output(self, data: bytes) -> None:
         """Write the command's output, unchanged, in the region."""
@@ -170,14 +180,14 @@ class Screen:
     def close(self) -> None:
         """Stop following resizes, reset the region and erase the menu rows.
         The output stays above, and the cursor is on the first menu row."""
-        os.write(self._wake_write, b"x")
-        self._thread.join()
-        signal.signal(signal.SIGWINCH, self._previous_handler)
-        os.close(self._wake_read)
-        os.close(self._wake_write)
+        self._undo.close()
         with self._lock:
             self._open = False
             self._write(_FULL_REGION + _move(self._last + 1) + _ERASE_BELOW)
+
+    def _stop_following(self) -> None:
+        os.write(self._wake_write, b"x")
+        self._thread.join()
 
     def _on_sigwinch(self, signum, frame) -> None:
         # Python runs this in the main thread, which may hold the lock in a

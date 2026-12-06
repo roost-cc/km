@@ -155,6 +155,41 @@ def test_close_after_a_resize_erases_from_the_new_first_menu_row(screen) -> None
     assert screen.term.take() == b"\x1b[r\x1b[26;1H\x1b[J"
 
 
+def _fail(*args) -> None:
+    raise OSError("setup failed")
+
+
+@pytest.mark.parametrize("failure", ["pipe", "handler", "thread", "write"])
+def test_screen_open_rolls_back_each_setup_failure(monkeypatch, failure: str) -> None:
+    def previous(signum, frame) -> None:
+        pass
+
+    before = signal.signal(signal.SIGWINCH, previous)
+    fds = set(os.listdir("/proc/self/fd"))
+    threads = threading.active_count()
+    term = _Terminal()
+    write = term.write
+    if failure == "pipe":
+        monkeypatch.setattr(login_screen.os, "pipe", _fail)
+    elif failure == "handler":
+        monkeypatch.setattr(login_screen.signal, "signal", _fail)
+    elif failure == "thread":
+        monkeypatch.setattr(login_screen.threading.Thread, "start", _fail)
+    else:
+        write = _fail
+    scr = Screen(MENU, write=write, terminal_size=lambda: term.size, on_resize=lambda r, c: None)
+    try:
+        with pytest.raises(OSError, match="setup failed"):
+            scr.open()
+        monkeypatch.undo()
+        assert signal.getsignal(signal.SIGWINCH) is previous
+        assert set(os.listdir("/proc/self/fd")) <= fds
+        assert threading.active_count() <= threads
+        assert not scr._open
+    finally:
+        signal.signal(signal.SIGWINCH, before)
+
+
 def test_sigwinch_redraws_and_close_restores_the_handler(screen) -> None:
     def previous(signum, frame) -> None:
         pass
