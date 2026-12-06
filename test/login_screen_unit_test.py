@@ -227,6 +227,29 @@ def test_close_after_a_resize_erases_from_the_new_first_menu_row(screen) -> None
     assert screen.term.take() == b"\x1b[r\x1b[26;1H\x1b[J"
 
 
+@pytest.mark.parametrize("error", [KeyboardInterrupt, OSError])
+def test_screen_close_resets_the_region_when_a_step_is_interrupted(screen, error) -> None:
+    # A second Ctrl-C (or an error) while ``close`` waits for the screen thread.
+    def previous(signum, frame) -> None:
+        pass
+
+    before = signal.signal(signal.SIGWINCH, previous)
+    try:
+        screen.open()
+        screen.term.take()
+        thread = screen._thread
+        thread.join = lambda *args: (_ for _ in ()).throw(error("join"))
+        with pytest.raises(error):
+            screen.close()
+        assert screen.term.take() == b"\x1b[r\x1b[16;1H\x1b[J"
+        assert signal.getsignal(signal.SIGWINCH) is previous  # the later steps ran
+        del thread.join
+        thread.join(5)
+        assert not thread.is_alive()
+    finally:
+        signal.signal(signal.SIGWINCH, before)
+
+
 def _fail(*args) -> None:
     raise OSError("setup failed")
 

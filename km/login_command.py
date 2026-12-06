@@ -144,25 +144,36 @@ class LoginCommand:
         left as it is. The master and the stop pipe are closed only after the
         reader thread has ended, so it never reads a closed descriptor: here
         when the thread ends within ``_STOP_TIMEOUT``, else by the thread
-        when it ends. They are closed also when a step before fails, and
-        that error is raised after."""
+        when it ends. When a step fails or is interrupted (a second
+        Ctrl-C), the child still gets SIGKILL, the descriptors are still
+        closed, and that error is raised after."""
         self._stopped = True
         try:
-            if self._reader.is_alive():
-                os.write(self._stop_write, b"\0")
-                self._reader.join(_STOP_TIMEOUT)
-            if self._process.poll() is None:
-                self._process.terminate()
-                try:
-                    self._process.wait(timeout=_STOP_TIMEOUT)
-                except subprocess.TimeoutExpired:
-                    self._process.kill()
-                    self._process.wait()
+            try:
+                if self._reader.is_alive():
+                    os.write(self._stop_write, b"\0")
+                    self._reader.join(_STOP_TIMEOUT)
+            finally:
+                self._end_child()
         finally:
             with self._close_lock:
                 self._stop_ended = True
                 if self._read_ended:
                     self._close()
+
+    def _end_child(self) -> None:
+        # SIGTERM, then SIGKILL after ``_STOP_TIMEOUT`` or when a step
+        # before it fails or is interrupted.
+        try:
+            if self._process.poll() is None:
+                self._process.terminate()
+                self._process.wait(timeout=_STOP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            if self._process.returncode is None:
+                self._process.kill()
+                self._process.wait()
 
 
 def start(

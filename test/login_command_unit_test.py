@@ -263,6 +263,7 @@ class _StubbornProcess:
 
     def __init__(self) -> None:
         self.signals: list[str] = []
+        self.returncode = None
         self._ended = threading.Event()
 
     def poll(self) -> int | None:
@@ -279,6 +280,7 @@ class _StubbornProcess:
 
     def kill(self) -> None:
         self.signals.append("KILL")
+        self.returncode = -9
         self._ended.set()
 
 
@@ -303,6 +305,7 @@ class _FailingProcess:
         self.failing = failing
         self.running = running
         self.returncode = None
+        self.killed = False
         self.ended = threading.Event()
 
     def _call(self, name: str) -> None:
@@ -318,6 +321,7 @@ class _FailingProcess:
 
     def kill(self) -> None:
         self._call("kill")
+        self.killed = True
         self.ended.set()
 
     def wait(self, timeout: float | None = None) -> int:
@@ -357,8 +361,63 @@ def test_stop_closes_descriptors_after_terminate_failure(failing: str) -> None:
         with pytest.raises(OSError, match=f"{failing} failed"):
             command.stop()
         assert _closed(_fds(command))
+        # After a failed step, stop still sends SIGKILL; a failed kill is raised.
+        assert process.killed is (failing != "kill")
     finally:
         process.end()
+
+
+_STUBBORN = _python(
+    "import signal, time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+    "print('ready', flush=True)\n"
+    "time.sleep(30)"
+)
+
+
+@pytest.mark.parametrize(
+    ("step", "error"),
+    [("join", KeyboardInterrupt), ("stop pipe", OSError), ("wait", KeyboardInterrupt)],
+)
+def test_stop_kills_the_child_when_interrupted(monkeypatch, step: str, error) -> None:
+    """A child that ignores SIGTERM and SIGHUP still ends when a step of
+    ``stop`` fails or a second Ctrl-C interrupts it."""
+    monkeypatch.setattr(login_command, "_STOP_TIMEOUT", 0.2)
+    ready = threading.Event()
+    command = _start(_STUBBORN, on_output=lambda data: ready.set())
+    assert command is not None
+    process = command._process
+    try:
+        assert ready.wait(_WAIT)
+
+        def fail(*args, **kwargs):
+            raise error(step)
+
+        if step == "join":
+            monkeypatch.setattr(command._reader, "join", fail)
+        elif step == "stop pipe":
+            real_write = os.write
+            monkeypatch.setattr(
+                login_command.os,
+                "write",
+                lambda fd, data: fail() if fd == command._stop_write else real_write(fd, data),
+            )
+        else:
+            real_wait = process.wait
+            monkeypatch.setattr(
+                process, "wait", lambda timeout=None: fail() if timeout else real_wait()
+            )
+        with pytest.raises(error):
+            command.stop()
+        assert process.returncode == -signal.SIGKILL
+    finally:
+        if process.returncode is None:
+            process.kill()
+            process.wait()
+        monkeypatch.undo()
+        command._reader.join(_WAIT)
+    assert _closed(_fds(command))
 
 
 def test_stop_closes_descriptors_after_late_reader(monkeypatch) -> None:

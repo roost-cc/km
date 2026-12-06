@@ -214,11 +214,14 @@ class Screen:
 
     def close(self) -> None:
         """Stop following resizes, reset the region and erase the menu rows.
-        The output stays above, and the cursor is on the first menu row."""
-        self._undo.close()
-        with self._lock:
-            self._open = False
-            self._write(_FULL_REGION + _move(self._last + 1) + _ERASE_BELOW)
+        The output stays above, and the cursor is on the first menu row.
+        The region is reset also when stopping fails or is interrupted."""
+        try:
+            self._undo.close()
+        finally:
+            with self._lock:
+                self._open = False
+                self._write(_FULL_REGION + _move(self._last + 1) + _ERASE_BELOW)
 
     def _stop_following(self) -> None:
         os.write(self._wake_write, b"x")
