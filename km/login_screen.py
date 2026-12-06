@@ -20,6 +20,7 @@ import contextlib
 import os
 import signal
 import threading
+import unicodedata
 from collections.abc import Callable
 
 _SAVE = b"\x1b7"  # save the cursor and its attributes
@@ -43,6 +44,26 @@ def fits(menu_lines: list[str], size: os.terminal_size) -> bool:
     """Return True when a terminal of ``size`` has room for the menu rows
     and an output region of at least ``_MIN_REGION_ROWS`` rows."""
     return size.lines >= _menu_rows(menu_lines) + _MIN_REGION_ROWS
+
+
+def _fit(text: str, cols: int) -> str:
+    """``text`` cut to ``cols`` terminal columns, each control character (a
+    newline, say) written as a space. A wide character (``界``) takes two
+    columns, and a combining or format character none."""
+    out = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category == "Cc":
+            char, width = " ", 1
+        elif category in ("Mn", "Me", "Cf"):
+            width = 0
+        else:
+            width = 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+        if width > cols:
+            break
+        cols -= width
+        out.append(char)
+    return "".join(out)
 
 
 def _move(row: int) -> bytes:
@@ -99,7 +120,7 @@ class Screen:
             + _move(row)
             + _RESET_ATTRIBUTES
             + _ERASE_LINE
-            + text[: self._cols].encode()
+            + _fit(text, self._cols).encode()
             + _RESTORE
         )
 

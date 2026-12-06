@@ -89,6 +89,37 @@ def test_a_long_line_is_cut_at_the_terminal_width(screen) -> None:
     assert screen.term.take() == _row(20, "password n")
 
 
+_TEN_COLUMNS = [
+    ("界" * 10, "界" * 5),
+    ("abc界界界界", "abc界界界"),
+    ("OK\nBAD", "OK BAD"),
+    ("\x1b[31mred\r", " [31mred "),
+    ("a\x7fb\x85c", "a b c"),
+    ("é" * 12, "é" * 10),
+    ("zero​width!!", "zero​width!"),
+]
+
+
+@pytest.mark.parametrize(("text", "row"), _TEN_COLUMNS)
+def test_status_stays_in_one_row_for_wide_and_control_text(screen, text: str, row: str) -> None:
+    screen.term.size = os.terminal_size((10, 20))
+    screen.open()
+    screen.term.take()
+    screen.status(text)
+    assert screen.term.take() == _row(20, row)
+
+
+@pytest.mark.parametrize(("text", "row"), _TEN_COLUMNS)
+def test_menu_lines_stay_in_one_row_for_wide_and_control_text(text: str, row: str) -> None:
+    term = _Terminal(columns=10)
+    scr = Screen([text], write=term.write, terminal_size=lambda: term.size, on_resize=print)
+    scr.open()
+    try:
+        assert _row(19, row) in term.take()
+    finally:
+        scr.close()
+
+
 def _resize(last: int) -> bytes:
     """The bytes a resize writes before the menu rows: scroll the output up
     over the full screen (index once per menu row, then back up), set the
