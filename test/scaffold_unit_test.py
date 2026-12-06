@@ -405,7 +405,11 @@ def test_new_uses_the_template_set_of_the_project_schema(
 
 
 def test_every_template_manifest_passes_validate(project: Path) -> None:
+    """A new login keeps `url` and `command` commented out, so it fails
+    `km validate` until the operator gives one of them (S-1835)."""
     assert main(["new", "login", "x"]) == 0
     assert main(["new", "vendor", "y"]) == 0
-    assert _validate(project, "x") == []
+    errors = _validate(project, "x")
+    assert len(errors) == 1, errors
+    assert "`login:` needs exactly one of `url` and `command`" in errors[0]
     assert _validate(project, "y") == []

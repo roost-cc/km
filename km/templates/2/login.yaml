@@ -2,10 +2,15 @@
 # the `interactive` producer read it, and another manifest names it with
 # `login: { $$ref: "<this file>#/login" }`.
 #
+# A login gives exactly one of `url` (the page the browser opens) and
+# `command` (the program `km login` starts, such as `aws sso login`).
+# `km validate` reports this manifest until you give one of them.
+#
 # During rotation the `interactive` producer opens `url` and shows the
 # `km login` menu, which copies `id`, `password` or a fresh TOTP from `mfa`.
 login:
   # url: https://example.com/login
+  # command: [program, arg, …]
   # id: login@example.com
   password: { $$ref: '#/secrets/password' }
   # mfa: <base32 TOTP secret>

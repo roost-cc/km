@@ -35,14 +35,16 @@ def run(args: argparse.Namespace, **menu_io) -> int:
         return _error(err.message)
     if login is None:
         return _error(logins.unknown_message(cfg.loader, slug, manifests_dir, None, "logins"))
-    if not login_menu.usable_fields(login):
+    # A login's command is worth running with nothing to copy; a url is not.
+    starts_command = "command" in login and not args.no_open
+    if not login_menu.usable_fields(login) and not starts_command:
         return _error(
             f"{manifest_path(manifests_dir, slug)}: no non-empty string "
             "`login.id`, `login.password` or `login.mfa`"
         )
 
     try:
-        login_menu.run_login_menu(login, slug, open_browser=not args.no_open, **menu_io)
+        login_menu.run_login_menu(login, slug, open_login=not args.no_open, **menu_io)
     except login_menu.NotATTY:
         return _error("km login needs an interactive terminal")
     return 0

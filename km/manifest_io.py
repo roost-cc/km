@@ -37,8 +37,9 @@ from km.errors import describe_error
 # the value.
 _NO_EXPAND_KEYS = frozenset({"secrets", "login", "notes"})
 
-# The keys a ``login:`` may hold: what the login verbs use.
-LOGIN_KEYS = frozenset({"url", "id", "password", "mfa"})
+# The keys a ``login:`` may hold: what the login verbs use. ``command``
+# is a list of strings; every other key is a string.
+LOGIN_KEYS = frozenset({"url", "command", "id", "password", "mfa"})
 
 # The retired keys of ``login:``, each with the form that replaces it
 # (F-177 D1, D9).
@@ -125,10 +126,13 @@ def login_errors(file: refs.File, skip: Iterable[str] = ()) -> list[str]:
     are good. The nodes at the pointers of ``skip`` are left out, as in
     :func:`load_manifest`.
 
-    ``login:`` is a mapping of some of ``url``, ``id``, ``password`` and
-    ``mfa``, read through ``file``'s loader: ``login:`` itself and each
-    value may be a ``$ref``. Each value is a string, or null for a value
-    not set yet (a secret before its first rotation). The retired keys
+    ``login:`` is a mapping of some of ``url``, ``command``, ``id``,
+    ``password`` and ``mfa``, read through ``file``'s loader: ``login:``
+    itself and each value may be a ``$ref``. ``command`` is a non-empty
+    list of strings (the program and its arguments); each other value is
+    a string. Any value may be null for a value not set yet (a secret
+    before its first rotation), and a null value counts as absent. A
+    login gives exactly one of ``url`` and ``command``. The retired keys
     ``from``, ``id_secret`` and ``password_secret``, and the retired
     ``account:`` block, are errors that name their replacement.
     ``notes:`` is a mapping km never reads. Messages name keys and
@@ -161,7 +165,11 @@ def _resolve_login(file: refs.File, skip: Iterable[str] = ()) -> tuple[list[str]
     if not isinstance(login, dict):
         return [*errors, "`login:` must be a mapping" + _through(written)], None
     if not login:
-        return [*errors, "`login: {}` is empty; give it `url`, `id`, `password` or `mfa`"], None
+        keys = [f"`{k}`" for k in sorted(LOGIN_KEYS)]
+        return [
+            *errors,
+            f"`login: {{}}` is empty; give it {', '.join(keys[:-1])} or {keys[-1]}",
+        ], None
     errors.extend(
         f"`login.{key}` was replaced by `{replacement}`"
         for key, replacement in _RETIRED_LOGIN_KEYS.items()
@@ -173,9 +181,18 @@ def _resolve_login(file: refs.File, skip: Iterable[str] = ()) -> tuple[list[str]
             f"`login:` has unknown key(s) {', '.join(unknown)} "
             f"(allowed: {', '.join(sorted(LOGIN_KEYS))}; other fields go in `notes:`)"
         )
-    for key in sorted(LOGIN_KEYS & set(login)):
+    for key in sorted((LOGIN_KEYS - {"command"}) & set(login)):
         if login[key] is not None and not isinstance(login[key], str):
             errors.append(f"`login.{key}` must be a string" + _through(written, key))
+    command = login.get("command")
+    if command is not None and not (
+        isinstance(command, list) and command and all(isinstance(a, str) for a in command)
+    ):
+        errors.append(
+            "`login.command` must be a non-empty list of strings" + _through(written, "command")
+        )
+    if (login.get("url") is None) == (command is None):
+        errors.append("`login:` needs exactly one of `url` and `command`")
     return errors, login
 
 

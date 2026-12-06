@@ -4,14 +4,22 @@ from __future__ import annotations
 
 import argparse
 import base64
+import fcntl
+import functools
+import io
 import os
+import select
+import signal
+import struct
+import sys
 import termios
 import threading
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
-from km import login_menu, otp
+from km import login_menu, login_screen, otp
 from km.commands import _login
 from km.config import Directories, LoadedConfig
 from km.login_menu import MenuExit, NotATTY, run_login_menu
@@ -64,8 +72,9 @@ def _menu(
     *,
     clip=None,
     times=(10.0,),
-    open_browser=True,
+    open_login=True,
     isatty=True,
+    stderr_isatty=False,
     **kw,
 ):
     clip = clip or _Clipboard()
@@ -73,16 +82,18 @@ def _menu(
     time_it = iter(times)
     opened = _Recorder()
     sleep = _Recorder()
+    kw.setdefault("terminal_mode", Mock)  # the keys come from ``keys``, not a terminal
     result = run_login_menu(
         account,
         "aws-sso",
-        open_browser=open_browser,
+        open_login=open_login,
         read_key=lambda: next(key_it),
         copy=clip.copy,
         open_url=opened,
         now=lambda: next(time_it),
         sleep=sleep,
         isatty=lambda: isatty,
+        stderr_isatty=lambda: stderr_isatty,
         **kw,
     )
     return result, clip, opened, sleep
@@ -133,7 +144,7 @@ def test_t_waits_for_the_next_window(capsys) -> None:
 
 
 def test_hidden_keys_are_not_listed_and_do_nothing(capsys) -> None:
-    account = {"password": "hunter2"}
+    account = {"url": "u", "password": "hunter2"}
     _, clip, _, _ = _menu(["u", "t", "p", "x"], account=account)
     assert clip.copies == ["hunter2"]
     err = capsys.readouterr().err
@@ -171,8 +182,9 @@ def test_keyboard_interrupt_is_abort() -> None:
     result = run_login_menu(
         ACCOUNT,
         "aws-sso",
-        open_browser=False,
+        open_login=False,
         read_key=interrupt,
+        terminal_mode=Mock,
         isatty=lambda: True,
     )
     assert result is MenuExit.ABORT
@@ -194,27 +206,9 @@ def test_failed_copy_names_field_never_value(capsys) -> None:
     assert otp.totp(SECRET, at=10.0) not in err
 
 
-def test_no_url_still_shows_menu(capsys) -> None:
-    account = {k: v for k, v in ACCOUNT.items() if k != "url"}
-    result, _, opened, _ = _menu(["x"], account=account)
-    assert result is MenuExit.DONE
+def test_no_open_skips_browser() -> None:
+    _, _, opened, _ = _menu(["x"], open_login=False)
     assert opened.calls == []
-    err = capsys.readouterr().err
-    assert err.startswith("no login url; open the site yourself\naws-sso — press a key:\n")
-
-
-def test_login_url_is_not_read(capsys) -> None:
-    # `login_url` was the accounts/ field; the effective login has `url`.
-    account = {"id": "me", "login_url": "https://example.com/login"}
-    _, _, opened, _ = _menu(["x"], account=account)
-    assert opened.calls == []
-    assert "no login url" in capsys.readouterr().err
-
-
-def test_no_open_skips_browser(capsys) -> None:
-    _, _, opened, _ = _menu(["x"], open_browser=False)
-    assert opened.calls == []
-    assert "no login url" not in capsys.readouterr().err
 
 
 def test_not_a_tty_raises_before_opening() -> None:
@@ -223,15 +217,581 @@ def test_not_a_tty_raises_before_opening() -> None:
         run_login_menu(
             ACCOUNT,
             "aws-sso",
-            open_browser=True,
+            open_login=True,
             open_url=opened,
             isatty=lambda: False,
         )
     assert opened.calls == []
 
 
+# --- a login's command ------------------------------------------------------
+
+COMMAND_LOGIN = {"command": ["aws", "sso", "login"], "id": "me@example.com", "mfa": SECRET}
+
+
+class _Command:
+    """A fake started command that counts ``stop`` calls and records what
+    ``send`` gets and the resizes. ``send`` returns ``accepts``."""
+
+    def __init__(self, *, accepts: bool = True) -> None:
+        self.stops = 0
+        self.resizes: list[tuple[int, int]] = []
+        self.sent: list[bytes] = []
+        self.accepts = accepts
+
+    def send(self, data: bytes) -> bool:
+        self.sent.append(data)
+        return self.accepts
+
+    def resize(self, rows: int, cols: int) -> None:
+        self.resizes.append((rows, cols))
+
+    def stop(self) -> None:
+        self.stops += 1
+
+
+class _Starter:
+    """A fake ``start_command``: records each argv and the ``on_exit``,
+    ``on_output`` and ``size`` it got, and returns ``command`` (a
+    :class:`_Command` by default)."""
+
+    def __init__(self, command: _Command | None = None, *, fails: bool = False) -> None:
+        self.command = None if fails else command or _Command()
+        self.argvs: list[list[str]] = []
+        self.on_exit = None
+        self.on_output = None
+        self.size = None
+
+    def __call__(self, argv, *, on_exit, on_output, size):
+        self.argvs.append(argv)
+        self.on_exit = on_exit
+        self.on_output = on_output
+        self.size = size
+        return self.command
+
+
+def test_command_starts_and_the_menu_shows_at_once(capsys) -> None:
+    starter = _Starter()
+    result, _, opened, _ = _menu(["x"], account=COMMAND_LOGIN, start_command=starter)
+    assert result is MenuExit.DONE
+    assert starter.argvs == [["aws", "sso", "login"]]
+    assert opened.calls == []
+    assert capsys.readouterr().err == (
+        "aws-sso — press a key:\n  u  copy username\n  t  copy MFA token\n"
+        "  i  type to the command\n  x  exit\n"
+    )
+
+
+def test_command_exit_prints_its_code_and_the_menu_stays(capsys) -> None:
+    starter = _Starter()
+
+    def keys():
+        starter.on_exit(3)  # the child exits while the menu waits for a key
+        yield "u"
+        yield "x"
+
+    result, clip, _, _ = _menu(keys(), account=COMMAND_LOGIN, start_command=starter)
+    assert result is MenuExit.DONE
+    assert clip.copies == ["me@example.com"]
+    assert capsys.readouterr().err.endswith("aws exited with code 3\nusername copied\n")
+
+
+def test_command_output_goes_to_stdout_and_its_pty_has_the_terminal_size(capsysbinary) -> None:
+    starter = _Starter()
+
+    def keys():
+        starter.on_output(b"abc\x1b[0m\r\n")  # the reader thread passes a chunk on
+        yield "x"
+
+    _menu(
+        keys(),
+        account=COMMAND_LOGIN,
+        start_command=starter,
+        terminal_size=lambda: os.terminal_size((100, 30)),
+    )
+    assert starter.size == (30, 100)
+    out, err = capsysbinary.readouterr()
+    assert out == b"abc\x1b[0m\r\n"
+    assert b"abc" not in err
+
+
+@pytest.mark.parametrize(("key", "expected"), [("x", MenuExit.DONE), ("\x03", MenuExit.ABORT)])
+def test_menu_exit_stops_the_command_and_still_clears_at_exit(
+    exit_hooks: list, key: str, expected: MenuExit
+) -> None:
+    starter = _Starter()
+    result, _, _, _ = _menu([key], account=COMMAND_LOGIN, start_command=starter)
+    assert result is expected
+    assert starter.command.stops == 1
+    assert exit_hooks == [login_menu.clear_clipboard]
+
+
+def test_keyboard_interrupt_stops_the_command() -> None:
+    def interrupt():
+        raise KeyboardInterrupt
+
+    starter = _Starter()
+    result = run_login_menu(
+        COMMAND_LOGIN,
+        "aws-sso",
+        open_login=True,
+        read_key=interrupt,
+        terminal_mode=Mock,
+        start_command=starter,
+        isatty=lambda: True,
+        stderr_isatty=lambda: False,
+    )
+    assert result is MenuExit.ABORT
+    assert starter.command.stops == 1
+
+
+def test_no_open_starts_no_command() -> None:
+    starter = _Starter()
+    _menu(["x"], account=COMMAND_LOGIN, open_login=False, start_command=starter)
+    assert starter.argvs == []
+
+
+def test_a_command_that_cannot_start_still_shows_the_menu(capsys) -> None:
+    starter = _Starter(fails=True)
+    result, clip, _, _ = _menu(["u", "i", "x"], account=COMMAND_LOGIN, start_command=starter)
+    assert result is MenuExit.DONE
+    assert clip.copies == ["me@example.com"]
+    err = capsys.readouterr().err
+    assert err.startswith("aws-sso — press a key:\n")
+    assert "  i  " not in err
+    assert "typing" not in err
+
+
+# --- typing to the command ---------------------------------------------------
+
+TYPING_LOGIN = {**COMMAND_LOGIN, "password": "hunter2"}
+
+
+def test_typed_keys_go_to_the_command_until_enter(capsys) -> None:
+    starter = _Starter()
+    result, clip, _, _ = _menu(
+        ["i", "a", "\x03", "\x04", "\n", "p", "x"], account=TYPING_LOGIN, start_command=starter
+    )
+    assert result is MenuExit.DONE
+    assert starter.command.sent == [b"a", b"\x03", b"\x04", b"\n"]
+    assert clip.copies == ["hunter2"]
+    assert capsys.readouterr().err.endswith(
+        "typing to aws; Enter ends\ntyping ended\npassword copied\n"
+    )
+
+
+def test_return_ends_the_typing_too() -> None:
+    starter = _Starter()
+    _, clip, _, _ = _menu(["i", "\r", "u", "x"], account=TYPING_LOGIN, start_command=starter)
+    assert starter.command.sent == [b"\r"]
+    assert clip.copies == ["me@example.com"]
+
+
+def test_the_typing_key_does_nothing_after_the_command_exited(capsys) -> None:
+    starter = _Starter()
+
+    def keys():
+        starter.on_exit(0)
+        yield "i"
+        yield "u"
+        yield "x"
+
+    _, clip, _, _ = _menu(keys(), account=TYPING_LOGIN, start_command=starter)
+    assert starter.command.sent == []
+    assert clip.copies == ["me@example.com"]
+    assert "typing" not in capsys.readouterr().err
+
+
+def test_the_command_exit_ends_the_typing(capsys) -> None:
+    starter = _Starter()
+
+    def keys():
+        yield "i"
+        starter.on_exit(0)
+        yield "u"
+        yield "x"
+
+    _, clip, _, _ = _menu(keys(), account=TYPING_LOGIN, start_command=starter)
+    assert starter.command.sent == []
+    assert clip.copies == ["me@example.com"]
+    assert capsys.readouterr().err.endswith(
+        "typing to aws; Enter ends\naws exited with code 0; typing ended\nusername copied\n"
+    )
+
+
+def test_a_failed_send_ends_the_typing(capsys) -> None:
+    starter = _Starter(_Command(accepts=False))
+    _, clip, _, _ = _menu(["i", "a", "u", "x"], account=TYPING_LOGIN, start_command=starter)
+    assert starter.command.sent == [b"a"]
+    assert clip.copies == ["me@example.com"]
+    assert capsys.readouterr().err.endswith(
+        "typing to aws; Enter ends\ntyping ended\nusername copied\n"
+    )
+
+
+def test_a_command_that_exits_before_start_returns_gets_no_typing_key(capsys) -> None:
+    class _ExitsAtOnce(_Starter):
+        def __call__(self, argv, **kw):
+            command = super().__call__(argv, **kw)
+            self.on_exit(0)  # the watcher thread reports the exit first
+            return command
+
+    starter = _ExitsAtOnce()
+    _menu(["i", "a", "x"], account=TYPING_LOGIN, start_command=starter)
+    assert starter.command.sent == []
+    err = capsys.readouterr().err
+    assert "  i  " not in err
+    assert "typing" not in err
+
+
+def test_an_exit_after_the_menu_ended_writes_nothing() -> None:
+    _, term, starter, _, _ = _region_menu(["x"])
+    data = term.data
+    starter.on_exit(0)
+    assert term.data == data
+    assert starter.command.resizes == []
+
+
+def test_a_url_login_has_no_typing_key(capsys) -> None:
+    _, clip, _, _ = _menu(["i", "u", "x"])
+    assert clip.copies == ["me@example.com"]
+    err = capsys.readouterr().err
+    assert "  i  " not in err
+    assert "typing" not in err
+
+
+# --- region mode: the command's output above a fixed menu -------------------
+
+COMMAND_MENU = [
+    "aws-sso — press a key:",
+    "  u  copy username",
+    "  t  copy MFA token",
+    "  i  type to the command",
+    "  x  exit",
+]
+# The menu once the command has exited: without the typing key.
+EXITED_MENU = [line for line in COMMAND_MENU if not line.startswith("  i ")]
+
+
+def _status_row(text: str, row: int = 20) -> bytes:
+    """What the screen writes to put ``text`` on the status row of an 80×20 terminal."""
+    return b"\x1b7" + f"\x1b[{row};1H".encode() + b"\x1b[m\x1b[2K" + text.encode() + b"\x1b8"
+
+
+def _menu_rows(menu: list[str], status: str = "") -> bytes:
+    """What the screen writes to draw ``menu`` and ``status`` in the bottom
+    rows of an 80×20 terminal."""
+    lines = [*menu, status]
+    return b"".join(_status_row(line, 21 - len(lines) + i) for i, line in enumerate(lines))
+
+
+class _Screen:
+    """A recording terminal for region mode, of a settable size."""
+
+    def __init__(self, columns: int = 80, lines: int = 20) -> None:
+        self.data = b""
+        self.size = os.terminal_size((columns, lines))
+
+    def write(self, data: bytes) -> None:
+        self.data += data
+
+
+def _region_menu(keys, account=COMMAND_LOGIN, *, term=None, starter=None, **kw):
+    term = term or _Screen()
+    starter = starter or _Starter()
+    result, clip, opened, sleep = _menu(
+        keys,
+        account,
+        start_command=starter,
+        terminal_size=lambda: term.size,
+        write_screen=term.write,
+        stderr_isatty=True,
+        **kw,
+    )
+    return result, term, starter, clip, sleep
+
+
+def _exit_redraw(status: str = "") -> bytes:
+    """What the screen writes when the command exits: the redraw of a resize
+    (``login_screen.Screen.set_menu``) for the menu without the typing key."""
+    return (
+        b"\x1b7\x1b[r\x1b8"
+        + b"\x1bD" * 5
+        + b"\x1b[5A"
+        + b"\x1b7\x1b[1;15r\x1b8\x1b[J"
+        + _menu_rows(EXITED_MENU, status)
+    )
+
+
+def test_region_mode_the_command_exit_takes_the_typing_key_off_the_menu() -> None:
+    starter = _Starter()
+
+    def keys():
+        starter.on_exit(0)
+        yield "i"
+        yield "x"
+
+    _, term, _, _, _ = _region_menu(keys(), starter=starter)
+    assert term.data.count(_exit_redraw()) == 1
+    assert starter.command.resizes == [(15, 80)]  # the pty grows with the region
+    assert starter.command.sent == []
+    assert term.data.endswith(_status_row("aws exited with code 0") + b"\x1b[r\x1b[16;1H\x1b[J")
+
+
+def test_region_mode_typed_keys_reach_nothing_but_the_command() -> None:
+    # Menu keys, exit keys, Esc and an arrow key are passed on, not acted on.
+    keys = ["i", "u", "p", "t", "x", "q", "\x1b", "\x1b[A", "Z", "\n", "x"]
+    term = _Screen()
+    starter = _Starter()
+    result, _, _, clip, sleep = _region_menu(keys, TYPING_LOGIN, term=term, starter=starter)
+    assert result is MenuExit.DONE
+    assert starter.command.sent == [key.encode() for key in keys[1:10]]
+    assert clip.copies == []
+    assert sleep.calls == []
+    assert _status_row("typing to aws; Enter ends") + _status_row("typing ended") in term.data
+    assert b"Z" not in term.data
+    assert b"\x1b[A" not in term.data
+
+
+def test_region_mode_draws_the_menu_in_the_bottom_rows(capsysbinary) -> None:
+    def keys():
+        starter.on_output(b"\x1b[31mopen this url\r\n")
+        yield "x"
+
+    starter = _Starter()
+    _, term, _, _, _ = _region_menu(keys(), starter=starter)
+    assert term.data.startswith(
+        b"\n" * 6 + b"\x1b[1;14r" + _menu_rows(COMMAND_MENU) + b"\x1b[14;1H"
+    )
+    assert b"\x1b[14;1H\x1b[31mopen this url\r\n\x1b[r" in term.data
+    assert starter.size == (14, 80)  # the region's size
+    assert capsysbinary.readouterr() == (b"", b"")
+
+
+def test_region_mode_status_lines_replace_the_status_row(capsysbinary) -> None:
+    starter = _Starter()
+
+    def keys():
+        yield "u"
+        starter.on_exit(3)
+        yield "t"
+        yield "x"
+
+    _, term, _, clip, _ = _region_menu(keys(), starter=starter, times=(57.0, 60.0))
+    assert clip.copies == ["me@example.com", otp.totp(SECRET, at=60.0)]
+    after_open = term.data.split(b"\x1b[14;1H", 1)[1]
+    assert after_open == (
+        _status_row("username copied")
+        + _exit_redraw("username copied")
+        + _status_row("aws exited with code 3")
+        + _status_row("waiting 3s for the next code")
+        + _status_row("MFA token copied (30s left)")
+        + b"\x1b[r\x1b[16;1H\x1b[J"
+    )
+    assert capsysbinary.readouterr() == (b"", b"")
+
+
+def test_region_mode_errors_and_failed_copies_replace_the_status_row(capsysbinary) -> None:
+    account = {"command": ["aws"], "password": "hunter2", "mfa": "not!base32"}
+    _, term, _, _, _ = _region_menu(["t", "p", "x"], account, clip=_Clipboard(accepts=False))
+    assert (
+        _status_row("error: aws-sso: OTPSecretError: mfa secret is not valid base32") in term.data
+    )
+    assert _status_row("password not copied (no clipboard available)") in term.data
+    assert capsysbinary.readouterr() == (b"", b"")
+
+
+def _interrupt():
+    raise KeyboardInterrupt
+    yield  # a generator, so the menu's first read raises
+
+
+def _boom():
+    raise RuntimeError("read failed")
+    yield
+
+
+@pytest.mark.parametrize(
+    "keys", [["x"], ["q"], ["\x1b"], ["\x03"], ["\x04"], _interrupt()], ids=repr
+)
+def test_region_mode_every_exit_resets_the_region(keys) -> None:
+    before = signal.getsignal(signal.SIGWINCH)
+    _, term, starter, _, _ = _region_menu(keys)
+    assert term.data.count(b"\x1b[r") == 1
+    assert term.data.endswith(b"\x1b[r\x1b[15;1H\x1b[J")
+    assert starter.command.stops == 1
+    assert signal.getsignal(signal.SIGWINCH) is before
+
+
+def test_region_mode_an_exception_still_resets_the_region() -> None:
+    before = signal.getsignal(signal.SIGWINCH)
+    term = _Screen()
+    starter = _Starter()
+    with pytest.raises(RuntimeError):
+        _region_menu(_boom(), term=term, starter=starter)
+    assert term.data.endswith(b"\x1b[r\x1b[15;1H\x1b[J")
+    assert starter.command.stops == 1
+    assert signal.getsignal(signal.SIGWINCH) is before
+
+
+def test_region_mode_a_failed_screen_open_raises_its_own_error(monkeypatch) -> None:
+    def fail() -> None:
+        raise OSError("pipe failed")
+
+    monkeypatch.setattr(login_screen.os, "pipe", fail)
+    starter = _Starter()
+    with pytest.raises(OSError, match="pipe failed"):
+        _region_menu(["x"], starter=starter)
+    assert starter.argvs == []
+
+
+def test_region_mode_a_resize_redraws_and_resizes_the_pty() -> None:
+    term = _Screen()
+    starter = _Starter()
+
+    def keys():
+        term.size = os.terminal_size((100, 30))
+        os.kill(os.getpid(), signal.SIGWINCH)
+        for _ in range(500):
+            if starter.command.resizes:
+                break
+            threading.Event().wait(0.01)
+        yield "x"
+
+    _region_menu(keys(), term=term, starter=starter)
+    assert starter.command.resizes == [(24, 100)]
+    assert b"\x1b7\x1b[1;24r\x1b8\x1b[J" + _status_row(COMMAND_MENU[0], 25) in term.data
+    assert term.data.endswith(b"\x1b[r\x1b[25;1H\x1b[J")
+
+
+def _pty_of_size(columns: int, lines: int) -> tuple[int, int]:
+    master, slave = os.openpty()
+    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", lines, columns, 0, 0))
+    return master, slave
+
+
+@pytest.fixture
+def menu_streams(monkeypatch):
+    """Point stdin, stdout and stderr at descriptors the test picks:
+    ``set(stdin=..., stdout=..., stderr=...)`` takes a descriptor or None
+    (no descriptor). ``LINES`` and ``COLUMNS`` hold a wrong size."""
+    opened: list[int] = []
+
+    class _NoDescriptor:
+        def fileno(self) -> int:
+            raise io.UnsupportedOperation("fileno")
+
+    def set_streams(**fds: int | None) -> None:
+        for name, fd in fds.items():
+            stream = _NoDescriptor() if fd is None else open(fd, "w", closefd=False)  # noqa: SIM115
+            monkeypatch.setattr(sys, name, stream)
+
+    def pty(columns: int, lines: int) -> int:
+        master, slave = _pty_of_size(columns, lines)
+        opened.extend((master, slave))
+        return slave
+
+    def pipe() -> int:
+        read, write = os.pipe()
+        opened.extend((read, write))
+        return write
+
+    monkeypatch.setenv("LINES", "50")
+    monkeypatch.setenv("COLUMNS", "200")
+    yield set_streams, pty, pipe
+    for fd in opened:
+        os.close(fd)
+
+
+@pytest.mark.parametrize(
+    ("stdin", "stdout", "stderr", "expected"),
+    [
+        ("pty", "pipe", "menu", (100, 12)),  # km login aws-sso > log
+        ("pty", "menu", "menu", (100, 12)),
+        ("pipe", "pty", "menu", (100, 12)),  # stdout on another terminal
+        ("pty", "menu", "pipe", (100, 12)),  # plain mode: stdout's size
+        ("menu", "pipe", "pipe", (100, 12)),
+        ("none", "none", "none", (80, 24)),
+        ("pipe", "pipe", "pipe", (80, 24)),
+    ],
+)
+def test_menu_terminal_size_asks_stderr_first_and_ignores_lines_and_columns(
+    menu_streams, stdin: str, stdout: str, stderr: str, expected: tuple[int, int]
+) -> None:
+    set_streams, pty, pipe = menu_streams
+    fds = {"menu": lambda: pty(100, 12), "pty": lambda: pty(70, 40), "pipe": pipe}
+    set_streams(
+        **{
+            name: None if kind == "none" else fds[kind]()
+            for name, kind in (("stdin", stdin), ("stdout", stdout), ("stderr", stderr))
+        }
+    )
+    assert login_menu.menu_terminal_size() == os.terminal_size(expected)
+
+
+def test_terminal_size_comes_from_the_menu_terminal_when_stdout_is_redirected(
+    menu_streams,
+) -> None:
+    # stderr is on a 100×12 terminal, stdout on a pipe; ``terminal_size``
+    # is the default.
+    set_streams, pty, pipe = menu_streams
+    set_streams(stderr=pty(100, 12), stdout=pipe())
+    term = _Screen()
+    starter = _Starter()
+    _menu(["x"], COMMAND_LOGIN, start_command=starter, write_screen=term.write, stderr_isatty=True)
+    assert starter.size == (6, 100)  # 12 rows less the 6 menu rows
+    assert term.data.startswith(b"\n" * 6 + b"\x1b[1;6r")
+    assert term.data.endswith(b"\x1b[r\x1b[7;1H\x1b[J")
+
+
+def test_region_mode_a_resize_during_start_reaches_the_pty() -> None:
+    term = _Screen()
+
+    class _SlowStart(_Starter):
+        def __call__(self, argv, **kw):
+            # The resize comes while the command starts; its redraw runs on
+            # the screen thread.
+            term.size = os.terminal_size((100, 30))
+            os.kill(os.getpid(), signal.SIGWINCH)
+            threading.Event().wait(0.2)
+            return super().__call__(argv, **kw)
+
+    starter = _SlowStart()
+
+    def keys():
+        for _ in range(500):
+            if starter.command.resizes:
+                break
+            threading.Event().wait(0.01)
+        yield "x"
+
+    _region_menu(keys(), term=term, starter=starter)
+    assert starter.size == (14, 80)
+    assert starter.command.resizes == [(24, 100)]
+
+
+@pytest.mark.parametrize(
+    ("account", "lines", "stderr_isatty"),
+    [(ACCOUNT, 20, True), (COMMAND_LOGIN, 7, True), (COMMAND_LOGIN, 20, False)],
+    ids=["url", "too-small", "stderr-not-a-terminal"],
+)
+def test_plain_mode_writes_no_region(account, lines: int, stderr_isatty: bool, capsys) -> None:
+    term = _Screen(lines=lines)
+    starter = _Starter()
+    _menu(
+        ["x"],
+        account,
+        start_command=starter,
+        terminal_size=lambda: term.size,
+        write_screen=term.write,
+        stderr_isatty=stderr_isatty,
+    )
+    assert term.data == b""
+    assert capsys.readouterr().err.startswith("aws-sso — press a key:\n")
+
+
 def test_invalid_mfa_reported_on_t_and_menu_stays_up(capsys) -> None:
-    account = {"password": "hunter2", "mfa": "not!base32"}
+    account = {"url": "u", "password": "hunter2", "mfa": "not!base32"}
     result, clip, _, _ = _menu(["t", "p", "x"], account=account)
     assert result is MenuExit.DONE
     assert clip.copies == ["hunter2"]
@@ -329,6 +889,76 @@ def pty_pair():
     os.close(slave)
 
 
+_QUIET = termios.ECHO | termios.ICANON
+
+
+@pytest.mark.parametrize("end", ["x", "interrupt", "error"])
+def test_typing_mode_keeps_km_terminal_quiet_between_reads(pty_pair, end: str) -> None:
+    """With a real pty as km's terminal, each next key arrives while km
+    handles the one before. ECHO and ICANON stay off while the menu runs,
+    ISIG too from ``i`` to Enter, nothing is echoed, and the earlier mode
+    comes back on every exit path."""
+    master, slave = pty_pair
+    before = termios.tcgetattr(slave)
+    modes: list[tuple[str, int]] = []
+    echoed: list[bytes] = []
+    later = [b"\x03", b"\x04", b"\r", b"u", end.encode()]
+
+    def next_key_arrives(what: str) -> None:
+        modes.append((what, termios.tcgetattr(slave)[3] & (_QUIET | termios.ISIG)))
+        os.write(master, later.pop(0))
+        if select.select([master], [], [], 0.05)[0]:
+            echoed.append(os.read(master, 100))
+
+    class Command(_Command):
+        def send(self, data: bytes) -> bool:
+            # ICRNL: the pty reads the Enter key (\r) as \n.
+            if data == b"\n" and end == "interrupt":
+                raise KeyboardInterrupt
+            if data == b"\n" and end == "error":
+                raise RuntimeError("send failed")
+            next_key_arrives(f"send {data!r}")
+            return super().send(data)
+
+    def copy(value: str) -> bool:
+        next_key_arrives("copy")
+        return True
+
+    def read_key() -> str:
+        # A key held for a line (ICANON on) is never readable: fail, not hang.
+        assert select.select([slave], [], [], 2)[0], "the next key is not readable"
+        return login_menu.read_key(slave)
+
+    os.write(master, b"iS")  # typed before the menu starts, so echoed
+    assert os.read(master, 100) == b"iS"
+    starter = _Starter(Command())
+    run = functools.partial(
+        run_login_menu,
+        TYPING_LOGIN,
+        "aws-sso",
+        open_login=True,
+        read_key=read_key,
+        terminal_mode=functools.partial(login_menu.TerminalMode, slave),
+        copy=copy,
+        start_command=starter,
+        isatty=lambda: True,
+        stderr_isatty=lambda: False,
+    )
+    if end == "error":
+        with pytest.raises(RuntimeError):
+            run()
+    else:
+        assert run() is (MenuExit.DONE if end == "x" else MenuExit.ABORT)
+    typing = [("send b'S'", 0), ("send b'\\x03'", 0), ("send b'\\x04'", 0)]
+    if end == "x":
+        assert starter.command.sent == [b"S", b"\x03", b"\x04", b"\n"]
+        assert modes == [*typing, ("send b'\\n'", 0), ("copy", termios.ISIG)]
+    else:
+        assert modes == typing
+    assert echoed == []
+    assert termios.tcgetattr(slave) == before
+
+
 def _type_later(master: int, data: bytes) -> None:
     """Send ``data`` once read_key has put the pty in cbreak, as a keypress would."""
     threading.Timer(0.1, os.write, (master, data)).start()
@@ -351,6 +981,78 @@ def test_read_key_returns_escape_sequence_whole(pty_pair) -> None:
     assert login_menu.read_key(slave) == "\x1b[A"
     os.write(master, b"\x1b")
     assert login_menu.read_key(slave) == "\x1b"
+
+
+@pytest.mark.parametrize("key", ["é", "€", "🔑"])
+def test_read_key_returns_a_utf8_character_whole(pty_pair, key: str) -> None:
+    # A key typed to a login command goes on as ``key.encode()``.
+    master, slave = pty_pair
+    os.write(master, key.encode() + b"p")
+    assert login_menu.read_key(slave) == key
+    assert login_menu.read_key(slave) == "p"
+
+
+def _read_key_within(fd: int, seconds: float = 2.0) -> str:
+    """``read_key(fd)``, failing the test when it waits longer than ``seconds``."""
+    keys: list[str] = []
+    reader = threading.Thread(target=lambda: keys.append(login_menu.read_key(fd)), daemon=True)
+    reader.start()
+    reader.join(seconds)
+    assert keys, "read_key waited for a later key"
+    return keys[0]
+
+
+@pytest.mark.parametrize(
+    ("typed", "keys"),
+    [
+        (b"\xffx", ["�", "x"]),  # not a lead byte
+        (b"\x80x", ["�", "x"]),  # a continuation byte with no lead byte
+        (b"\xc3x", ["�", "x"]),  # one continuation byte missing
+        (b"\xe2\x82x", ["�", "x"]),
+        (b"\xf0\x9f\x94x", ["�", "x"]),
+        (b"\xc3\xc3\xa9", ["�", "é"]),  # a new character where one should continue
+        (b"\xe0\x80x", ["�", "�", "x"]),  # a byte this lead byte cannot take
+        (b"\xc3\x1b[A", ["�", "\x1b[A"]),  # an escape sequence after it
+        (b"\xc3", ["�"]),  # nothing after it: no wait for a later key
+    ],
+)
+def test_read_key_rejects_malformed_utf8_without_consuming_next_key(
+    pty_pair, typed: bytes, keys: list[str]
+) -> None:
+    master, slave = pty_pair
+    before = termios.tcgetattr(slave)
+    os.write(master, typed)
+    assert [_read_key_within(slave) for _ in keys] == keys
+    assert termios.tcgetattr(slave) == before
+    os.write(master, b"q")
+    assert _read_key_within(slave) == "q"
+
+
+def test_read_key_ends_a_character_at_end_of_file(pty_pair, monkeypatch) -> None:
+    _, slave = pty_pair
+    reads = iter([b"\xe2", b"\x82", b""])
+    monkeypatch.setattr(login_menu.os, "read", lambda fd, n: next(reads))
+    monkeypatch.setattr(login_menu.select, "select", lambda r, w, x, timeout: (r, w, x))
+    assert login_menu.read_key(slave) == "�"
+
+
+def test_read_key_restores_mode_on_a_failed_continuation_read(pty_pair, monkeypatch) -> None:
+    master, slave = pty_pair
+    before = termios.tcgetattr(slave)
+    real_read = os.read
+
+    def read(fd: int, n: int) -> bytes:
+        monkeypatch.setattr(login_menu.os, "read", boom)
+        return real_read(fd, n)
+
+    def boom(fd: int, n: int) -> bytes:
+        raise OSError("read failed")
+
+    os.write(master, b"\xc3\xa9")
+    monkeypatch.setattr(login_menu.os, "read", read)
+    with pytest.raises(OSError):
+        login_menu.read_key(slave)
+    assert termios.tcgetattr(slave) == before
 
 
 def test_read_key_restores_mode_on_exception(pty_pair, monkeypatch) -> None:
@@ -398,18 +1100,21 @@ def _manifest(login: str, password: str | None = None) -> str:
     return f"service: x\nlogin: {login}\nsecrets:\n  password: {password}\n"
 
 
-def _login_run(args, keys=("x",), *, isatty=True, clip=None):
+def _login_run(args, keys=("x",), *, isatty=True, clip=None, starter=None):
     clip = clip or _Clipboard()
     opened = _Recorder()
     it = iter(keys)
     rc = _login.run(
         args,
         read_key=lambda: next(it),
+        terminal_mode=Mock,
         copy=clip.copy,
         open_url=opened,
+        start_command=starter or _Starter(),
         now=lambda: 10.0,
         sleep=_Recorder(),
         isatty=lambda: isatty,
+        stderr_isatty=lambda: False,
     )
     return rc, clip, opened
 
@@ -456,7 +1161,7 @@ def test_km_login_copies_secrets_named_by_refs(project: Path) -> None:
 def test_km_login_without_password_offers_the_id_and_the_totp_only(project: Path, capsys) -> None:
     # F-177 D9: `secrets.password` is not the login's password.
     (project / "aws-sso.yaml").write_text(
-        f"service: x\nlogin: {{id: me, mfa: {SECRET}}}\nsecrets:\n  password: hunter2\n"
+        f"service: x\nlogin: {{url: u, id: me, mfa: {SECRET}}}\nsecrets:\n  password: hunter2\n"
     )
     rc, clip, _ = _login_run(_args(), keys=("u", "t", "x"))
     assert rc == 0
@@ -468,18 +1173,20 @@ def test_km_login_without_password_offers_the_id_and_the_totp_only(project: Path
 
 def test_km_login_password_must_be_a_string(project: Path, capsys) -> None:
     # F-177 D5: a value of another type is an error naming the reference.
-    (project / "aws-sso.yaml").write_text(_manifest("{url: 'https://example.com/'}", "123"))
+    path = project / "aws-sso.yaml"
+    path.write_text(_manifest("{url: 'https://example.com/'}", "123"))
     rc, _, opened = _login_run(_args())
     assert rc == 1
     assert opened.calls == []
     err = capsys.readouterr().err
     assert "`login.password` must be a string (read through `$ref: #/secrets/password`)" in err
-    assert "123" not in err
+    # The value must not appear; the path may hold `123` (pytest's `pytest-1234` directory).
+    assert "123" not in err.replace(str(path.resolve()), "")
 
 
 @pytest.mark.parametrize("key", ["x", "\x03", "\x04"])
 def test_km_login_exits_zero_for_done_and_abort(project: Path, key: str) -> None:
-    (project / "aws-sso.yaml").write_text(_manifest("{id: me}", "hunter2"))
+    (project / "aws-sso.yaml").write_text(_manifest("{url: u, id: me}", "hunter2"))
     rc, _, _ = _login_run(_args(), keys=(key,))
     assert rc == 0
 
@@ -491,8 +1198,52 @@ def test_km_login_no_open(project: Path) -> None:
     assert opened.calls == []
 
 
+@pytest.mark.parametrize(
+    "login",
+    [
+        "{id: me, command: [aws, sso, login]}",
+        "{id: me, command: {$ref: '#/notes/cmd'}}",
+        "{id: me, command: [{$ref: '#/notes/cmd/0'}, sso, login]}",
+    ],
+    ids=["literal", "ref", "ref-inside-the-list"],
+)
+def test_km_login_starts_the_command(project: Path, login: str) -> None:
+    (project / "aws-sso.yaml").write_text(_manifest(login) + "notes:\n  cmd: [aws, sso, login]\n")
+    starter = _Starter()
+    rc, clip, opened = _login_run(_args(), keys=("u", "x"), starter=starter)
+    assert rc == 0
+    assert starter.argvs == [["aws", "sso", "login"]]
+    assert opened.calls == []
+    assert clip.copies == ["me"]
+    assert starter.command.stops == 1
+
+
+def test_km_login_no_open_starts_no_command(project: Path) -> None:
+    (project / "aws-sso.yaml").write_text(_manifest("{id: me, command: [aws, sso, login]}"))
+    starter = _Starter()
+    rc, _, opened = _login_run(_args(no_open=True), starter=starter)
+    assert rc == 0
+    assert starter.argvs == []
+    assert opened.calls == []
+
+
+@pytest.mark.parametrize(
+    "login", ["{id: me, url: u, command: [aws]}", "{id: me}", "{id: me, url: ~, command: ~}"]
+)
+def test_km_login_needs_exactly_one_of_url_and_command(project: Path, login: str, capsys) -> None:
+    path = project / "aws-sso.yaml"
+    path.write_text(_manifest(login))
+    starter = _Starter()
+    rc, _, opened = _login_run(_args(), starter=starter)
+    assert rc == 1
+    assert starter.argvs == [] and opened.calls == []
+    assert capsys.readouterr().err == (
+        f"error: {path.resolve()}: ValueError: `login:` needs exactly one of `url` and `command`\n"
+    )
+
+
 def test_km_login_clears_at_exit(project: Path, exit_hooks: list) -> None:
-    (project / "aws-sso.yaml").write_text(_manifest("{id: me}", "hunter2"))
+    (project / "aws-sso.yaml").write_text(_manifest("{url: u, id: me}", "hunter2"))
     rc, _, _ = _login_run(_args(), keys=("p", "x"))
     assert rc == 0
     assert exit_hooks == [login_menu.clear_clipboard]
@@ -507,6 +1258,37 @@ def test_km_login_no_usable_fields(project: Path, capsys) -> None:
     assert capsys.readouterr().err == (
         f"error: {path.resolve()}: no non-empty string `login.id`, `login.password` or `login.mfa`\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("login", "no_open", "isatty", "error"),
+    [
+        ("{command: [aws, sso, login]}", False, True, None),
+        ("{command: [aws, sso, login], id: ''}", False, True, None),
+        ("{command: [aws, sso, login]}", True, True, "no non-empty string `login.id`"),
+        ("{url: u}", False, True, "no non-empty string `login.id`"),
+        ("{command: [aws, sso, login]}", False, False, "km login needs an interactive terminal"),
+    ],
+    ids=["command-only", "empty-id", "no-open", "url-only", "not-a-tty"],
+)
+def test_command_only_login_starts_command(
+    project: Path, login: str, no_open: bool, isatty: bool, error: str | None, capsys
+) -> None:
+    """A login with a command and nothing to copy runs the command beside a
+    menu of the exit key; with ``--no-open``, or with a url, it has nothing
+    to do."""
+    (project / "aws-sso.yaml").write_text(_manifest(login))
+    starter = _Starter()
+    rc, _, _ = _login_run(_args(no_open=no_open), isatty=isatty, starter=starter)
+    err = capsys.readouterr().err
+    if error is None:
+        assert rc == 0
+        assert starter.argvs == [["aws", "sso", "login"]]
+        assert "aws-sso — press a key:\n  i  type to the command\n  x  exit\n" in err
+    else:
+        assert rc == 1
+        assert starter.argvs == []
+        assert error in err
 
 
 def test_km_login_named_secrets_not_yet_set(project: Path, capsys) -> None:
@@ -533,13 +1315,13 @@ def test_km_login_not_a_tty(project: Path, capsys) -> None:
 
 
 def _populate(project: Path) -> None:
-    (project / "a.yaml").write_text(_manifest("{id: me}"))
+    (project / "a.yaml").write_text(_manifest("{url: u, id: me}"))
     (project / "b.yaml").write_text("service: x\nlogin: {$ref: 'a.yaml#/login'}\n")
     (project / "old.yaml").write_text(_manifest("{from: a}"))
     (project / "c.yaml").write_text(_manifest("{url: 'https://example.com/'}"))
     (project / "jwt.yaml").write_text("service: jwt\nsecrets:\n  key: hunter2\n")
     (project / "notes-only.yaml").write_text("service: x\nnotes: {id: me}\n")
-    (project / "bad.yaml").write_text(_manifest("{id: me, hint: x}"))
+    (project / "bad.yaml").write_text(_manifest("{url: u, id: me, hint: x}"))
     (project / "sequence.yaml").write_text("- item\n")
     (project / "broken.yaml").write_text("x: [\n")
     (project / "empty.yaml").write_text("")
@@ -557,7 +1339,7 @@ def test_km_login_unknown_or_login_less_slug_lists_logins(project: Path, slug: s
 
 @pytest.mark.parametrize("slug", ["../x", "a\\b", ".hidden"])
 def test_km_login_rejects_unsafe_names(project: Path, slug: str, capsys) -> None:
-    (project / ".hidden.yaml").write_text(_manifest("{id: me}"))
+    (project / ".hidden.yaml").write_text(_manifest("{url: u, id: me}"))
     rc, _, _ = _login_run(_args(slug))
     assert rc == 1
     assert capsys.readouterr().err == f"error: no login {slug!r}; logins: none\n"
@@ -574,14 +1356,14 @@ def test_km_login_missing_manifests_dir(project: Path, capsys) -> None:
     ("body", "message"),
     [
         ("account: {id: me}\n", "`account:` was renamed to `login:`"),
-        (_manifest("{id: me, hint: hunter2}"), "unknown key(s) hint"),
+        (_manifest("{url: u, id: me, hint: hunter2}"), "unknown key(s) hint"),
         (_manifest("{from: hunter2}"), '`login.from` was replaced by `login: {$ref: "'),
         (
-            _manifest("{id_secret: hunter2}"),
+            _manifest("{url: u, id_secret: hunter2}"),
             '`login.id_secret` was replaced by `login.id: {$ref: "',
         ),
         (
-            _manifest("{password_secret: hunter2}"),
+            _manifest("{url: u, password_secret: hunter2}"),
             '`login.password_secret` was replaced by `login.password: {$ref: "',
         ),
         ("login: {$ref: 'nope.yaml#/login'}\n", "cannot load `manifests/nope.yaml`"),
@@ -634,7 +1416,7 @@ def test_km_login_read_failure_is_a_controlled_error(
     project: Path, exc: Exception, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     path = project / "aws-sso.yaml"
-    path.write_text(_manifest("{id: me}", "hunter2"))
+    path.write_text(_manifest("{url: u, id: me}", "hunter2"))
     # km reads a file's bytes first, to test for git-crypt ciphertext (F-180 D5).
     real = Path.read_bytes
 
