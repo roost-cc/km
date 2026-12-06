@@ -17,6 +17,7 @@ the slave open. ``stop`` ends a child that still runs.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import pty
@@ -46,7 +47,8 @@ class LoginCommand:
 
     ``on_exit(returncode)`` runs on the watcher thread when the child exits,
     unless ``stop`` ended it. ``on_output(data)`` runs on the reader thread
-    for each chunk the child writes. Only ``stop`` closes ``master``.
+    for each chunk the child writes. ``master`` is closed only after
+    ``stop``, once the reader thread has ended.
     """
 
     def __init__(
@@ -62,6 +64,10 @@ class LoginCommand:
         self._on_exit = on_exit
         self._on_output = on_output
         self._stopped = False
+        # The reader thread and ``stop`` each mark their end under this lock;
+        # the one that ends second closes the descriptors.
+        self._close_lock = threading.Lock()
+        self._read_ended = self._stop_ended = False
         self._stop_read, self._stop_write = os.pipe()
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
@@ -73,6 +79,15 @@ class LoginCommand:
             self._on_exit(returncode)
 
     def _read(self) -> None:
+        try:
+            self._read_until_end()
+        finally:
+            with self._close_lock:
+                self._read_ended = True
+                if self._stop_ended:
+                    self._close()
+
+    def _read_until_end(self) -> None:
         # Ends on end-of-file, on OSError (Linux reports EIO when the last
         # slave closes) or when ``stop`` writes to the stop pipe.
         while True:
@@ -86,6 +101,12 @@ class LoginCommand:
             if not data:
                 return
             self._on_output(data)
+
+    def _close(self) -> None:
+        for fd in (self._master, self._stop_read, self._stop_write):
+            # After a failed close, Linux has released the descriptor too.
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
     def send(self, data: bytes) -> bool:
         """Write ``data`` to the pty, as keys typed to the child. Returns
@@ -108,20 +129,26 @@ class LoginCommand:
         """Stop the reader thread, then end the child: SIGTERM, then SIGKILL
         after ``_STOP_TIMEOUT`` seconds. A child that has exited already is
         left as it is. The master and the stop pipe are closed only after the
-        reader thread has ended, so it never reads a closed descriptor."""
+        reader thread has ended, so it never reads a closed descriptor: here
+        when the thread ends within ``_STOP_TIMEOUT``, else by the thread
+        when it ends. They are closed also when a step before fails, and
+        that error is raised after."""
         self._stopped = True
-        os.write(self._stop_write, b"\0")
-        self._reader.join(_STOP_TIMEOUT)
-        if self._process.poll() is None:
-            self._process.terminate()
-            try:
-                self._process.wait(timeout=_STOP_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                self._process.kill()
-                self._process.wait()
-        if not self._reader.is_alive():
-            for fd in (self._master, self._stop_read, self._stop_write):
-                os.close(fd)
+        try:
+            os.write(self._stop_write, b"\0")
+            self._reader.join(_STOP_TIMEOUT)
+            if self._process.poll() is None:
+                self._process.terminate()
+                try:
+                    self._process.wait(timeout=_STOP_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    self._process.kill()
+                    self._process.wait()
+        finally:
+            with self._close_lock:
+                self._stop_ended = True
+                if self._read_ended:
+                    self._close()
 
 
 def start(

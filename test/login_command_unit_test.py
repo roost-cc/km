@@ -247,6 +247,102 @@ def test_stop_kills_a_child_that_ignores_sigterm() -> None:
     assert not on_exit.called.wait(0.2)
 
 
+class _FailingProcess:
+    """A fake running child whose method named ``failing`` raises OSError.
+    A timed wait expires; ``kill`` or ``end`` ends the untimed wait."""
+
+    def __init__(self, failing: str | None = None, *, running: bool = True) -> None:
+        self.failing = failing
+        self.running = running
+        self.returncode = None
+        self.ended = threading.Event()
+
+    def _call(self, name: str) -> None:
+        if name == self.failing:
+            raise OSError(f"{name} failed")
+
+    def poll(self) -> int | None:
+        self._call("poll")
+        return None if self.running else 0
+
+    def terminate(self) -> None:
+        self._call("terminate")
+
+    def kill(self) -> None:
+        self._call("kill")
+        self.ended.set()
+
+    def wait(self, timeout: float | None = None) -> int:
+        if timeout is not None:
+            self._call("wait")
+            raise subprocess.TimeoutExpired("fake", timeout)
+        self.ended.wait()
+        return -9
+
+    def end(self) -> None:
+        self.ended.set()
+
+
+def _closed(fds: tuple[int, ...]) -> bool:
+    for fd in fds:
+        try:
+            os.fstat(fd)
+        except OSError:
+            continue
+        return False
+    return True
+
+
+def _fds(command: login_command.LoginCommand) -> tuple[int, ...]:
+    return (command._master, command._stop_read, command._stop_write)
+
+
+@pytest.mark.parametrize("failing", ["poll", "terminate", "wait", "kill"])
+def test_stop_closes_descriptors_after_terminate_failure(failing: str) -> None:
+    process = _FailingProcess(failing)
+    master, slave = pty.openpty()
+    os.close(slave)
+    command = login_command.LoginCommand(  # type: ignore[arg-type]
+        process, master, on_exit=_Exits(), on_output=_Output()
+    )
+    try:
+        with pytest.raises(OSError, match=f"{failing} failed"):
+            command.stop()
+        assert _closed(_fds(command))
+    finally:
+        process.end()
+
+
+def test_stop_closes_descriptors_after_late_reader(monkeypatch) -> None:
+    """A reader thread that is still in ``on_output`` when ``stop`` gives up
+    on it closes the descriptors itself when it ends."""
+    monkeypatch.setattr(login_command, "_STOP_TIMEOUT", 0.1)
+    in_output, release = threading.Event(), threading.Event()
+
+    def on_output(data: bytes) -> None:
+        in_output.set()
+        release.wait()
+
+    process = _FailingProcess(running=False)
+    master, slave = pty.openpty()
+    command = login_command.LoginCommand(  # type: ignore[arg-type]
+        process, master, on_exit=_Exits(), on_output=on_output
+    )
+    try:
+        os.write(slave, b"late")
+        assert in_output.wait(_WAIT)
+        command.stop()
+        fds = _fds(command)
+        assert not _closed(fds)  # the reader thread may still read them
+        release.set()
+        command._reader.join(_WAIT)
+        assert _closed(fds)
+    finally:
+        release.set()
+        process.end()
+        os.close(slave)
+
+
 @pytest.mark.parametrize("argv", [["/"], ["/dev/null"]], ids=["directory", "not-executable"])
 def test_a_program_that_cannot_run_warns(capsys, argv: list[str]) -> None:
     assert _start(argv) is None
