@@ -806,6 +806,69 @@ def test_read_key_returns_a_utf8_character_whole(pty_pair, key: str) -> None:
     assert login_menu.read_key(slave) == "p"
 
 
+def _read_key_within(fd: int, seconds: float = 2.0) -> str:
+    """``read_key(fd)``, failing the test when it waits longer than ``seconds``."""
+    keys: list[str] = []
+    reader = threading.Thread(target=lambda: keys.append(login_menu.read_key(fd)), daemon=True)
+    reader.start()
+    reader.join(seconds)
+    assert keys, "read_key waited for a later key"
+    return keys[0]
+
+
+@pytest.mark.parametrize(
+    ("typed", "keys"),
+    [
+        (b"\xffx", ["�", "x"]),  # not a lead byte
+        (b"\x80x", ["�", "x"]),  # a continuation byte with no lead byte
+        (b"\xc3x", ["�", "x"]),  # one continuation byte missing
+        (b"\xe2\x82x", ["�", "x"]),
+        (b"\xf0\x9f\x94x", ["�", "x"]),
+        (b"\xc3\xc3\xa9", ["�", "é"]),  # a new character where one should continue
+        (b"\xe0\x80x", ["�", "�", "x"]),  # a byte this lead byte cannot take
+        (b"\xc3\x1b[A", ["�", "\x1b[A"]),  # an escape sequence after it
+        (b"\xc3", ["�"]),  # nothing after it: no wait for a later key
+    ],
+)
+def test_read_key_rejects_malformed_utf8_without_consuming_next_key(
+    pty_pair, typed: bytes, keys: list[str]
+) -> None:
+    master, slave = pty_pair
+    before = termios.tcgetattr(slave)
+    os.write(master, typed)
+    assert [_read_key_within(slave) for _ in keys] == keys
+    assert termios.tcgetattr(slave) == before
+    os.write(master, b"q")
+    assert _read_key_within(slave) == "q"
+
+
+def test_read_key_ends_a_character_at_end_of_file(pty_pair, monkeypatch) -> None:
+    _, slave = pty_pair
+    reads = iter([b"\xe2", b"\x82", b""])
+    monkeypatch.setattr(login_menu.os, "read", lambda fd, n: next(reads))
+    monkeypatch.setattr(login_menu.select, "select", lambda r, w, x, timeout: (r, w, x))
+    assert login_menu.read_key(slave) == "�"
+
+
+def test_read_key_restores_mode_on_a_failed_continuation_read(pty_pair, monkeypatch) -> None:
+    master, slave = pty_pair
+    before = termios.tcgetattr(slave)
+    real_read = os.read
+
+    def read(fd: int, n: int) -> bytes:
+        monkeypatch.setattr(login_menu.os, "read", boom)
+        return real_read(fd, n)
+
+    def boom(fd: int, n: int) -> bytes:
+        raise OSError("read failed")
+
+    os.write(master, b"\xc3\xa9")
+    monkeypatch.setattr(login_menu.os, "read", read)
+    with pytest.raises(OSError):
+        login_menu.read_key(slave)
+    assert termios.tcgetattr(slave) == before
+
+
 def test_read_key_restores_mode_on_exception(pty_pair, monkeypatch) -> None:
     _, slave = pty_pair
     before = termios.tcgetattr(slave)

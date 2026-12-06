@@ -8,6 +8,7 @@ prints a secret, even when the clipboard is unavailable.
 
 from __future__ import annotations
 
+import codecs
 import enum
 import os
 import select
@@ -65,7 +66,8 @@ def read_key(fd: int | None = None) -> str:
     and its previous mode is restored on every exit path. EOF reads as Ctrl-D.
     An escape sequence comes back whole, so an arrow key is not taken for Esc,
     and so does a UTF-8 character, so a key typed to a login command is not
-    cut in two.
+    cut in two. A malformed UTF-8 character comes back as U+FFFD, and the
+    key after it is left for the next call.
     """
     if fd is None:
         fd = sys.stdin.fileno()
@@ -78,20 +80,48 @@ def read_key(fd: int | None = None) -> str:
         attrs[tty.CC][termios.VMIN] = 1
         attrs[tty.CC][termios.VTIME] = 0
         termios.tcsetattr(fd, termios.TCSANOW, attrs)
-        data = os.read(fd, 1)
+        data = _pending.pop(fd, b"") or os.read(fd, 1)
         if data == b"\x1b" and select.select([fd], [], [], _ESC_SEQ_TIMEOUT)[0]:
             data += os.read(fd, 16)
-        elif data and data[0] >= 0xC0:
-            # The lead byte of a UTF-8 character (é, say): 1 to 3 bytes follow.
-            rest = 1 + (data[0] >= 0xE0) + (data[0] >= 0xF0)
-            while rest and (more := os.read(fd, rest)):
-                data += more
-                rest -= len(more)
+        elif data and data[0] >= 0x80:
+            data = _read_character(fd, data)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
     if not data:
         return "\x04"
     return data.decode("utf-8", errors="replace")
+
+
+# Per terminal, a byte ``read_key`` read that starts the next key: a byte
+# that cannot continue the UTF-8 character before it.
+_pending: dict[int, bytes] = {}
+
+
+def _read_character(fd: int, first: bytes) -> bytes:
+    """Read the rest of the UTF-8 character that starts with ``first``.
+
+    Returns ``first`` alone when it cannot start a character. Ends early,
+    with the bytes read so far, when no byte comes within
+    ``_ESC_SEQ_TIMEOUT``, at end-of-file, or at a byte that cannot continue
+    the character, which the next ``read_key`` returns.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    data, byte = b"", first
+    while True:
+        try:
+            if decoder.decode(byte):
+                return data + byte
+        except UnicodeDecodeError:
+            if data:
+                _pending[fd] = byte
+                return data
+            return byte
+        data += byte
+        if not select.select([fd], [], [], _ESC_SEQ_TIMEOUT)[0]:
+            return data
+        byte = os.read(fd, 1)
+        if not byte:
+            return data
 
 
 def _say(line: str) -> None:
