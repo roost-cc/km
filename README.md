@@ -452,8 +452,12 @@ open. When the operator leaves the menu while the program
 runs, km stops it (SIGTERM, then SIGKILL after 2 seconds). If the
 program cannot start (for example, it is not installed), km prints one
 `warn: cannot start <program>: …` line and still shows the menu.
-`--no-open` skips both. The `interactive` producer shows the menu only
-for a login with `url`, so a rotation never starts a command.
+`--no-open` skips both. A login with `command` may have none of `id`,
+`password` and `mfa`: `km login` then starts the program and shows a
+menu with no copy keys, and `km login --no-open` rejects the login
+(``no non-empty string `login.id`, `login.password` or `login.mfa` ``).
+The `interactive` producer shows the menu only for a login with `url`,
+so a rotation never starts a command.
 
 A manifest's **effective login** is its `login:` with every `$ref`
 followed, each hop against its own file, so `apple-api`'s password is
