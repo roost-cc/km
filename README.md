@@ -416,12 +416,27 @@ it starts the program as a child process and shows the menu at once,
 without waiting for the program. The program runs in its own session
 with stdin `/dev/null` and no controlling terminal, so it cannot read
 keys from the terminal: every key goes to the menu. Its stdout and
-stderr are a pseudo-terminal of the terminal's size, so it writes as it
-would to a terminal (colours included). km copies that output to its
-own stdout unchanged, mixed with the menu lines. When the program
-exits, km
-prints one line with its exit code (`aws exited with code 0`) and the
-menu stays open. When the operator leaves the menu while the program
+stderr are a pseudo-terminal, so it writes as it would to a terminal
+(colours included). When stderr is a terminal with at least the menu
+lines plus 4 rows, the menu lines and one status line hold the bottom
+rows. A scroll region over the rows above (the `ESC [ top ; bottom r`
+sequence of VT100 and xterm terminals, tmux included) holds the
+program's output: km writes it there unchanged, and the
+pseudo-terminal has the region's size. Each status line (a field
+copied, the MFA wait, an error, the program's exit code such as
+`aws exited with code 0`) replaces the one before it, under the menu.
+After a resize of the terminal, km sets the region again, redraws the
+menu and resizes the pseudo-terminal. When the menu ends, km resets the
+region and erases the menu rows; the output stays on screen. Otherwise
+(stderr is not a terminal, or the terminal is too small) km copies the
+output to its stdout unchanged, mixed with the menu lines, and prints
+each status line on stderr. Known limits of the scroll region: a
+program that moves the cursor itself (a progress bar, a clear screen)
+can draw outside the region; after a resize, rows of the old menu can
+stay in the output area; outside tmux, lines that scroll off the region
+may not reach the terminal's scrollback; and the `warn: cannot start`
+line lands in the output area. When the program exits, the menu stays
+open. When the operator leaves the menu while the program
 runs, km stops it (SIGTERM, then SIGKILL after 2 seconds). If the
 program cannot start (for example, it is not installed), km prints one
 `warn: cannot start <program>: …` line and still shows the menu.

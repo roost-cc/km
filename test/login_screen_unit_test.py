@@ -1,0 +1,153 @@
+"""Unit tests for the login menu's scroll-region screen."""
+
+from __future__ import annotations
+
+import os
+import signal
+import threading
+
+import pytest
+
+from km import login_screen
+from km.login_screen import Screen
+
+MENU = ["aws-sso — press a key:", "  u  copy username", "  t  copy MFA token", "  x  exit"]
+
+
+def _row(row: int, text: str) -> bytes:
+    return b"\x1b7" + f"\x1b[{row};1H".encode() + b"\x1b[m\x1b[2K" + text.encode() + b"\x1b8"
+
+
+def _menu_at(first: int, status: str = "") -> bytes:
+    return b"".join(_row(first + i, line) for i, line in enumerate([*MENU, status]))
+
+
+class _Terminal:
+    """A recording terminal: ``write`` keeps every byte, ``size`` is settable."""
+
+    def __init__(self, columns: int = 80, lines: int = 20) -> None:
+        self.data = b""
+        self.size = os.terminal_size((columns, lines))
+        self.resizes: list[tuple[int, int]] = []
+
+    def write(self, data: bytes) -> None:
+        self.data += data
+
+    def take(self) -> bytes:
+        data, self.data = self.data, b""
+        return data
+
+
+@pytest.fixture
+def screen():
+    term = _Terminal()
+    resized = threading.Event()
+
+    def on_resize(rows: int, cols: int) -> None:
+        term.resizes.append((rows, cols))
+        resized.set()
+
+    scr = Screen(MENU, write=term.write, terminal_size=lambda: term.size, on_resize=on_resize)
+    scr.term = term
+    scr.resized = resized
+    yield scr
+    if scr._open:
+        scr.close()
+
+
+@pytest.mark.parametrize(("lines", "expected"), [(8, True), (7, False), (6, False)])
+def test_fits_needs_the_menu_rows_plus_three(lines: int, expected: bool) -> None:
+    assert login_screen.fits(MENU, os.terminal_size((80, lines))) is expected
+
+
+def test_open_makes_room_sets_the_region_and_draws_the_menu(screen) -> None:
+    assert screen.open() == (15, 80)
+    assert screen.term.take() == (b"\n" * 5 + b"\x1b[1;15r" + _menu_at(16) + b"\x1b[15;1H")
+
+
+def test_status_replaces_the_status_row(screen) -> None:
+    screen.open()
+    screen.term.take()
+    screen.status("password copied")
+    screen.status("x")
+    assert screen.term.take() == _row(20, "password copied") + _row(20, "x")
+
+
+def test_output_is_written_unchanged(screen) -> None:
+    screen.open()
+    screen.term.take()
+    screen.output(b"\x1b[31mred")
+    assert screen.term.take() == b"\x1b[31mred"
+
+
+def test_a_long_line_is_cut_at_the_terminal_width(screen) -> None:
+    screen.term.size = os.terminal_size((10, 20))
+    screen.open()
+    screen.term.take()
+    screen.status("password not copied")
+    assert screen.term.take() == _row(20, "password n")
+
+
+def _resize(last: int) -> bytes:
+    """The bytes a resize writes before the menu rows: scroll the output up
+    over the full screen (index once per menu row, then back up), set the
+    region, and erase the old menu rows below the cursor."""
+    return (
+        b"\x1b7\x1b[r\x1b8"
+        + b"\x1bD" * 5
+        + b"\x1b[5A"
+        + b"\x1b7"
+        + f"\x1b[1;{last}r".encode()
+        + b"\x1b8\x1b[J"
+    )
+
+
+@pytest.mark.parametrize(
+    ("columns", "lines", "last"), [(80, 30, 25), (60, 12, 7)], ids=["more-rows", "fewer-rows"]
+)
+def test_resize_sets_the_region_and_redraws(screen, columns: int, lines: int, last: int) -> None:
+    screen.open()
+    screen.status("username copied")
+    screen.term.take()
+    screen.term.size = os.terminal_size((columns, lines))
+    screen.resize()
+    assert screen.term.take() == _resize(last) + _menu_at(last + 1, "username copied")
+    assert screen.term.resizes == [(last, columns)]
+
+
+def test_close_resets_the_region_and_erases_the_menu_rows(screen) -> None:
+    screen.open()
+    screen.term.take()
+    screen.close()
+    assert screen.term.take() == b"\x1b[r\x1b[16;1H\x1b[J"
+    # A late status line (the command's exit) writes nothing.
+    screen.status("aws exited with code 0")
+    screen.output(b"late")
+    screen.resize()
+    assert screen.term.take() == b""
+
+
+def test_close_after_a_resize_erases_from_the_new_first_menu_row(screen) -> None:
+    screen.open()
+    screen.term.size = os.terminal_size((80, 30))
+    screen.resize()
+    screen.term.take()
+    screen.close()
+    assert screen.term.take() == b"\x1b[r\x1b[26;1H\x1b[J"
+
+
+def test_sigwinch_redraws_and_close_restores_the_handler(screen) -> None:
+    def previous(signum, frame) -> None:
+        pass
+
+    before = signal.signal(signal.SIGWINCH, previous)
+    try:
+        screen.open()
+        screen.term.size = os.terminal_size((80, 30))
+        os.kill(os.getpid(), signal.SIGWINCH)
+        assert screen.resized.wait(5)
+        assert screen.term.resizes == [(25, 80)]
+        screen.close()
+        assert signal.getsignal(signal.SIGWINCH) is previous
+    finally:
+        signal.signal(signal.SIGWINCH, before)

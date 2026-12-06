@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import os
+import signal
 import termios
 import threading
 from pathlib import Path
@@ -66,6 +67,7 @@ def _menu(
     times=(10.0,),
     open_login=True,
     isatty=True,
+    stderr_isatty=False,
     **kw,
 ):
     clip = clip or _Clipboard()
@@ -83,6 +85,7 @@ def _menu(
         now=lambda: next(time_it),
         sleep=sleep,
         isatty=lambda: isatty,
+        stderr_isatty=lambda: stderr_isatty,
         **kw,
     )
     return result, clip, opened, sleep
@@ -218,10 +221,14 @@ COMMAND_LOGIN = {"command": ["aws", "sso", "login"], "id": "me@example.com", "mf
 
 
 class _Command:
-    """A fake started command that counts ``stop`` calls."""
+    """A fake started command that counts ``stop`` calls and records resizes."""
 
     def __init__(self) -> None:
         self.stops = 0
+        self.resizes: list[tuple[int, int]] = []
+
+    def resize(self, rows: int, cols: int) -> None:
+        self.resizes.append((rows, cols))
 
     def stop(self) -> None:
         self.stops += 1
@@ -314,6 +321,7 @@ def test_keyboard_interrupt_stops_the_command() -> None:
         read_key=interrupt,
         start_command=starter,
         isatty=lambda: True,
+        stderr_isatty=lambda: False,
     )
     assert result is MenuExit.ABORT
     assert starter.command.stops == 1
@@ -330,6 +338,160 @@ def test_a_command_that_cannot_start_still_shows_the_menu(capsys) -> None:
     result, clip, _, _ = _menu(["u", "x"], account=COMMAND_LOGIN, start_command=starter)
     assert result is MenuExit.DONE
     assert clip.copies == ["me@example.com"]
+    assert capsys.readouterr().err.startswith("aws-sso — press a key:\n")
+
+
+# --- region mode: the command's output above a fixed menu -------------------
+
+COMMAND_MENU = ["aws-sso — press a key:", "  u  copy username", "  t  copy MFA token", "  x  exit"]
+
+
+def _status_row(text: str, row: int = 20) -> bytes:
+    """What the screen writes to put ``text`` on the status row of an 80×20 terminal."""
+    return b"\x1b7" + f"\x1b[{row};1H".encode() + b"\x1b[m\x1b[2K" + text.encode() + b"\x1b8"
+
+
+class _Screen:
+    """A recording terminal for region mode, of a settable size."""
+
+    def __init__(self, columns: int = 80, lines: int = 20) -> None:
+        self.data = b""
+        self.size = os.terminal_size((columns, lines))
+
+    def write(self, data: bytes) -> None:
+        self.data += data
+
+
+def _region_menu(keys, account=COMMAND_LOGIN, *, term=None, starter=None, **kw):
+    term = term or _Screen()
+    starter = starter or _Starter()
+    result, clip, opened, sleep = _menu(
+        keys,
+        account,
+        start_command=starter,
+        terminal_size=lambda: term.size,
+        write_screen=term.write,
+        stderr_isatty=True,
+        **kw,
+    )
+    return result, term, starter, clip, sleep
+
+
+def test_region_mode_draws_the_menu_in_the_bottom_rows(capsysbinary) -> None:
+    def keys():
+        starter.on_output(b"\x1b[31mopen this url\r\n")
+        yield "x"
+
+    starter = _Starter()
+    _, term, _, _, _ = _region_menu(keys(), starter=starter)
+    menu = b"".join(_status_row(line, 16 + i) for i, line in enumerate([*COMMAND_MENU, ""]))
+    assert term.data.startswith(b"\n" * 5 + b"\x1b[1;15r" + menu + b"\x1b[15;1H")
+    assert b"\x1b[15;1H\x1b[31mopen this url\r\n\x1b[r" in term.data
+    assert starter.size == (15, 80)  # the region's size
+    assert capsysbinary.readouterr() == (b"", b"")
+
+
+def test_region_mode_status_lines_replace_the_status_row(capsysbinary) -> None:
+    starter = _Starter()
+
+    def keys():
+        yield "u"
+        starter.on_exit(3)
+        yield "t"
+        yield "x"
+
+    _, term, _, clip, _ = _region_menu(keys(), starter=starter, times=(57.0, 60.0))
+    assert clip.copies == ["me@example.com", otp.totp(SECRET, at=60.0)]
+    after_open = term.data.split(b"\x1b[15;1H", 1)[1]
+    assert after_open == (
+        _status_row("username copied")
+        + _status_row("aws exited with code 3")
+        + _status_row("waiting 3s for the next code")
+        + _status_row("MFA token copied (30s left)")
+        + b"\x1b[r\x1b[16;1H\x1b[J"
+    )
+    assert capsysbinary.readouterr() == (b"", b"")
+
+
+def test_region_mode_errors_and_failed_copies_replace_the_status_row(capsysbinary) -> None:
+    account = {"command": ["aws"], "password": "hunter2", "mfa": "not!base32"}
+    _, term, _, _, _ = _region_menu(["t", "p", "x"], account, clip=_Clipboard(accepts=False))
+    assert (
+        _status_row("error: aws-sso: OTPSecretError: mfa secret is not valid base32") in term.data
+    )
+    assert _status_row("password not copied (no clipboard available)") in term.data
+    assert capsysbinary.readouterr() == (b"", b"")
+
+
+def _interrupt():
+    raise KeyboardInterrupt
+    yield  # a generator, so the menu's first read raises
+
+
+def _boom():
+    raise RuntimeError("read failed")
+    yield
+
+
+@pytest.mark.parametrize(
+    "keys", [["x"], ["q"], ["\x1b"], ["\x03"], ["\x04"], _interrupt()], ids=repr
+)
+def test_region_mode_every_exit_resets_the_region(keys) -> None:
+    before = signal.getsignal(signal.SIGWINCH)
+    _, term, starter, _, _ = _region_menu(keys)
+    assert term.data.count(b"\x1b[r") == 1
+    assert term.data.endswith(b"\x1b[r\x1b[16;1H\x1b[J")
+    assert starter.command.stops == 1
+    assert signal.getsignal(signal.SIGWINCH) is before
+
+
+def test_region_mode_an_exception_still_resets_the_region() -> None:
+    before = signal.getsignal(signal.SIGWINCH)
+    term = _Screen()
+    starter = _Starter()
+    with pytest.raises(RuntimeError):
+        _region_menu(_boom(), term=term, starter=starter)
+    assert term.data.endswith(b"\x1b[r\x1b[16;1H\x1b[J")
+    assert starter.command.stops == 1
+    assert signal.getsignal(signal.SIGWINCH) is before
+
+
+def test_region_mode_a_resize_redraws_and_resizes_the_pty() -> None:
+    term = _Screen()
+    starter = _Starter()
+
+    def keys():
+        term.size = os.terminal_size((100, 30))
+        os.kill(os.getpid(), signal.SIGWINCH)
+        for _ in range(500):
+            if starter.command.resizes:
+                break
+            threading.Event().wait(0.01)
+        yield "x"
+
+    _region_menu(keys(), term=term, starter=starter)
+    assert starter.command.resizes == [(25, 100)]
+    assert b"\x1b7\x1b[1;25r\x1b8\x1b[J" + _status_row(COMMAND_MENU[0], 26) in term.data
+    assert term.data.endswith(b"\x1b[r\x1b[26;1H\x1b[J")
+
+
+@pytest.mark.parametrize(
+    ("account", "lines", "stderr_isatty"),
+    [(ACCOUNT, 20, True), (COMMAND_LOGIN, 7, True), (COMMAND_LOGIN, 20, False)],
+    ids=["url", "too-small", "stderr-not-a-terminal"],
+)
+def test_plain_mode_writes_no_region(account, lines: int, stderr_isatty: bool, capsys) -> None:
+    term = _Screen(lines=lines)
+    starter = _Starter()
+    _menu(
+        ["x"],
+        account,
+        start_command=starter,
+        terminal_size=lambda: term.size,
+        write_screen=term.write,
+        stderr_isatty=stderr_isatty,
+    )
+    assert term.data == b""
     assert capsys.readouterr().err.startswith("aws-sso — press a key:\n")
 
 
@@ -514,6 +676,7 @@ def _login_run(args, keys=("x",), *, isatty=True, clip=None, starter=None):
         now=lambda: 10.0,
         sleep=_Recorder(),
         isatty=lambda: isatty,
+        stderr_isatty=lambda: False,
     )
     return rc, clip, opened
 

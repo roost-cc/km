@@ -20,7 +20,7 @@ import tty
 from atexit import register as _at_exit
 from collections.abc import Callable
 
-from km import browser, clipboard, login_command, otp
+from km import browser, clipboard, login_command, login_screen, otp
 from km.errors import describe_error
 
 # (key, login field, label) in menu order.
@@ -93,6 +93,21 @@ def _write_output(data: bytes) -> None:
     sys.stdout.buffer.flush()
 
 
+def _write_screen(data: bytes) -> None:
+    """Send bytes of the region-mode screen to the terminal on stderr."""
+    sys.stderr.buffer.write(data)
+    sys.stderr.buffer.flush()
+
+
+def _menu_lines(label: str, fields: dict[str, tuple[str, str]], exit_label: str) -> list[str]:
+    """The menu's lines: a header, one line per field key, then the exit key."""
+    return [
+        f"{label} — press a key:",
+        *(f"  {key}  copy {name}" for key, (_, name) in fields.items()),
+        f"  x  {exit_label}",
+    ]
+
+
 def run_login_menu(
     login: dict,
     label: str,
@@ -104,46 +119,72 @@ def run_login_menu(
     open_url: Callable[[str], bool] = browser.open_url,
     start_command: Callable[..., login_command.LoginCommand | None] = login_command.start,
     terminal_size: Callable[[], os.terminal_size] = shutil.get_terminal_size,
+    write_screen: Callable[[bytes], None] = _write_screen,
     now: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     isatty: Callable[[], bool] = lambda: sys.stdin.isatty(),
+    stderr_isatty: Callable[[], bool] = lambda: sys.stderr.isatty(),
 ) -> MenuExit:
     """Open the login's ``url`` or start its ``command``, then copy fields
     on keypress until an exit key. ``open_login`` False does neither.
 
-    The command runs beside the menu (``km.login_command``) on a pty of the
-    terminal's size, and its output goes to stdout: its exit code is one
-    status line and the menu stays open. The menu stops it on every
-    exit path. Raises ``NotATTY`` before doing anything when stdin is not a
-    terminal. Each key overwrites the clipboard, and the clipboard is
-    cleared when the km process exits (see ``clear_clipboard_at_exit``), so
-    a rotation's paste-back still has what the operator copied from the site.
+    The command runs beside the menu (``km.login_command``) and its exit
+    code is one status line; the menu stays open and stops it on every exit
+    path. In region mode (a command, stderr a terminal that ``fits`` the
+    menu) the menu and the status line hold the bottom rows of the terminal
+    and the command's output scrolls above them (``km.login_screen``) on a
+    pty of the region's size. Otherwise (plain mode) the output goes to
+    stdout and each status line is a line on stderr. Raises ``NotATTY``
+    before doing anything when stdin is not a terminal. Each key overwrites
+    the clipboard, and the clipboard is cleared when the km process exits
+    (see ``clear_clipboard_at_exit``), so a rotation's paste-back still has
+    what the operator copied from the site.
     """
     if not isatty():
         raise NotATTY("stdin is not a terminal")
     clear_clipboard_at_exit()
 
-    command = None
-    if open_login and "command" in login:
-        argv = login["command"]
-        size = terminal_size()
-        command = start_command(
-            argv,
-            on_exit=lambda code: _say(f"{argv[0]} exited with code {code}"),
-            on_output=_write_output,
-            size=(size.lines, size.columns),
-        )
-    elif open_login:
-        open_url(login["url"])
-
     fields = {key: (field, name) for key, field, name in usable_fields(login)}
-    _say(f"{label} — press a key:")
-    for key, (_, name) in fields.items():
-        _say(f"  {key}  copy {name}")
-    _say(f"  x  {exit_label}")
+    menu_lines = _menu_lines(label, fields, exit_label)
+    run_command = open_login and "command" in login
+    region = run_command and stderr_isatty() and login_screen.fits(menu_lines, terminal_size())
+
+    command = None
+    screen = None
+
+    def resize_command(rows: int, cols: int) -> None:
+        if command is not None:
+            command.resize(rows, cols)
 
     result = MenuExit.ABORT
     try:
+        if region:
+            screen = login_screen.Screen(
+                menu_lines,
+                write=write_screen,
+                terminal_size=terminal_size,
+                on_resize=resize_command,
+            )
+            size = screen.open()
+            say, on_output = screen.status, screen.output
+        else:
+            full = terminal_size()
+            size = (full.lines, full.columns)
+            say, on_output = _say, _write_output
+        if run_command:
+            argv = login["command"]
+            command = start_command(
+                argv,
+                on_exit=lambda code: say(f"{argv[0]} exited with code {code}"),
+                on_output=on_output,
+                size=size,
+            )
+        elif open_login:
+            open_url(login["url"])
+        if screen is None:
+            for line in menu_lines:
+                _say(line)
+
         while True:
             key = read_key()
             if key in _DONE_KEYS:
@@ -160,24 +201,28 @@ def run_login_menu(
                         login["mfa"],
                         now=now,
                         sleep=sleep,
-                        on_wait=lambda remaining: _say(f"waiting {remaining}s for the next code"),
+                        on_wait=lambda remaining: say(f"waiting {remaining}s for the next code"),
                     )
                 except otp.OTPSecretError as e:
-                    _say(f"error: {label}: {describe_error(e)}")
+                    say(f"error: {label}: {describe_error(e)}")
                     continue
                 copied_line = f"{name} copied ({seconds_left}s left)"
             else:
                 value = login[field]
                 copied_line = f"{name} copied"
             if copy(value):
-                _say(copied_line)
+                say(copied_line)
             else:
-                _say(f"{name} not copied (no clipboard available)")
+                say(f"{name} not copied (no clipboard available)")
     except KeyboardInterrupt:
         result = MenuExit.ABORT
     finally:
-        if command is not None:
-            command.stop()
+        try:
+            if command is not None:
+                command.stop()
+        finally:
+            if screen is not None:
+                screen.close()
     return result
 
 
