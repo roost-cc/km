@@ -12,7 +12,6 @@ import codecs
 import enum
 import os
 import select
-import shutil
 import sys
 import termios
 import threading
@@ -124,6 +123,21 @@ def _read_character(fd: int, first: bytes) -> bytes:
             return data
 
 
+def menu_terminal_size() -> os.terminal_size:
+    """The size of the terminal the menu draws on: stderr's, else stdout's
+    or stdin's when stderr is not a terminal, else 80 by 24. Unlike
+    ``shutil.get_terminal_size``, it asks stderr first and ignores
+    ``LINES`` and ``COLUMNS``, so a resize reads the new size."""
+    for stream in (sys.stderr, sys.stdout, sys.stdin):
+        try:
+            size = os.get_terminal_size(stream.fileno())
+        except (OSError, ValueError):  # not a terminal, or no descriptor
+            continue
+        if size.lines and size.columns:
+            return size
+    return os.terminal_size((80, 24))
+
+
 def _say(line: str) -> None:
     sys.stderr.write(f"{line}\n")
     sys.stderr.flush()
@@ -164,7 +178,7 @@ def run_login_menu(
     copy: Callable[[str], bool] = clipboard.copy,
     open_url: Callable[[str], bool] = browser.open_url,
     start_command: Callable[..., login_command.LoginCommand | None] = login_command.start,
-    terminal_size: Callable[[], os.terminal_size] = shutil.get_terminal_size,
+    terminal_size: Callable[[], os.terminal_size] = menu_terminal_size,
     write_screen: Callable[[bytes], None] = _write_screen,
     now: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,

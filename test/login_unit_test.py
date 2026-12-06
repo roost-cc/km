@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import argparse
 import base64
+import fcntl
+import io
 import os
 import signal
+import struct
+import sys
 import termios
 import threading
 from pathlib import Path
@@ -652,6 +656,85 @@ def test_region_mode_a_resize_redraws_and_resizes_the_pty() -> None:
     assert starter.command.resizes == [(24, 100)]
     assert b"\x1b7\x1b[1;24r\x1b8\x1b[J" + _status_row(COMMAND_MENU[0], 25) in term.data
     assert term.data.endswith(b"\x1b[r\x1b[25;1H\x1b[J")
+
+
+def _pty_of_size(columns: int, lines: int) -> tuple[int, int]:
+    master, slave = os.openpty()
+    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", lines, columns, 0, 0))
+    return master, slave
+
+
+@pytest.fixture
+def menu_streams(monkeypatch):
+    """Point stdin, stdout and stderr at descriptors the test picks:
+    ``set(stdin=..., stdout=..., stderr=...)`` takes a descriptor or None
+    (no descriptor). ``LINES`` and ``COLUMNS`` hold a wrong size."""
+    opened: list[int] = []
+
+    class _NoDescriptor:
+        def fileno(self) -> int:
+            raise io.UnsupportedOperation("fileno")
+
+    def set_streams(**fds: int | None) -> None:
+        for name, fd in fds.items():
+            stream = _NoDescriptor() if fd is None else open(fd, "w", closefd=False)  # noqa: SIM115
+            monkeypatch.setattr(sys, name, stream)
+
+    def pty(columns: int, lines: int) -> int:
+        master, slave = _pty_of_size(columns, lines)
+        opened.extend((master, slave))
+        return slave
+
+    def pipe() -> int:
+        read, write = os.pipe()
+        opened.extend((read, write))
+        return write
+
+    monkeypatch.setenv("LINES", "50")
+    monkeypatch.setenv("COLUMNS", "200")
+    yield set_streams, pty, pipe
+    for fd in opened:
+        os.close(fd)
+
+
+@pytest.mark.parametrize(
+    ("stdin", "stdout", "stderr", "expected"),
+    [
+        ("pty", "pipe", "menu", (100, 12)),  # km login aws-sso > log
+        ("pty", "menu", "menu", (100, 12)),
+        ("pty", "menu", "pipe", (100, 12)),  # plain mode: stdout's size
+        ("menu", "pipe", "pipe", (100, 12)),
+        ("none", "none", "none", (80, 24)),
+        ("pipe", "pipe", "pipe", (80, 24)),
+    ],
+)
+def test_menu_terminal_size_asks_stderr_first_and_ignores_lines_and_columns(
+    menu_streams, stdin: str, stdout: str, stderr: str, expected: tuple[int, int]
+) -> None:
+    set_streams, pty, pipe = menu_streams
+    fds = {"menu": lambda: pty(100, 12), "pty": lambda: pty(70, 40), "pipe": pipe}
+    set_streams(
+        **{
+            name: None if kind == "none" else fds[kind]()
+            for name, kind in (("stdin", stdin), ("stdout", stdout), ("stderr", stderr))
+        }
+    )
+    assert login_menu.menu_terminal_size() == os.terminal_size(expected)
+
+
+def test_terminal_size_comes_from_the_menu_terminal_when_stdout_is_redirected(
+    menu_streams,
+) -> None:
+    # stderr is on a 100×12 terminal, stdout on a pipe; ``terminal_size``
+    # is the default.
+    set_streams, pty, pipe = menu_streams
+    set_streams(stderr=pty(100, 12), stdout=pipe())
+    term = _Screen()
+    starter = _Starter()
+    _menu(["x"], COMMAND_LOGIN, start_command=starter, write_screen=term.write, stderr_isatty=True)
+    assert starter.size == (6, 100)  # 12 rows less the 6 menu rows
+    assert term.data.startswith(b"\n" * 6 + b"\x1b[1;6r")
+    assert term.data.endswith(b"\x1b[r\x1b[7;1H\x1b[J")
 
 
 @pytest.mark.parametrize(
