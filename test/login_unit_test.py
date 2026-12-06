@@ -1073,6 +1073,37 @@ def test_km_login_no_usable_fields(project: Path, capsys) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("login", "no_open", "isatty", "error"),
+    [
+        ("{command: [aws, sso, login]}", False, True, None),
+        ("{command: [aws, sso, login], id: ''}", False, True, None),
+        ("{command: [aws, sso, login]}", True, True, "no non-empty string `login.id`"),
+        ("{url: u}", False, True, "no non-empty string `login.id`"),
+        ("{command: [aws, sso, login]}", False, False, "km login needs an interactive terminal"),
+    ],
+    ids=["command-only", "empty-id", "no-open", "url-only", "not-a-tty"],
+)
+def test_command_only_login_starts_command(
+    project: Path, login: str, no_open: bool, isatty: bool, error: str | None, capsys
+) -> None:
+    """A login with a command and nothing to copy runs the command beside a
+    menu of the exit key; with ``--no-open``, or with a url, it has nothing
+    to do."""
+    (project / "aws-sso.yaml").write_text(_manifest(login))
+    starter = _Starter()
+    rc, _, _ = _login_run(_args(no_open=no_open), isatty=isatty, starter=starter)
+    err = capsys.readouterr().err
+    if error is None:
+        assert rc == 0
+        assert starter.argvs == [["aws", "sso", "login"]]
+        assert "aws-sso — press a key:\n  i  type to the command\n  x  exit\n" in err
+    else:
+        assert rc == 1
+        assert starter.argvs == []
+        assert error in err
+
+
 def test_km_login_named_secrets_not_yet_set(project: Path, capsys) -> None:
     # Before the first rotation the named secrets are null: no usable field.
     (project / "s3.yaml").write_text(
