@@ -399,12 +399,25 @@ _STARTUP_FAILURES = [
     "pipe",
     "reader thread",
     "watcher thread",
+    "nul byte",
+    "nul byte in the program",
+    "surrogate",
+    "size out of range",
 ]
 
 
-def _fail_startup(monkeypatch, failure: str) -> list[subprocess.Popen]:
+def _fail_startup(monkeypatch, failure: str) -> tuple[list[subprocess.Popen], list[str], tuple]:
     """Make the step ``failure`` of ``start`` fail. Returns the list that
-    records each child ``start`` starts."""
+    records each child ``start`` starts, and the argv and size to start."""
+    argv, size = _SLEEPER, _SIZE
+    if failure == "nul byte":
+        argv = [*_SLEEPER[:-1], "a\0b"]  # Popen raises ValueError
+    elif failure == "nul byte in the program":
+        argv = [sys.executable + "\0"]
+    elif failure == "surrogate":
+        argv = [*_SLEEPER[:-1], "\ud800"]  # UnicodeEncodeError
+    elif failure == "size out of range":
+        size = (70000, 80)  # struct.error: the pty size is 16 bits
     children: list[subprocess.Popen] = []
     real_popen = subprocess.Popen
 
@@ -427,7 +440,7 @@ def _fail_startup(monkeypatch, failure: str) -> list[subprocess.Popen]:
         # Popen makes a pipe too; only the one after it fails.
         real_pipe = os.pipe
         monkeypatch.setattr(os, "pipe", lambda: fail() if children else real_pipe())
-    else:
+    elif failure in ("reader thread", "watcher thread"):
         real_start = threading.Thread.start
         starts: list[threading.Thread] = []
         failing_start = 1 if failure == "reader thread" else 2
@@ -439,7 +452,9 @@ def _fail_startup(monkeypatch, failure: str) -> list[subprocess.Popen]:
             real_start(thread)
 
         monkeypatch.setattr(threading.Thread, "start", start)
-    return children
+    elif failure not in _STARTUP_FAILURES:
+        raise AssertionError(failure)
+    return children, argv, size
 
 
 _SLEEPER = _python("import time; time.sleep(30)")
@@ -450,17 +465,18 @@ def test_startup_failures_warn_once_and_leave_the_menu_open(
     monkeypatch, capsys, failure: str
 ) -> None:
     monkeypatch.setattr(login_menu, "_at_exit", lambda callback: None)
-    children = _fail_startup(monkeypatch, failure)
+    children, argv, (rows, columns) = _fail_startup(monkeypatch, failure)
     keys = iter(["u", "x"])
     copies: list[str] = []
     try:
         result = login_menu.run_login_menu(
-            {"command": _SLEEPER, "id": "me@example.com"},
+            {"command": argv, "id": "me@example.com"},
             "aws-sso",
             open_login=True,
             read_key=lambda: next(keys),
             terminal_mode=Mock,
             copy=lambda value: copies.append(value) or True,
+            terminal_size=lambda: os.terminal_size((columns, rows)),
             isatty=lambda: True,
             stderr_isatty=lambda: False,
         )
@@ -472,7 +488,7 @@ def test_startup_failures_warn_once_and_leave_the_menu_open(
     assert copies == ["me@example.com"]
     warnings = [line for line in capsys.readouterr().err.splitlines() if "warn:" in line]
     assert len(warnings) == 1
-    assert warnings[0].startswith(f"warn: cannot start {sys.executable}: ")
+    assert warnings[0].startswith(f"warn: cannot start {argv[0]}: ")
 
 
 def _open_fds() -> set[int]:
@@ -484,9 +500,9 @@ def test_start_cleans_up_after_preexec_and_constructor_failures(
     monkeypatch, capsys, failure: str
 ) -> None:
     before = _open_fds()
-    children = _fail_startup(monkeypatch, failure)
+    children, argv, size = _fail_startup(monkeypatch, failure)
     try:
-        assert _start(_SLEEPER) is None
+        assert _start(argv, size=size) is None
         assert all(child.returncode is not None for child in children)
     finally:
         for child in children:
@@ -499,8 +515,24 @@ def test_start_cleans_up_after_preexec_and_constructor_failures(
         "terminal setup": "SubprocessError: ",
         "reader thread": "RuntimeError: can't start new thread",
         "watcher thread": "RuntimeError: can't start new thread",
+        "nul byte": "ValueError: embedded null byte",
+        "nul byte in the program": "ValueError: embedded null byte",
+        "surrogate": "UnicodeEncodeError: ",
+        "size out of range": "error: ",
     }.get(failure, f"OSError: {failure} failed")
     assert own_error in capsys.readouterr().err
+
+
+def test_an_interrupted_start_closes_the_pty_and_raises(monkeypatch, capsys) -> None:
+    def interrupt(*args) -> None:
+        raise KeyboardInterrupt
+
+    before = _open_fds()
+    monkeypatch.setattr(login_command, "_set_window_size", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        _start(_SLEEPER)
+    assert _open_fds() <= before
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize("argv", [["/"], ["/dev/null"]], ids=["directory", "not-executable"])

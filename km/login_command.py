@@ -176,8 +176,11 @@ def start(
     columns); see the module docstring.
 
     Returns None, after one warning line that names the program, when the
-    program cannot start (for example, it is not installed) or km cannot
-    set up its pty, the child's terminal or a thread.
+    program cannot start (for example, it is not installed or an argument
+    holds a NUL byte) or km cannot set up its pty, the child's terminal or
+    a thread. Any ``Exception`` before the command runs counts: a fixed
+    list of error types missed some. Another error (``KeyboardInterrupt``)
+    is raised, after the pty is closed.
     """
     try:
         master, slave = pty.openpty()
@@ -200,12 +203,15 @@ def start(
             )
         finally:
             os.close(slave)
-    except (OSError, subprocess.SubprocessError) as err:
+    except BaseException as err:
         os.close(master)
+        if not isinstance(err, Exception):
+            raise
         return _cannot_start(argv, err)
     try:
+        # A failed constructor ends the child and closes ``master`` itself.
         return LoginCommand(process, master, on_exit=on_exit, on_output=on_output)
-    except (OSError, RuntimeError) as err:  # no pipe or no thread
+    except Exception as err:  # noqa: BLE001 (no pipe or no thread, say)
         return _cannot_start(argv, err)
 
 
