@@ -162,27 +162,39 @@ def start(
     columns); see the module docstring.
 
     Returns None, after one warning line that names the program, when the
-    program cannot start (for example, it is not installed).
+    program cannot start (for example, it is not installed) or km cannot
+    set up its pty, the child's terminal or a thread.
     """
-    master, slave = pty.openpty()
     try:
-        # A new pty is 0 rows by 0 columns.
-        _set_window_size(master, *size)
-        # ``os.login_tty`` makes a new session with the pty as its
-        # controlling terminal and puts the pty on 0, 1 and 2. Its setsid
-        # would fail after ``start_new_session=True``, so that is not set.
-        process = subprocess.Popen(  # noqa: S603
-            argv,
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-            preexec_fn=lambda: os.login_tty(slave),
-        )
+        master, slave = pty.openpty()
     except OSError as err:
+        return _cannot_start(argv, err)
+    try:
+        try:
+            # A new pty is 0 rows by 0 columns.
+            _set_window_size(master, *size)
+            # ``os.login_tty`` makes a new session with the pty as its
+            # controlling terminal and puts the pty on 0, 1 and 2. Its setsid
+            # would fail after ``start_new_session=True``, so that is not set.
+            # When it fails, Popen raises SubprocessError.
+            process = subprocess.Popen(  # noqa: S603
+                argv,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                preexec_fn=lambda: os.login_tty(slave),
+            )
+        finally:
+            os.close(slave)
+    except (OSError, subprocess.SubprocessError) as err:
         os.close(master)
-        sys.stderr.write(f"warn: cannot start {argv[0]}: {describe_error(err)}\n")
-        sys.stderr.flush()
-        return None
-    finally:
-        os.close(slave)
-    return LoginCommand(process, master, on_exit=on_exit, on_output=on_output)
+        return _cannot_start(argv, err)
+    try:
+        return LoginCommand(process, master, on_exit=on_exit, on_output=on_output)
+    except (OSError, RuntimeError) as err:  # no pipe or no thread
+        return _cannot_start(argv, err)
+
+
+def _cannot_start(argv: list[str], err: Exception) -> None:
+    sys.stderr.write(f"warn: cannot start {argv[0]}: {describe_error(err)}\n")
+    sys.stderr.flush()

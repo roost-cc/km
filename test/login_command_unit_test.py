@@ -11,7 +11,7 @@ import threading
 
 import pytest
 
-from km import login_command
+from km import login_command, login_menu
 
 # Long enough for a child to start and exit on a loaded machine.
 _WAIT = 10.0
@@ -341,6 +341,89 @@ def test_stop_closes_descriptors_after_late_reader(monkeypatch) -> None:
         release.set()
         process.end()
         os.close(slave)
+
+
+# Each step of ``start`` that can fail before the command runs.
+_STARTUP_FAILURES = [
+    "pty",
+    "window size",
+    "terminal setup",
+    "pipe",
+    "reader thread",
+    "watcher thread",
+]
+
+
+def _fail_startup(monkeypatch, failure: str) -> list[subprocess.Popen]:
+    """Make the step ``failure`` of ``start`` fail. Returns the list that
+    records each child ``start`` starts."""
+    children: list[subprocess.Popen] = []
+    real_popen = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        children.append(real_popen(*args, **kwargs))
+        return children[-1]
+
+    def fail(*args) -> None:
+        raise OSError(f"{failure} failed")
+
+    monkeypatch.setattr(login_command.subprocess, "Popen", popen)
+    if failure == "pty":
+        monkeypatch.setattr(login_command.pty, "openpty", fail)
+    elif failure == "window size":
+        monkeypatch.setattr(login_command, "_set_window_size", fail)
+    elif failure == "terminal setup":
+        # The forked child calls it, so Popen raises SubprocessError.
+        monkeypatch.setattr(os, "login_tty", fail)
+    elif failure == "pipe":
+        # Popen makes a pipe too; only the one after it fails.
+        real_pipe = os.pipe
+        monkeypatch.setattr(os, "pipe", lambda: fail() if children else real_pipe())
+    else:
+        real_start = threading.Thread.start
+        starts: list[threading.Thread] = []
+        failing_start = 1 if failure == "reader thread" else 2
+
+        def start(thread: threading.Thread) -> None:
+            starts.append(thread)
+            if len(starts) == failing_start:
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+
+        monkeypatch.setattr(threading.Thread, "start", start)
+    return children
+
+
+_SLEEPER = _python("import time; time.sleep(30)")
+
+
+@pytest.mark.parametrize("failure", _STARTUP_FAILURES)
+def test_startup_failures_warn_once_and_leave_the_menu_open(
+    monkeypatch, capsys, failure: str
+) -> None:
+    monkeypatch.setattr(login_menu, "_at_exit", lambda callback: None)
+    children = _fail_startup(monkeypatch, failure)
+    keys = iter(["u", "x"])
+    copies: list[str] = []
+    try:
+        result = login_menu.run_login_menu(
+            {"command": _SLEEPER, "id": "me@example.com"},
+            "aws-sso",
+            open_login=True,
+            read_key=lambda: next(keys),
+            copy=lambda value: copies.append(value) or True,
+            isatty=lambda: True,
+            stderr_isatty=lambda: False,
+        )
+    finally:
+        for child in children:
+            child.kill()
+            child.wait()
+    assert result is login_menu.MenuExit.DONE
+    assert copies == ["me@example.com"]
+    warnings = [line for line in capsys.readouterr().err.splitlines() if "warn:" in line]
+    assert len(warnings) == 1
+    assert warnings[0].startswith(f"warn: cannot start {sys.executable}: ")
 
 
 @pytest.mark.parametrize("argv", [["/"], ["/dev/null"]], ids=["directory", "not-executable"])
