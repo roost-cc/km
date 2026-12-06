@@ -108,6 +108,53 @@ def test_ctrl_c_sent_to_the_pty_interrupts_the_child() -> None:
     assert on_exit.codes == [-signal.SIGINT]
 
 
+def test_ctrl_d_sends_eof_to_child() -> None:
+    assert _typed(b"\x04", "import os; print('read', os.read(0, 10))") == b"read b''\r\n"
+
+
+# Prints "ready" once its terminal is set up, then the length of the line
+# typed to it, never the line.
+_PROMPT = (
+    "import sys, termios\n"
+    "if sys.argv[1] == 'off':\n"
+    "    attrs = termios.tcgetattr(0)\n"
+    "    attrs[3] &= ~termios.ECHO\n"
+    "    termios.tcsetattr(0, termios.TCSANOW, attrs)\n"
+    "print('ready', flush=True)\n"
+    "print(len(sys.stdin.readline()))\n"
+)
+
+
+@pytest.mark.parametrize(("echo", "output"), [("on", b"secret\r\n7\r\n"), ("off", b"7\r\n")])
+def test_password_prompt_suppresses_echo(echo: str, output: bytes) -> None:
+    assert _typed(b"secret\n", _PROMPT, echo) == b"ready\r\n" + output
+
+
+def _typed(keys: bytes, code: str, *args: str) -> bytes:
+    """Run ``code`` with ``args``, ``send`` it ``keys`` once it has printed
+    "ready" (or at once when it prints nothing first), and return its
+    output, read to end-of-file."""
+    ready = threading.Event()
+    chunks: list[bytes] = []
+
+    def on_output(data: bytes) -> None:
+        chunks.append(data)
+        if b"ready" in b"".join(chunks):
+            ready.set()
+
+    command = _start([*_python(code), *args], on_output=on_output)
+    assert command is not None
+    try:
+        if "ready" in code:
+            assert ready.wait(_WAIT)
+        assert command.send(keys)
+        command._reader.join(_WAIT)
+        assert not command._reader.is_alive()
+    finally:
+        command.stop()
+    return b"".join(chunks)
+
+
 def test_send_after_the_child_exited_returns_false() -> None:
     on_exit = _Exits()
     command = _start(_python("pass"), on_exit)
