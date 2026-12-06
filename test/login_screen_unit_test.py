@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
 import threading
 
@@ -113,6 +114,44 @@ def test_resize_sets_the_region_and_redraws(screen, columns: int, lines: int, la
     screen.resize()
     assert screen.term.take() == _resize(last) + _menu_at(last + 1, "username copied")
     assert screen.term.resizes == [(last, columns)]
+
+
+def _drawn_rows(data: bytes) -> list[int]:
+    return [int(row) for row in re.findall(rb"\x1b\[(\d+);1H", data)]
+
+
+@pytest.mark.parametrize(
+    ("lines", "shown"), [(8, 5), (7, 5), (6, 4), (4, 2), (3, 1), (2, 0), (1, 0)]
+)
+@pytest.mark.parametrize("redraw", ["resize", "set_menu"])
+def test_resize_below_minimum_keeps_menu_accessible(
+    screen, lines: int, shown: int, redraw: str
+) -> None:
+    """After a resize to any size, the region is one a terminal takes
+    (2 rows or more, or the full screen) and every menu row drawn is on
+    the screen, with the status line on the bottom row."""
+    screen.open()
+    screen.term.take()
+    screen.term.size = os.terminal_size((80, lines))
+    if redraw == "resize":
+        screen.resize()
+    else:
+        screen.set_menu(MENU)
+    screen.status("username copied")
+    data = screen.term.take()
+    region = re.findall(rb"\x1b\[(?:1;(\d+))?r", data)[-1]
+    assert b"\x1b[0A" not in data  # it would move the cursor up one row
+    menu_rows = _drawn_rows(data)
+    assert all(1 <= row <= lines for row in menu_rows)
+    if shown:
+        assert 2 <= int(region) == lines - shown
+        # The redraw's rows, then the status line's.
+        assert len(menu_rows) == shown + 1
+        assert menu_rows[shown - 1] == menu_rows[-1] == lines
+        assert data.endswith(_row(lines, "username copied"))
+    else:
+        assert region == b""  # the full screen
+        assert menu_rows == []
 
 
 def test_set_menu_redraws_like_a_resize() -> None:

@@ -30,6 +30,8 @@ _RESET_ATTRIBUTES = b"\x1b[m"
 _FULL_REGION = b"\x1b[r"
 # The fewest rows the output region may have.
 _MIN_REGION_ROWS = 3
+# The fewest rows a terminal takes as a scroll region.
+_MIN_SCROLL_ROWS = 2
 
 
 def _menu_rows(menu_lines: list[str]) -> int:
@@ -75,12 +77,21 @@ class Screen:
         self._status = ""
         self._open = False
         self._last = 0  # the region's last row
+        self._shown = 0  # the menu rows on the terminal, below the region
         self._cols = 0
 
     def _layout(self) -> None:
+        # A terminal resized too small for the menu rows keeps a region of
+        # ``_MIN_SCROLL_ROWS`` and shows the last menu rows that fit below
+        # it: the status line first, then the menu's last lines. With no
+        # room for one, the region is the full screen.
         size = self._terminal_size()
-        self._last = max(size.lines - _menu_rows(self._menu_lines), 1)
+        self._last = max(size.lines - _menu_rows(self._menu_lines), _MIN_SCROLL_ROWS)
+        self._shown = max(size.lines - self._last, 0)
         self._cols = size.columns
+
+    def _set_region(self) -> bytes:
+        return _region(self._last) if self._shown else _FULL_REGION
 
     def _row(self, row: int, text: str) -> bytes:
         return (
@@ -93,7 +104,7 @@ class Screen:
         )
 
     def _menu(self) -> bytes:
-        lines = [*self._menu_lines, self._status]
+        lines = [*self._menu_lines, self._status][-self._shown :] if self._shown else []
         return b"".join(self._row(self._last + 1 + i, line) for i, line in enumerate(lines))
 
     def open(self) -> tuple[int, int]:
@@ -115,7 +126,7 @@ class Screen:
                 self._layout()
                 self._write(
                     b"\n" * _menu_rows(self._menu_lines)
-                    + _region(self._last)
+                    + self._set_region()
                     + self._menu()
                     + _move(self._last)
                 )
@@ -135,8 +146,9 @@ class Screen:
         """Replace the status line with ``line``."""
         with self._lock:
             self._status = line
-            if self._open:
-                self._write(self._row(self._last + 1 + len(self._menu_lines), line))
+            if self._open and self._shown:
+                # The status line is the last of the menu rows.
+                self._write(self._row(self._last + self._shown, line))
 
     def resize(self) -> None:
         """Set the region for the terminal's size, redraw the menu rows and
@@ -155,7 +167,7 @@ class Screen:
             if not self._open:
                 return
             self._layout()
-            menu_rows = _menu_rows(self._menu_lines)
+            shown = self._shown
             # Setting a region moves the cursor home, so each one is wrapped
             # in save and restore. Over the full screen, ``ESC D`` (index:
             # down one row, scrolling at the bottom, same column) once per
@@ -166,10 +178,10 @@ class Screen:
                 _SAVE
                 + _FULL_REGION
                 + _RESTORE
-                + b"\x1bD" * menu_rows
-                + f"\x1b[{menu_rows}A".encode()
+                + b"\x1bD" * shown
+                + (f"\x1b[{shown}A".encode() if shown else b"")  # ESC [ 0 A moves up one
                 + _SAVE
-                + _region(self._last)
+                + self._set_region()
                 + _RESTORE
                 + _ERASE_BELOW
                 + self._menu()
