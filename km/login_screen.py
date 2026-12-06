@@ -105,10 +105,12 @@ class Screen:
         # A terminal resized too small for the menu rows keeps a region of
         # ``_MIN_SCROLL_ROWS`` and shows the last menu rows that fit below
         # it: the status line first, then the menu's last lines. With no
-        # room for one, the region is the full screen.
+        # room for one, the region is the full screen, even of one row.
         size = self._terminal_size()
-        self._last = max(size.lines - _menu_rows(self._menu_lines), _MIN_SCROLL_ROWS)
-        self._shown = max(size.lines - self._last, 0)
+        self._last = min(
+            max(size.lines - _menu_rows(self._menu_lines), _MIN_SCROLL_ROWS), size.lines
+        )
+        self._shown = size.lines - self._last
         self._cols = size.columns
 
     def _set_region(self) -> bytes:

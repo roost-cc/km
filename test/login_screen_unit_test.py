@@ -183,6 +183,8 @@ def test_resize_below_minimum_keeps_menu_accessible(
     else:
         assert region == b""  # the full screen
         assert menu_rows == []
+    # The command's pty is the region's size.
+    assert screen.term.resizes[-1] == (lines - shown, 80)
 
 
 def test_set_menu_redraws_like_a_resize() -> None:
