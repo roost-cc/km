@@ -2,32 +2,64 @@
 
 The child runs in its own session with stdin ``/dev/null``. So it has no
 controlling terminal: opening ``/dev/tty`` fails, and it cannot take keys
-from the menu that shares km's terminal. Its stdout and stderr are km's.
-A watcher thread waits for the child and reports its exit code; ``stop``
-ends a child that still runs.
+from the menu that shares km's terminal. Its stdout and stderr are the
+slave side of a pseudo-terminal (pty), so it sees a terminal and writes as
+it would to one. km reads the master side on a reader thread and passes
+each chunk, unchanged, to ``on_output``. A separate watcher thread waits
+for the child and reports its exit code, also when a grandchild (a browser,
+say) keeps the slave open. ``stop`` ends a child that still runs.
 """
 
 from __future__ import annotations
 
+import fcntl
+import os
+import pty
+import select
+import struct
 import subprocess
 import sys
+import termios
 import threading
 from collections.abc import Callable
 
 from km.errors import describe_error
 
-# How long ``stop`` waits after SIGTERM before it sends SIGKILL.
+# How long ``stop`` waits after SIGTERM before it sends SIGKILL, and how
+# long it waits for the reader thread to end.
 _STOP_TIMEOUT = 2.0
+# The most bytes the reader thread passes to ``on_output`` at once.
+_READ_SIZE = 4096
+
+
+def _set_window_size(fd: int, rows: int, cols: int) -> None:
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
 
 class LoginCommand:
-    """A started login command. ``on_exit(returncode)`` runs on the watcher
-    thread when the child exits, unless ``stop`` ended it."""
+    """A started login command on the pty whose master is ``master``.
 
-    def __init__(self, process: subprocess.Popen, on_exit: Callable[[int], None]) -> None:
+    ``on_exit(returncode)`` runs on the watcher thread when the child exits,
+    unless ``stop`` ended it. ``on_output(data)`` runs on the reader thread
+    for each chunk the child writes. Only ``stop`` closes ``master``.
+    """
+
+    def __init__(
+        self,
+        process: subprocess.Popen,
+        master: int,
+        *,
+        on_exit: Callable[[int], None],
+        on_output: Callable[[bytes], None],
+    ) -> None:
         self._process = process
+        self._master = master
         self._on_exit = on_exit
+        self._on_output = on_output
         self._stopped = False
+        self._stop_read, self._stop_write = os.pipe()
+        self._reader = threading.Thread(target=self._read, daemon=True)
+        self._reader.start()
         threading.Thread(target=self._watch, daemon=True).start()
 
     def _watch(self) -> None:
@@ -35,32 +67,74 @@ class LoginCommand:
         if not self._stopped:
             self._on_exit(returncode)
 
+    def _read(self) -> None:
+        # Ends on end-of-file, on OSError (Linux reports EIO when the last
+        # slave closes) or when ``stop`` writes to the stop pipe.
+        while True:
+            ready, _, _ = select.select([self._master, self._stop_read], [], [])
+            if self._stop_read in ready:
+                return
+            try:
+                data = os.read(self._master, _READ_SIZE)
+            except OSError:
+                return
+            if not data:
+                return
+            self._on_output(data)
+
+    def resize(self, rows: int, cols: int) -> None:
+        """Set the pty's window size to ``rows`` by ``cols``."""
+        _set_window_size(self._master, rows, cols)
+
     def stop(self) -> None:
-        """End the child: SIGTERM, then SIGKILL after ``_STOP_TIMEOUT``
-        seconds. A child that has exited already is left as it is."""
+        """Stop the reader thread, then end the child: SIGTERM, then SIGKILL
+        after ``_STOP_TIMEOUT`` seconds. A child that has exited already is
+        left as it is. The master and the stop pipe are closed only after the
+        reader thread has ended, so it never reads a closed descriptor."""
         self._stopped = True
-        if self._process.poll() is not None:
-            return
-        self._process.terminate()
-        try:
-            self._process.wait(timeout=_STOP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            self._process.kill()
-            self._process.wait()
+        os.write(self._stop_write, b"\0")
+        self._reader.join(_STOP_TIMEOUT)
+        if self._process.poll() is None:
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=_STOP_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+                self._process.wait()
+        if not self._reader.is_alive():
+            for fd in (self._master, self._stop_read, self._stop_write):
+                os.close(fd)
 
 
-def start(argv: list[str], on_exit: Callable[[int], None]) -> LoginCommand | None:
-    """Start ``argv`` as a child process (see the module docstring).
+def start(
+    argv: list[str],
+    *,
+    on_exit: Callable[[int], None],
+    on_output: Callable[[bytes], None],
+    size: tuple[int, int],
+) -> LoginCommand | None:
+    """Start ``argv`` as a child process on a new pty of ``size`` (rows,
+    columns); see the module docstring.
 
     Returns None, after one warning line that names the program, when the
     program cannot start (for example, it is not installed).
     """
+    master, slave = pty.openpty()
     try:
+        # A new pty is 0 rows by 0 columns.
+        _set_window_size(master, *size)
         process = subprocess.Popen(  # noqa: S603
-            argv, stdin=subprocess.DEVNULL, start_new_session=True
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=slave,
+            stderr=slave,
+            start_new_session=True,
         )
     except OSError as err:
+        os.close(master)
         sys.stderr.write(f"warn: cannot start {argv[0]}: {describe_error(err)}\n")
         sys.stderr.flush()
         return None
-    return LoginCommand(process, on_exit)
+    finally:
+        os.close(slave)
+    return LoginCommand(process, master, on_exit=on_exit, on_output=on_output)

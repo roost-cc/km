@@ -415,8 +415,11 @@ With `url`, `km login` opens the page in the browser. With `command`,
 it starts the program as a child process and shows the menu at once,
 without waiting for the program. The program runs in its own session
 with stdin `/dev/null` and no controlling terminal, so it cannot read
-keys from the terminal: every key goes to the menu. Its output goes to
-the terminal, mixed with the menu lines. When the program exits, km
+keys from the terminal: every key goes to the menu. Its stdout and
+stderr are a pseudo-terminal of the terminal's size, so it writes as it
+would to a terminal (colours included). km copies that output to its
+own stdout unchanged, mixed with the menu lines. When the program
+exits, km
 prints one line with its exit code (`aws exited with code 0`) and the
 menu stays open. When the operator leaves the menu while the program
 runs, km stops it (SIGTERM, then SIGKILL after 2 seconds). If the

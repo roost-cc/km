@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import pty
+import signal
 import subprocess
 import sys
 import threading
@@ -12,6 +15,7 @@ from km import login_command
 
 # Long enough for a child to start and exit on a loaded machine.
 _WAIT = 10.0
+_SIZE = (24, 80)
 
 
 class _Exits:
@@ -26,16 +30,47 @@ class _Exits:
         self.called.set()
 
 
+class _Output:
+    """An ``on_output`` that records each chunk."""
+
+    def __init__(self) -> None:
+        self.chunks: list[bytes] = []
+
+    def __call__(self, data: bytes) -> None:
+        self.chunks.append(data)
+
+
 def _python(code: str) -> list[str]:
     return [sys.executable, "-c", code]
 
 
+def _start(argv: list[str], on_exit=None, on_output=None, size=_SIZE):
+    return login_command.start(
+        argv,
+        on_exit=on_exit or _Exits(),
+        on_output=on_output or _Output(),
+        size=size,
+    )
+
+
 def _exit_code(code: str) -> int:
     on_exit = _Exits()
-    command = login_command.start(_python(code), on_exit)
+    command = _start(_python(code), on_exit)
     assert command is not None
     assert on_exit.called.wait(_WAIT)
+    command.stop()
     return on_exit.codes[0]
+
+
+def _output(code: str, size=_SIZE) -> bytes:
+    """Run ``code`` to its end and return its output, read to end-of-file."""
+    on_output = _Output()
+    command = _start(_python(code), on_output=on_output, size=size)
+    assert command is not None
+    command._reader.join(_WAIT)
+    assert not command._reader.is_alive()
+    command.stop()
+    return b"".join(on_output.chunks)
 
 
 def test_an_exiting_child_reports_its_exit_code() -> None:
@@ -52,19 +87,73 @@ def test_the_child_is_a_session_leader_without_a_terminal() -> None:
     assert _exit_code("import sys\ntry:\n open('/dev/tty')\nexcept OSError:\n sys.exit(7)") == 7
 
 
+def test_stdout_and_stderr_are_a_terminal_and_stdin_is_not() -> None:
+    assert _exit_code("import os, sys; sys.exit(0 if os.isatty(1) and os.isatty(2) else 1)") == 0
+    assert _exit_code("import os, sys; sys.exit(1 if os.isatty(0) else 0)") == 0
+
+
+def test_output_reaches_on_output_unchanged() -> None:
+    # The pty maps "\n" to "\r\n"; km passes the bytes on as they come.
+    assert _output("print('hello')") == b"hello\r\n"
+    assert _output("import sys; sys.stderr.write('\\x1b[31mred\\x1b[0m')") == (
+        b"\x1b[31mred\x1b[0m"
+    )
+
+
+def test_the_window_size_is_the_given_size() -> None:
+    assert _output("import os; print(*os.get_terminal_size(1))", size=(24, 80)) == b"80 24\r\n"
+    assert _output("import os; print(*os.get_terminal_size(1))", size=(10, 33)) == b"33 10\r\n"
+
+
+def test_resize_sets_the_window_size() -> None:
+    command = _start(_python("import time; time.sleep(60)"))
+    assert command is not None
+    command.resize(30, 100)
+    # The master and the slave share one window size.
+    assert os.get_terminal_size(command._master) == os.terminal_size((100, 30))
+    command.stop()
+
+
+def test_a_grandchild_on_the_slave_neither_delays_the_exit_nor_holds_the_reader() -> None:
+    on_exit = _Exits()
+    command = _start(["sh", "-c", "sleep 30 & exit 0"], on_exit)
+    assert command is not None
+    try:
+        assert on_exit.called.wait(_WAIT)
+        assert on_exit.codes == [0]
+        # The sleep keeps the slave open, so the output has not ended.
+        assert command._reader.is_alive()
+        command.stop()
+        assert not command._reader.is_alive()
+    finally:
+        # The sleep is in the child's process group, which has the child's id.
+        os.killpg(command._process.pid, signal.SIGTERM)
+
+
+def test_stop_closes_the_master() -> None:
+    command = _start(_python("import time; time.sleep(60)"))
+    assert command is not None
+    master = command._master
+    os.fstat(master)
+    command.stop()
+    with pytest.raises(OSError):
+        os.fstat(master)
+
+
 def test_stop_ends_a_running_child_and_reports_nothing() -> None:
     on_exit = _Exits()
-    command = login_command.start(_python("import time; time.sleep(60)"), on_exit)
+    command = _start(_python("import time; time.sleep(60)"), on_exit)
     assert command is not None
     command.stop()
     assert command._process.returncode is not None
+    assert not command._reader.is_alive()
     assert not on_exit.called.wait(0.2)
     assert on_exit.codes == []
 
 
-def test_stop_after_the_child_exited_does_nothing() -> None:
+def test_stop_after_the_child_exited_does_nothing_to_it() -> None:
     on_exit = _Exits()
-    command = login_command.start(_python("pass"), on_exit)
+    command = _start(_python("pass"), on_exit)
     assert command is not None
     assert on_exit.called.wait(_WAIT)
     command.stop()
@@ -73,7 +162,7 @@ def test_stop_after_the_child_exited_does_nothing() -> None:
 
 def test_a_missing_program_warns_once_and_returns_none(capsys) -> None:
     on_exit = _Exits()
-    assert login_command.start(["km-no-such-program", "--flag"], on_exit) is None
+    assert _start(["km-no-such-program", "--flag"], on_exit) is None
     err = capsys.readouterr().err
     assert err.startswith("warn: cannot start km-no-such-program: FileNotFoundError: ")
     assert err.count("\n") == 1
@@ -108,7 +197,11 @@ class _StubbornProcess:
 def test_stop_kills_a_child_that_ignores_sigterm() -> None:
     process = _StubbornProcess()
     on_exit = _Exits()
-    command = login_command.LoginCommand(process, on_exit)  # type: ignore[arg-type]
+    master, slave = pty.openpty()
+    os.close(slave)
+    command = login_command.LoginCommand(  # type: ignore[arg-type]
+        process, master, on_exit=on_exit, on_output=_Output()
+    )
     command.stop()
     assert process.signals == ["TERM", "KILL"]
     assert not on_exit.called.wait(0.2)
@@ -116,5 +209,5 @@ def test_stop_kills_a_child_that_ignores_sigterm() -> None:
 
 @pytest.mark.parametrize("argv", [["/"], ["/dev/null"]], ids=["directory", "not-executable"])
 def test_a_program_that_cannot_run_warns(capsys, argv: list[str]) -> None:
-    assert login_command.start(argv, _Exits()) is None
+    assert _start(argv) is None
     assert capsys.readouterr().err.startswith(f"warn: cannot start {argv[0]}: ")

@@ -11,6 +11,7 @@ from __future__ import annotations
 import enum
 import os
 import select
+import shutil
 import sys
 import termios
 import threading
@@ -86,6 +87,12 @@ def _say(line: str) -> None:
     sys.stderr.flush()
 
 
+def _write_output(data: bytes) -> None:
+    """Copy a chunk of the login command's output to stdout, unchanged."""
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+
+
 def run_login_menu(
     login: dict,
     label: str,
@@ -95,9 +102,8 @@ def run_login_menu(
     read_key: Callable[[], str] = read_key,
     copy: Callable[[str], bool] = clipboard.copy,
     open_url: Callable[[str], bool] = browser.open_url,
-    start_command: Callable[
-        [list[str], Callable[[int], None]], login_command.LoginCommand | None
-    ] = login_command.start,
+    start_command: Callable[..., login_command.LoginCommand | None] = login_command.start,
+    terminal_size: Callable[[], os.terminal_size] = shutil.get_terminal_size,
     now: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     isatty: Callable[[], bool] = lambda: sys.stdin.isatty(),
@@ -105,8 +111,9 @@ def run_login_menu(
     """Open the login's ``url`` or start its ``command``, then copy fields
     on keypress until an exit key. ``open_login`` False does neither.
 
-    The command runs beside the menu (``km.login_command``): its exit code
-    is one status line and the menu stays open. The menu stops it on every
+    The command runs beside the menu (``km.login_command``) on a pty of the
+    terminal's size, and its output goes to stdout: its exit code is one
+    status line and the menu stays open. The menu stops it on every
     exit path. Raises ``NotATTY`` before doing anything when stdin is not a
     terminal. Each key overwrites the clipboard, and the clipboard is
     cleared when the km process exits (see ``clear_clipboard_at_exit``), so
@@ -119,7 +126,13 @@ def run_login_menu(
     command = None
     if open_login and "command" in login:
         argv = login["command"]
-        command = start_command(argv, lambda code: _say(f"{argv[0]} exited with code {code}"))
+        size = terminal_size()
+        command = start_command(
+            argv,
+            on_exit=lambda code: _say(f"{argv[0]} exited with code {code}"),
+            on_output=_write_output,
+            size=(size.lines, size.columns),
+        )
     elif open_login:
         open_url(login["url"])
 

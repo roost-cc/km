@@ -228,17 +228,22 @@ class _Command:
 
 
 class _Starter:
-    """A fake ``start_command``: records each argv and the ``on_exit`` it
-    got, and returns ``command`` (a :class:`_Command` by default)."""
+    """A fake ``start_command``: records each argv and the ``on_exit``,
+    ``on_output`` and ``size`` it got, and returns ``command`` (a
+    :class:`_Command` by default)."""
 
     def __init__(self, command: _Command | None = None, *, fails: bool = False) -> None:
         self.command = None if fails else command or _Command()
         self.argvs: list[list[str]] = []
         self.on_exit = None
+        self.on_output = None
+        self.size = None
 
-    def __call__(self, argv, on_exit):
+    def __call__(self, argv, *, on_exit, on_output, size):
         self.argvs.append(argv)
         self.on_exit = on_exit
+        self.on_output = on_output
+        self.size = size
         return self.command
 
 
@@ -265,6 +270,25 @@ def test_command_exit_prints_its_code_and_the_menu_stays(capsys) -> None:
     assert result is MenuExit.DONE
     assert clip.copies == ["me@example.com"]
     assert capsys.readouterr().err.endswith("aws exited with code 3\nusername copied\n")
+
+
+def test_command_output_goes_to_stdout_and_its_pty_has_the_terminal_size(capsysbinary) -> None:
+    starter = _Starter()
+
+    def keys():
+        starter.on_output(b"abc\x1b[0m\r\n")  # the reader thread passes a chunk on
+        yield "x"
+
+    _menu(
+        keys(),
+        account=COMMAND_LOGIN,
+        start_command=starter,
+        terminal_size=lambda: os.terminal_size((100, 30)),
+    )
+    assert starter.size == (30, 100)
+    out, err = capsysbinary.readouterr()
+    assert out == b"abc\x1b[0m\r\n"
+    assert b"abc" not in err
 
 
 @pytest.mark.parametrize(("key", "expected"), [("x", MenuExit.DONE), ("\x03", MenuExit.ABORT)])
