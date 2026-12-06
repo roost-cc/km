@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -181,6 +182,7 @@ def test_login_menu_never_prints_a_value_that_failed_to_copy(
             *args,
             **kwargs,
             read_key=lambda: next(keys),
+            terminal_mode=Mock,
             copy=lambda v: False,
             open_url=lambda u: opened.append(u) or True,
             isatty=lambda: True,

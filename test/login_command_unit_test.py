@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import threading
+from unittest.mock import Mock
 
 import pytest
 
@@ -458,6 +459,7 @@ def test_startup_failures_warn_once_and_leave_the_menu_open(
             "aws-sso",
             open_login=True,
             read_key=lambda: next(keys),
+            terminal_mode=Mock,
             copy=lambda value: copies.append(value) or True,
             isatty=lambda: True,
             stderr_isatty=lambda: False,

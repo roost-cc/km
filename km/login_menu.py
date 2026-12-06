@@ -19,6 +19,7 @@ import time
 import tty
 from atexit import register as _at_exit
 from collections.abc import Callable
+from copy import deepcopy
 
 from km import browser, clipboard, login_command, login_screen, otp
 from km.errors import describe_error
@@ -72,13 +73,7 @@ def read_key(fd: int | None = None) -> str:
         fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     try:
-        # cbreak by hand: tty.setcbreak applies it with TCSAFLUSH, which
-        # would discard a key typed ahead of this read.
-        attrs = termios.tcgetattr(fd)
-        attrs[tty.LFLAG] &= ~(termios.ICANON | termios.ECHO | termios.ISIG)
-        attrs[tty.CC][termios.VMIN] = 1
-        attrs[tty.CC][termios.VTIME] = 0
-        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        termios.tcsetattr(fd, termios.TCSANOW, _key_attrs(saved, signals=False))
         data = _pending.pop(fd, b"") or os.read(fd, 1)
         if data == b"\x1b" and select.select([fd], [], [], _ESC_SEQ_TIMEOUT)[0]:
             data += os.read(fd, 16)
@@ -89,6 +84,40 @@ def read_key(fd: int | None = None) -> str:
     if not data:
         return "\x04"
     return data.decode("utf-8", errors="replace")
+
+
+def _key_attrs(attrs: list, *, signals: bool) -> list:
+    """``attrs`` (from ``termios.tcgetattr``) in cbreak mode: no echo, no
+    line mode, one byte per read; with ``signals`` False, also no signal
+    keys (Ctrl-C reads as a byte). Set with TCSANOW: ``tty.setcbreak``
+    uses TCSAFLUSH, which would discard a key typed ahead."""
+    attrs = deepcopy(attrs)
+    attrs[tty.LFLAG] &= ~(termios.ICANON | termios.ECHO | (0 if signals else termios.ISIG))
+    attrs[tty.CC][termios.VMIN] = 1
+    attrs[tty.CC][termios.VTIME] = 0
+    return attrs
+
+
+class TerminalMode:
+    """Holds km's terminal (default stdin) in cbreak mode while the menu
+    runs, so a key that arrives between two ``read_key`` calls is neither
+    echoed nor kept for a line. ``typing(True)`` also turns the signal
+    keys off, so Ctrl-C and Ctrl-D typed to a login command reach it as
+    bytes and never stop km. ``restore`` puts the earlier mode back."""
+
+    def __init__(self, fd: int | None = None) -> None:
+        self._fd = sys.stdin.fileno() if fd is None else fd
+        self._saved = termios.tcgetattr(self._fd)
+        self._typing: bool | None = None
+        self.typing(False)
+
+    def typing(self, on: bool) -> None:
+        if on != self._typing:
+            termios.tcsetattr(self._fd, termios.TCSANOW, _key_attrs(self._saved, signals=not on))
+            self._typing = on
+
+    def restore(self) -> None:
+        termios.tcsetattr(self._fd, termios.TCSADRAIN, self._saved)
 
 
 # Per terminal, a byte ``read_key`` read that starts the next key: a byte
@@ -175,6 +204,7 @@ def run_login_menu(
     open_login: bool,
     exit_label: str = "exit",
     read_key: Callable[[], str] = read_key,
+    terminal_mode: Callable[[], TerminalMode] = TerminalMode,
     copy: Callable[[str], bool] = clipboard.copy,
     open_url: Callable[[str], bool] = browser.open_url,
     start_command: Callable[..., login_command.LoginCommand | None] = login_command.start,
@@ -197,7 +227,9 @@ def run_login_menu(
     and the status line hold the bottom rows of the terminal and the
     command's output scrolls above them (``km.login_screen``) on a pty of
     the region's size. Otherwise (plain mode) the output goes to
-    stdout and each status line is a line on stderr. Raises ``NotATTY``
+    stdout and each status line is a line on stderr. km's terminal stays
+    in cbreak mode until the menu ends, with the signal keys off while
+    the keys go to the command (``TerminalMode``). Raises ``NotATTY``
     before doing anything when stdin is not a terminal. Each key overwrites
     the clipboard, and the clipboard is cleared when the km process exits
     (see ``clear_clipboard_at_exit``), so a rotation's paste-back still has
@@ -245,6 +277,7 @@ def run_login_menu(
                 command.resize(rows, cols)
 
     result = MenuExit.ABORT
+    mode = terminal_mode()
     try:
         if region:
             opening = login_screen.Screen(
@@ -291,12 +324,16 @@ def run_login_menu(
                     if command.send(key.encode()) and key not in _ENTER_KEYS:
                         continue
                     typing = False
+                    mode.typing(False)
                     say("typing ended")
                     continue
                 if key == _TYPE_KEY and command_runs:
                     typing = True
+                    mode.typing(True)
                     say(f"typing to {argv[0]}; Enter ends")
                     continue
+                # The command's exit (``on_exit``) may have ended the typing.
+                mode.typing(False)
             if key in _DONE_KEYS:
                 result = MenuExit.DONE
                 break
@@ -333,8 +370,11 @@ def run_login_menu(
             if command is not None:
                 command.stop()
         finally:
-            if screen is not None:
-                screen.close()
+            try:
+                if screen is not None:
+                    screen.close()
+            finally:
+                mode.restore()
     return result
 
 

@@ -5,14 +5,17 @@ from __future__ import annotations
 import argparse
 import base64
 import fcntl
+import functools
 import io
 import os
+import select
 import signal
 import struct
 import sys
 import termios
 import threading
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -79,6 +82,7 @@ def _menu(
     time_it = iter(times)
     opened = _Recorder()
     sleep = _Recorder()
+    kw.setdefault("terminal_mode", Mock)  # the keys come from ``keys``, not a terminal
     result = run_login_menu(
         account,
         "aws-sso",
@@ -180,6 +184,7 @@ def test_keyboard_interrupt_is_abort() -> None:
         "aws-sso",
         open_login=False,
         read_key=interrupt,
+        terminal_mode=Mock,
         isatty=lambda: True,
     )
     assert result is MenuExit.ABORT
@@ -331,6 +336,7 @@ def test_keyboard_interrupt_stops_the_command() -> None:
         "aws-sso",
         open_login=True,
         read_key=interrupt,
+        terminal_mode=Mock,
         start_command=starter,
         isatty=lambda: True,
         stderr_isatty=lambda: False,
@@ -856,6 +862,71 @@ def pty_pair():
     os.close(slave)
 
 
+_QUIET = termios.ECHO | termios.ICANON
+
+
+@pytest.mark.parametrize("end", ["x", "interrupt", "error"])
+def test_typing_mode_keeps_km_terminal_quiet_between_reads(pty_pair, end: str) -> None:
+    """With a real pty as km's terminal, each next key arrives while km
+    handles the one before. ECHO and ICANON stay off while the menu runs,
+    ISIG too from ``i`` to Enter, nothing is echoed, and the earlier mode
+    comes back on every exit path."""
+    master, slave = pty_pair
+    before = termios.tcgetattr(slave)
+    modes: list[tuple[str, int]] = []
+    echoed: list[bytes] = []
+    later = [b"\x03", b"\x04", b"\r", b"u", end.encode()]
+
+    def next_key_arrives(what: str) -> None:
+        modes.append((what, termios.tcgetattr(slave)[3] & (_QUIET | termios.ISIG)))
+        os.write(master, later.pop(0))
+        if select.select([master], [], [], 0.05)[0]:
+            echoed.append(os.read(master, 100))
+
+    class Command(_Command):
+        def send(self, data: bytes) -> bool:
+            # ICRNL: the pty reads the Enter key (\r) as \n.
+            if data == b"\n" and end == "interrupt":
+                raise KeyboardInterrupt
+            if data == b"\n" and end == "error":
+                raise RuntimeError("send failed")
+            next_key_arrives(f"send {data!r}")
+            return super().send(data)
+
+    def copy(value: str) -> bool:
+        next_key_arrives("copy")
+        return True
+
+    os.write(master, b"iS")  # typed before the menu starts, so echoed
+    assert os.read(master, 100) == b"iS"
+    starter = _Starter(Command())
+    run = functools.partial(
+        run_login_menu,
+        TYPING_LOGIN,
+        "aws-sso",
+        open_login=True,
+        read_key=functools.partial(login_menu.read_key, slave),
+        terminal_mode=functools.partial(login_menu.TerminalMode, slave),
+        copy=copy,
+        start_command=starter,
+        isatty=lambda: True,
+        stderr_isatty=lambda: False,
+    )
+    if end == "error":
+        with pytest.raises(RuntimeError):
+            run()
+    else:
+        assert run() is (MenuExit.DONE if end == "x" else MenuExit.ABORT)
+    typing = [("send b'S'", 0), ("send b'\\x03'", 0), ("send b'\\x04'", 0)]
+    if end == "x":
+        assert starter.command.sent == [b"S", b"\x03", b"\x04", b"\n"]
+        assert modes == [*typing, ("send b'\\n'", 0), ("copy", termios.ISIG)]
+    else:
+        assert modes == typing
+    assert echoed == []
+    assert termios.tcgetattr(slave) == before
+
+
 def _type_later(master: int, data: bytes) -> None:
     """Send ``data`` once read_key has put the pty in cbreak, as a keypress would."""
     threading.Timer(0.1, os.write, (master, data)).start()
@@ -1004,6 +1075,7 @@ def _login_run(args, keys=("x",), *, isatty=True, clip=None, starter=None):
     rc = _login.run(
         args,
         read_key=lambda: next(it),
+        terminal_mode=Mock,
         copy=clip.copy,
         open_url=opened,
         start_command=starter or _Starter(),
