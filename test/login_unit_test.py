@@ -708,6 +708,7 @@ def menu_streams(monkeypatch):
     [
         ("pty", "pipe", "menu", (100, 12)),  # km login aws-sso > log
         ("pty", "menu", "menu", (100, 12)),
+        ("pipe", "pty", "menu", (100, 12)),  # stdout on another terminal
         ("pty", "menu", "pipe", (100, 12)),  # plain mode: stdout's size
         ("menu", "pipe", "pipe", (100, 12)),
         ("none", "none", "none", (80, 24)),
@@ -923,6 +924,11 @@ def test_typing_mode_keeps_km_terminal_quiet_between_reads(pty_pair, end: str) -
         next_key_arrives("copy")
         return True
 
+    def read_key() -> str:
+        # A key held for a line (ICANON on) is never readable: fail, not hang.
+        assert select.select([slave], [], [], 2)[0], "the next key is not readable"
+        return login_menu.read_key(slave)
+
     os.write(master, b"iS")  # typed before the menu starts, so echoed
     assert os.read(master, 100) == b"iS"
     starter = _Starter(Command())
@@ -931,7 +937,7 @@ def test_typing_mode_keeps_km_terminal_quiet_between_reads(pty_pair, end: str) -
         TYPING_LOGIN,
         "aws-sso",
         open_login=True,
-        read_key=functools.partial(login_menu.read_key, slave),
+        read_key=read_key,
         terminal_mode=functools.partial(login_menu.TerminalMode, slave),
         copy=copy,
         start_command=starter,
