@@ -63,7 +63,9 @@ def read_key(fd: int | None = None) -> str:
 
     The terminal is in cbreak mode with ISIG off only while this call reads,
     and its previous mode is restored on every exit path. EOF reads as Ctrl-D.
-    An escape sequence comes back whole, so an arrow key is not taken for Esc.
+    An escape sequence comes back whole, so an arrow key is not taken for Esc,
+    and so does a UTF-8 character, so a key typed to a login command is not
+    cut in two.
     """
     if fd is None:
         fd = sys.stdin.fileno()
@@ -79,6 +81,12 @@ def read_key(fd: int | None = None) -> str:
         data = os.read(fd, 1)
         if data == b"\x1b" and select.select([fd], [], [], _ESC_SEQ_TIMEOUT)[0]:
             data += os.read(fd, 16)
+        elif data and data[0] >= 0xC0:
+            # The lead byte of a UTF-8 character (é, say): 1 to 3 bytes follow.
+            rest = 1 + (data[0] >= 0xE0) + (data[0] >= 0xF0)
+            while rest and (more := os.read(fd, rest)):
+                data += more
+                rest -= len(more)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
     if not data:

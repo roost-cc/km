@@ -786,6 +786,15 @@ def test_read_key_returns_escape_sequence_whole(pty_pair) -> None:
     assert login_menu.read_key(slave) == "\x1b"
 
 
+@pytest.mark.parametrize("key", ["é", "€", "🔑"])
+def test_read_key_returns_a_utf8_character_whole(pty_pair, key: str) -> None:
+    # A key typed to a login command goes on as ``key.encode()``.
+    master, slave = pty_pair
+    os.write(master, key.encode() + b"p")
+    assert login_menu.read_key(slave) == key
+    assert login_menu.read_key(slave) == "p"
+
+
 def test_read_key_restores_mode_on_exception(pty_pair, monkeypatch) -> None:
     _, slave = pty_pair
     before = termios.tcgetattr(slave)
