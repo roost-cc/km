@@ -414,10 +414,22 @@ login:
 With `url`, `km login` opens the page in the browser. With `command`,
 it starts the program as a child process and shows the menu at once,
 without waiting for the program. The program runs in its own session
-with stdin `/dev/null` and no controlling terminal, so it cannot read
-keys from the terminal: every key goes to the menu. Its stdout and
-stderr are a pseudo-terminal, so it writes as it would to a terminal
-(colours included). When stderr is a terminal with at least the menu
+on a pseudo-terminal: the pseudo-terminal is its stdin, stdout, stderr
+and controlling terminal, so it writes as it would to a terminal
+(colours included), and a prompt through `/dev/tty` reads from it too.
+Every key goes to the menu until the operator presses `i` (listed as
+`i  type to the command` while the program runs). After `i`, km passes
+each key to the program, Ctrl-C and Ctrl-D included, up to and
+including Enter; then the menu takes keys again. The pseudo-terminal
+echoes the keys in the program's output, and hides them when the
+program turns echo off (a password prompt); it turns Ctrl-C into
+SIGINT and Ctrl-D into end-of-file for the program. A status line says
+when the typing starts (`typing to aws; Enter ends`) and ends. When
+the program exits, the typing ends and `i` does nothing; with the
+scroll region below, km redraws the menu without the `i` line. The
+program leads its session, so when it exits, the kernel sends SIGHUP to
+the programs it started in the background, unless they ignore SIGHUP
+or left its process group. When stderr is a terminal with at least the menu
 lines plus 4 rows, the menu lines and one status line hold the bottom
 rows. A scroll region over the rows above (the `ESC [ top ; bottom r`
 sequence of VT100 and xterm terminals, tmux included) holds the

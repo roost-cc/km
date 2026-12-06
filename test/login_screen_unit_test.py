@@ -115,6 +115,25 @@ def test_resize_sets_the_region_and_redraws(screen, columns: int, lines: int, la
     assert screen.term.resizes == [(last, columns)]
 
 
+def test_set_menu_redraws_like_a_resize() -> None:
+    term = _Terminal()
+    resizes: list[tuple[int, int]] = []
+    five = [*MENU[:3], "  i  type to the command", MENU[3]]
+    scr = Screen(
+        five,
+        write=term.write,
+        terminal_size=lambda: term.size,
+        on_resize=lambda rows, cols: resizes.append((rows, cols)),
+    )
+    assert scr.open() == (14, 80)
+    term.take()
+    scr.set_menu(MENU)
+    assert term.take() == _resize(15) + _menu_at(16)
+    assert resizes == [(15, 80)]
+    scr.close()
+    assert term.take() == b"\x1b[r\x1b[16;1H\x1b[J"
+
+
 def test_close_resets_the_region_and_erases_the_menu_rows(screen) -> None:
     screen.open()
     screen.term.take()

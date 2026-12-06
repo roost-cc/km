@@ -131,7 +131,17 @@ class Screen:
     def resize(self) -> None:
         """Set the region for the terminal's size, redraw the menu rows and
         pass the region's new size to ``on_resize``."""
+        self._redraw()
+
+    def set_menu(self, menu_lines: list[str]) -> None:
+        """Replace the menu lines, then set the region and redraw the menu
+        rows as ``resize`` does."""
+        self._redraw(menu_lines)
+
+    def _redraw(self, menu_lines: list[str] | None = None) -> None:
         with self._lock:
+            if menu_lines is not None:
+                self._menu_lines = menu_lines
             if not self._open:
                 return
             self._layout()

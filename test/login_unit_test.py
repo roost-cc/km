@@ -221,11 +221,18 @@ COMMAND_LOGIN = {"command": ["aws", "sso", "login"], "id": "me@example.com", "mf
 
 
 class _Command:
-    """A fake started command that counts ``stop`` calls and records resizes."""
+    """A fake started command that counts ``stop`` calls and records what
+    ``send`` gets and the resizes. ``send`` returns ``accepts``."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, accepts: bool = True) -> None:
         self.stops = 0
         self.resizes: list[tuple[int, int]] = []
+        self.sent: list[bytes] = []
+        self.accepts = accepts
+
+    def send(self, data: bytes) -> bool:
+        self.sent.append(data)
+        return self.accepts
 
     def resize(self, rows: int, cols: int) -> None:
         self.resizes.append((rows, cols))
@@ -261,7 +268,8 @@ def test_command_starts_and_the_menu_shows_at_once(capsys) -> None:
     assert starter.argvs == [["aws", "sso", "login"]]
     assert opened.calls == []
     assert capsys.readouterr().err == (
-        "aws-sso — press a key:\n  u  copy username\n  t  copy MFA token\n  x  exit\n"
+        "aws-sso — press a key:\n  u  copy username\n  t  copy MFA token\n"
+        "  i  type to the command\n  x  exit\n"
     )
 
 
@@ -335,20 +343,136 @@ def test_no_open_starts_no_command() -> None:
 
 def test_a_command_that_cannot_start_still_shows_the_menu(capsys) -> None:
     starter = _Starter(fails=True)
-    result, clip, _, _ = _menu(["u", "x"], account=COMMAND_LOGIN, start_command=starter)
+    result, clip, _, _ = _menu(["u", "i", "x"], account=COMMAND_LOGIN, start_command=starter)
     assert result is MenuExit.DONE
     assert clip.copies == ["me@example.com"]
-    assert capsys.readouterr().err.startswith("aws-sso — press a key:\n")
+    err = capsys.readouterr().err
+    assert err.startswith("aws-sso — press a key:\n")
+    assert "  i  " not in err
+    assert "typing" not in err
+
+
+# --- typing to the command ---------------------------------------------------
+
+TYPING_LOGIN = {**COMMAND_LOGIN, "password": "hunter2"}
+
+
+def test_typed_keys_go_to_the_command_until_enter(capsys) -> None:
+    starter = _Starter()
+    result, clip, _, _ = _menu(
+        ["i", "a", "\x03", "\x04", "\n", "p", "x"], account=TYPING_LOGIN, start_command=starter
+    )
+    assert result is MenuExit.DONE
+    assert starter.command.sent == [b"a", b"\x03", b"\x04", b"\n"]
+    assert clip.copies == ["hunter2"]
+    assert capsys.readouterr().err.endswith(
+        "typing to aws; Enter ends\ntyping ended\npassword copied\n"
+    )
+
+
+def test_return_ends_the_typing_too() -> None:
+    starter = _Starter()
+    _, clip, _, _ = _menu(["i", "\r", "u", "x"], account=TYPING_LOGIN, start_command=starter)
+    assert starter.command.sent == [b"\r"]
+    assert clip.copies == ["me@example.com"]
+
+
+def test_the_typing_key_does_nothing_after_the_command_exited(capsys) -> None:
+    starter = _Starter()
+
+    def keys():
+        starter.on_exit(0)
+        yield "i"
+        yield "u"
+        yield "x"
+
+    _, clip, _, _ = _menu(keys(), account=TYPING_LOGIN, start_command=starter)
+    assert starter.command.sent == []
+    assert clip.copies == ["me@example.com"]
+    assert "typing" not in capsys.readouterr().err
+
+
+def test_the_command_exit_ends_the_typing(capsys) -> None:
+    starter = _Starter()
+
+    def keys():
+        yield "i"
+        starter.on_exit(0)
+        yield "u"
+        yield "x"
+
+    _, clip, _, _ = _menu(keys(), account=TYPING_LOGIN, start_command=starter)
+    assert starter.command.sent == []
+    assert clip.copies == ["me@example.com"]
+    assert capsys.readouterr().err.endswith(
+        "typing to aws; Enter ends\naws exited with code 0; typing ended\nusername copied\n"
+    )
+
+
+def test_a_failed_send_ends_the_typing(capsys) -> None:
+    starter = _Starter(_Command(accepts=False))
+    _, clip, _, _ = _menu(["i", "a", "u", "x"], account=TYPING_LOGIN, start_command=starter)
+    assert starter.command.sent == [b"a"]
+    assert clip.copies == ["me@example.com"]
+    assert capsys.readouterr().err.endswith(
+        "typing to aws; Enter ends\ntyping ended\nusername copied\n"
+    )
+
+
+def test_a_command_that_exits_before_start_returns_gets_no_typing_key(capsys) -> None:
+    class _ExitsAtOnce(_Starter):
+        def __call__(self, argv, **kw):
+            command = super().__call__(argv, **kw)
+            self.on_exit(0)  # the watcher thread reports the exit first
+            return command
+
+    starter = _ExitsAtOnce()
+    _menu(["i", "a", "x"], account=TYPING_LOGIN, start_command=starter)
+    assert starter.command.sent == []
+    err = capsys.readouterr().err
+    assert "  i  " not in err
+    assert "typing" not in err
+
+
+def test_an_exit_after_the_menu_ended_writes_nothing() -> None:
+    _, term, starter, _, _ = _region_menu(["x"])
+    data = term.data
+    starter.on_exit(0)
+    assert term.data == data
+    assert starter.command.resizes == []
+
+
+def test_a_url_login_has_no_typing_key(capsys) -> None:
+    _, clip, _, _ = _menu(["i", "u", "x"])
+    assert clip.copies == ["me@example.com"]
+    err = capsys.readouterr().err
+    assert "  i  " not in err
+    assert "typing" not in err
 
 
 # --- region mode: the command's output above a fixed menu -------------------
 
-COMMAND_MENU = ["aws-sso — press a key:", "  u  copy username", "  t  copy MFA token", "  x  exit"]
+COMMAND_MENU = [
+    "aws-sso — press a key:",
+    "  u  copy username",
+    "  t  copy MFA token",
+    "  i  type to the command",
+    "  x  exit",
+]
+# The menu once the command has exited: without the typing key.
+EXITED_MENU = [line for line in COMMAND_MENU if not line.startswith("  i ")]
 
 
 def _status_row(text: str, row: int = 20) -> bytes:
     """What the screen writes to put ``text`` on the status row of an 80×20 terminal."""
     return b"\x1b7" + f"\x1b[{row};1H".encode() + b"\x1b[m\x1b[2K" + text.encode() + b"\x1b8"
+
+
+def _menu_rows(menu: list[str], status: str = "") -> bytes:
+    """What the screen writes to draw ``menu`` and ``status`` in the bottom
+    rows of an 80×20 terminal."""
+    lines = [*menu, status]
+    return b"".join(_status_row(line, 21 - len(lines) + i) for i, line in enumerate(lines))
 
 
 class _Screen:
@@ -377,6 +501,48 @@ def _region_menu(keys, account=COMMAND_LOGIN, *, term=None, starter=None, **kw):
     return result, term, starter, clip, sleep
 
 
+def _exit_redraw(status: str = "") -> bytes:
+    """What the screen writes when the command exits: the redraw of a resize
+    (``login_screen.Screen.set_menu``) for the menu without the typing key."""
+    return (
+        b"\x1b7\x1b[r\x1b8"
+        + b"\x1bD" * 5
+        + b"\x1b[5A"
+        + b"\x1b7\x1b[1;15r\x1b8\x1b[J"
+        + _menu_rows(EXITED_MENU, status)
+    )
+
+
+def test_region_mode_the_command_exit_takes_the_typing_key_off_the_menu() -> None:
+    starter = _Starter()
+
+    def keys():
+        starter.on_exit(0)
+        yield "i"
+        yield "x"
+
+    _, term, _, _, _ = _region_menu(keys(), starter=starter)
+    assert term.data.count(_exit_redraw()) == 1
+    assert starter.command.resizes == [(15, 80)]  # the pty grows with the region
+    assert starter.command.sent == []
+    assert term.data.endswith(_status_row("aws exited with code 0") + b"\x1b[r\x1b[16;1H\x1b[J")
+
+
+def test_region_mode_typed_keys_reach_nothing_but_the_command() -> None:
+    # Menu keys, exit keys, Esc and an arrow key are passed on, not acted on.
+    keys = ["i", "u", "p", "t", "x", "q", "\x1b", "\x1b[A", "Z", "\n", "x"]
+    term = _Screen()
+    starter = _Starter()
+    result, _, _, clip, sleep = _region_menu(keys, TYPING_LOGIN, term=term, starter=starter)
+    assert result is MenuExit.DONE
+    assert starter.command.sent == [key.encode() for key in keys[1:10]]
+    assert clip.copies == []
+    assert sleep.calls == []
+    assert _status_row("typing to aws; Enter ends") + _status_row("typing ended") in term.data
+    assert b"Z" not in term.data
+    assert b"\x1b[A" not in term.data
+
+
 def test_region_mode_draws_the_menu_in_the_bottom_rows(capsysbinary) -> None:
     def keys():
         starter.on_output(b"\x1b[31mopen this url\r\n")
@@ -384,10 +550,11 @@ def test_region_mode_draws_the_menu_in_the_bottom_rows(capsysbinary) -> None:
 
     starter = _Starter()
     _, term, _, _, _ = _region_menu(keys(), starter=starter)
-    menu = b"".join(_status_row(line, 16 + i) for i, line in enumerate([*COMMAND_MENU, ""]))
-    assert term.data.startswith(b"\n" * 5 + b"\x1b[1;15r" + menu + b"\x1b[15;1H")
-    assert b"\x1b[15;1H\x1b[31mopen this url\r\n\x1b[r" in term.data
-    assert starter.size == (15, 80)  # the region's size
+    assert term.data.startswith(
+        b"\n" * 6 + b"\x1b[1;14r" + _menu_rows(COMMAND_MENU) + b"\x1b[14;1H"
+    )
+    assert b"\x1b[14;1H\x1b[31mopen this url\r\n\x1b[r" in term.data
+    assert starter.size == (14, 80)  # the region's size
     assert capsysbinary.readouterr() == (b"", b"")
 
 
@@ -402,9 +569,10 @@ def test_region_mode_status_lines_replace_the_status_row(capsysbinary) -> None:
 
     _, term, _, clip, _ = _region_menu(keys(), starter=starter, times=(57.0, 60.0))
     assert clip.copies == ["me@example.com", otp.totp(SECRET, at=60.0)]
-    after_open = term.data.split(b"\x1b[15;1H", 1)[1]
+    after_open = term.data.split(b"\x1b[14;1H", 1)[1]
     assert after_open == (
         _status_row("username copied")
+        + _exit_redraw("username copied")
         + _status_row("aws exited with code 3")
         + _status_row("waiting 3s for the next code")
         + _status_row("MFA token copied (30s left)")
@@ -440,7 +608,7 @@ def test_region_mode_every_exit_resets_the_region(keys) -> None:
     before = signal.getsignal(signal.SIGWINCH)
     _, term, starter, _, _ = _region_menu(keys)
     assert term.data.count(b"\x1b[r") == 1
-    assert term.data.endswith(b"\x1b[r\x1b[16;1H\x1b[J")
+    assert term.data.endswith(b"\x1b[r\x1b[15;1H\x1b[J")
     assert starter.command.stops == 1
     assert signal.getsignal(signal.SIGWINCH) is before
 
@@ -451,7 +619,7 @@ def test_region_mode_an_exception_still_resets_the_region() -> None:
     starter = _Starter()
     with pytest.raises(RuntimeError):
         _region_menu(_boom(), term=term, starter=starter)
-    assert term.data.endswith(b"\x1b[r\x1b[16;1H\x1b[J")
+    assert term.data.endswith(b"\x1b[r\x1b[15;1H\x1b[J")
     assert starter.command.stops == 1
     assert signal.getsignal(signal.SIGWINCH) is before
 
@@ -470,9 +638,9 @@ def test_region_mode_a_resize_redraws_and_resizes_the_pty() -> None:
         yield "x"
 
     _region_menu(keys(), term=term, starter=starter)
-    assert starter.command.resizes == [(25, 100)]
-    assert b"\x1b7\x1b[1;25r\x1b8\x1b[J" + _status_row(COMMAND_MENU[0], 26) in term.data
-    assert term.data.endswith(b"\x1b[r\x1b[26;1H\x1b[J")
+    assert starter.command.resizes == [(24, 100)]
+    assert b"\x1b7\x1b[1;24r\x1b8\x1b[J" + _status_row(COMMAND_MENU[0], 25) in term.data
+    assert term.data.endswith(b"\x1b[r\x1b[25;1H\x1b[J")
 
 
 @pytest.mark.parametrize(

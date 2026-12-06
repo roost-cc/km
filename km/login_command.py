@@ -1,13 +1,18 @@
 """A login's ``command``: the program ``km login`` starts in place of opening a url.
 
-The child runs in its own session with stdin ``/dev/null``. So it has no
-controlling terminal: opening ``/dev/tty`` fails, and it cannot take keys
-from the menu that shares km's terminal. Its stdout and stderr are the
-slave side of a pseudo-terminal (pty), so it sees a terminal and writes as
-it would to one. km reads the master side on a reader thread and passes
-each chunk, unchanged, to ``on_output``. A separate watcher thread waits
-for the child and reports its exit code, also when a grandchild (a browser,
-say) keeps the slave open. ``stop`` ends a child that still runs.
+The child runs in its own session on the slave side of a pseudo-terminal
+(pty): the pty is its stdin, stdout and stderr and its controlling
+terminal, so it sees a terminal, writes as it would to one, and a prompt
+through ``/dev/tty`` reads from the pty too. It never reads km's terminal,
+so it cannot take keys from the menu that shares it. km reads the master
+side on a reader thread and passes each chunk, unchanged, to
+``on_output``. The child gets keys only from ``send``; the pty's line
+discipline echoes them and turns Ctrl-C into SIGINT. The child leads its
+session, so when it exits, the kernel sends SIGHUP to the pty's foreground
+process group: a background program it started dies unless it ignores
+SIGHUP or left that group. A separate watcher thread waits for the child
+and reports its exit code, also when a grandchild (a browser, say) keeps
+the slave open. ``stop`` ends a child that still runs.
 """
 
 from __future__ import annotations
@@ -82,6 +87,19 @@ class LoginCommand:
                 return
             self._on_output(data)
 
+    def send(self, data: bytes) -> bool:
+        """Write ``data`` to the pty, as keys typed to the child. Returns
+        False when the child has exited or the write fails."""
+        # ``returncode``, not ``poll()``: while the watcher thread waits,
+        # ``poll()`` from another thread reports None.
+        if self._process.returncode is not None:
+            return False
+        try:
+            os.write(self._master, data)
+        except OSError:
+            return False
+        return True
+
     def resize(self, rows: int, cols: int) -> None:
         """Set the pty's window size to ``rows`` by ``cols``."""
         _set_window_size(self._master, rows, cols)
@@ -123,12 +141,15 @@ def start(
     try:
         # A new pty is 0 rows by 0 columns.
         _set_window_size(master, *size)
+        # ``os.login_tty`` makes a new session with the pty as its
+        # controlling terminal and puts the pty on 0, 1 and 2. Its setsid
+        # would fail after ``start_new_session=True``, so that is not set.
         process = subprocess.Popen(  # noqa: S603
             argv,
-            stdin=subprocess.DEVNULL,
+            stdin=slave,
             stdout=slave,
             stderr=slave,
-            start_new_session=True,
+            preexec_fn=lambda: os.login_tty(slave),
         )
     except OSError as err:
         os.close(master)

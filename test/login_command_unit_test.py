@@ -77,19 +77,57 @@ def test_an_exiting_child_reports_its_exit_code() -> None:
     assert _exit_code("import sys; sys.exit(3)") == 3
 
 
-def test_the_child_reads_end_of_file_from_stdin() -> None:
-    assert _exit_code("import sys; sys.exit(len(sys.stdin.read()))") == 0
+def test_until_send_the_child_gets_no_keys() -> None:
+    code = "import select, sys; sys.exit(1 if select.select([0], [], [], 0.3)[0] else 0)"
+    assert _exit_code(code) == 0
 
 
-def test_the_child_is_a_session_leader_without_a_terminal() -> None:
+def test_the_child_is_a_session_leader_on_the_pty() -> None:
     assert _exit_code("import os, sys; sys.exit(0 if os.getsid(0) == os.getpid() else 1)") == 0
-    # With no controlling terminal, opening /dev/tty fails (ENXIO).
-    assert _exit_code("import sys\ntry:\n open('/dev/tty')\nexcept OSError:\n sys.exit(7)") == 7
+    code = "import os, sys; sys.exit(0 if all(os.isatty(fd) for fd in (0, 1, 2)) else 1)"
+    assert _exit_code(code) == 0
 
 
-def test_stdout_and_stderr_are_a_terminal_and_stdin_is_not() -> None:
-    assert _exit_code("import os, sys; sys.exit(0 if os.isatty(1) and os.isatty(2) else 1)") == 0
-    assert _exit_code("import os, sys; sys.exit(1 if os.isatty(0) else 0)") == 0
+def test_a_prompt_through_dev_tty_reads_what_send_writes() -> None:
+    on_exit = _Exits()
+    command = _start(_python("import sys; sys.exit(len(open('/dev/tty').readline()))"), on_exit)
+    assert command is not None
+    assert command.send(b"abc\n")
+    assert on_exit.called.wait(_WAIT)
+    command.stop()
+    assert on_exit.codes == [4]
+
+
+def test_ctrl_c_sent_to_the_pty_interrupts_the_child() -> None:
+    on_exit = _Exits()
+    command = _start(["sleep", "30"], on_exit)
+    assert command is not None
+    assert command.send(b"\x03")
+    assert on_exit.called.wait(_WAIT)
+    command.stop()
+    assert on_exit.codes == [-signal.SIGINT]
+
+
+def test_send_after_the_child_exited_returns_false() -> None:
+    on_exit = _Exits()
+    command = _start(_python("pass"), on_exit)
+    assert command is not None
+    assert on_exit.called.wait(_WAIT)
+    assert not command.send(b"a")
+    command.stop()
+
+
+def test_send_returns_false_when_the_write_fails() -> None:
+    command = _start(_python("import time; time.sleep(60)"))
+    assert command is not None
+    master = command._master
+    command._master = os.open(os.devnull, os.O_RDONLY)  # a write to it fails (EBADF)
+    try:
+        assert not command.send(b"a")
+    finally:
+        os.close(command._master)
+        command._master = master
+        command.stop()
 
 
 def test_output_reaches_on_output_unchanged() -> None:
@@ -116,7 +154,9 @@ def test_resize_sets_the_window_size() -> None:
 
 def test_a_grandchild_on_the_slave_neither_delays_the_exit_nor_holds_the_reader() -> None:
     on_exit = _Exits()
-    command = _start(["sh", "-c", "sleep 30 & exit 0"], on_exit)
+    # The child is the pty's session leader: its exit sends SIGHUP to the
+    # pty's foreground process group, so the sleep must ignore it.
+    command = _start(["sh", "-c", "trap '' HUP; sleep 30 & exit 0"], on_exit)
     assert command is not None
     try:
         assert on_exit.called.wait(_WAIT)

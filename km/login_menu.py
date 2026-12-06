@@ -31,6 +31,10 @@ _FIELDS = (
 )
 _DONE_KEYS = ("x", "q", "\x1b")
 _ABORT_KEYS = ("\x03", "\x04")  # Ctrl-C and Ctrl-D arrive as bytes with ISIG and ICANON off.
+# While a login's command runs, this key passes the next keys to it, up to
+# and including one of the Enter keys.
+_TYPE_KEY = "i"
+_ENTER_KEYS = ("\r", "\n")
 # How long to wait for the rest of an escape sequence (an arrow key, say)
 # before treating a lone ESC as the Esc key.
 _ESC_SEQ_TIMEOUT = 0.05
@@ -99,11 +103,15 @@ def _write_screen(data: bytes) -> None:
     sys.stderr.buffer.flush()
 
 
-def _menu_lines(label: str, fields: dict[str, tuple[str, str]], exit_label: str) -> list[str]:
-    """The menu's lines: a header, one line per field key, then the exit key."""
+def _menu_lines(
+    label: str, fields: dict[str, tuple[str, str]], exit_label: str, *, command_runs: bool
+) -> list[str]:
+    """The menu's lines: a header, one line per field key, the typing key
+    while a command runs, then the exit key."""
     return [
         f"{label} — press a key:",
         *(f"  {key}  copy {name}" for key, (_, name) in fields.items()),
+        *([f"  {_TYPE_KEY}  type to the command"] if command_runs else []),
         f"  x  {exit_label}",
     ]
 
@@ -130,10 +138,13 @@ def run_login_menu(
 
     The command runs beside the menu (``km.login_command``) and its exit
     code is one status line; the menu stays open and stops it on every exit
-    path. In region mode (a command, stderr a terminal that ``fits`` the
-    menu) the menu and the status line hold the bottom rows of the terminal
-    and the command's output scrolls above them (``km.login_screen``) on a
-    pty of the region's size. Otherwise (plain mode) the output goes to
+    path. While it runs, the typing key passes the next keys to its pty, up
+    to and including Enter, and a status line says when the typing starts
+    and ends; the command's exit also ends it. In region mode (a command,
+    stderr a terminal that ``fits`` the menu with the typing key) the menu
+    and the status line hold the bottom rows of the terminal and the
+    command's output scrolls above them (``km.login_screen``) on a pty of
+    the region's size. Otherwise (plain mode) the output goes to
     stdout and each status line is a line on stderr. Raises ``NotATTY``
     before doing anything when stdin is not a terminal. Each key overwrites
     the clipboard, and the clipboard is cleared when the km process exits
@@ -145,22 +156,47 @@ def run_login_menu(
     clear_clipboard_at_exit()
 
     fields = {key: (field, name) for key, field, name in usable_fields(login)}
-    menu_lines = _menu_lines(label, fields, exit_label)
     run_command = open_login and "command" in login
-    region = run_command and stderr_isatty() and login_screen.fits(menu_lines, terminal_size())
+
+    def menu_lines(command_runs: bool) -> list[str]:
+        return _menu_lines(label, fields, exit_label, command_runs=command_runs)
+
+    region = (
+        run_command
+        and stderr_isatty()
+        and login_screen.fits(menu_lines(command_runs=True), terminal_size())
+    )
 
     command = None
     screen = None
+    # The command's state, which the watcher thread (``on_exit``) and the
+    # screen thread (a resize) share with the main thread. Reentrant: the
+    # menu redraw in ``on_exit`` calls ``resize_command`` on its thread.
+    lock = threading.RLock()
+    command_runs = False  # the menu offers the typing key
+    typing = False  # keys go to the command
+    stopping = False  # the menu is ending: the callbacks leave the command alone
+
+    def end_command() -> bool:
+        """Under ``lock``: mark the command ended and take the typing key
+        off the menu. Returns True when this ended the typing."""
+        nonlocal command_runs, typing
+        ended_typing = typing
+        command_runs = typing = False
+        if screen is not None:
+            screen.set_menu(menu_lines(command_runs=False))
+        return ended_typing
 
     def resize_command(rows: int, cols: int) -> None:
-        if command is not None:
-            command.resize(rows, cols)
+        with lock:
+            if command is not None and not stopping:
+                command.resize(rows, cols)
 
     result = MenuExit.ABORT
     try:
         if region:
             screen = login_screen.Screen(
-                menu_lines,
+                menu_lines(command_runs=True),
                 write=write_screen,
                 terminal_size=terminal_size,
                 on_resize=resize_command,
@@ -173,20 +209,40 @@ def run_login_menu(
             say, on_output = _say, _write_output
         if run_command:
             argv = login["command"]
-            command = start_command(
-                argv,
-                on_exit=lambda code: say(f"{argv[0]} exited with code {code}"),
-                on_output=on_output,
-                size=size,
-            )
+
+            def on_exit(code: int) -> None:
+                with lock:
+                    if stopping:
+                        return
+                    line = f"{argv[0]} exited with code {code}"
+                    say(f"{line}; typing ended" if end_command() else line)
+
+            # Set before the start: the child can exit before it returns.
+            command_runs = True
+            command = start_command(argv, on_exit=on_exit, on_output=on_output, size=size)
+            if command is None:
+                with lock:
+                    end_command()
         elif open_login:
             open_url(login["url"])
         if screen is None:
-            for line in menu_lines:
+            for line in menu_lines(command_runs):
                 _say(line)
 
         while True:
             key = read_key()
+            with lock:
+                if typing:
+                    # The key goes to the command and nowhere else.
+                    if command.send(key.encode()) and key not in _ENTER_KEYS:
+                        continue
+                    typing = False
+                    say("typing ended")
+                    continue
+                if key == _TYPE_KEY and command_runs:
+                    typing = True
+                    say(f"typing to {argv[0]}; Enter ends")
+                    continue
             if key in _DONE_KEYS:
                 result = MenuExit.DONE
                 break
@@ -217,6 +273,8 @@ def run_login_menu(
     except KeyboardInterrupt:
         result = MenuExit.ABORT
     finally:
+        with lock:
+            stopping = True
         try:
             if command is not None:
                 command.stop()
