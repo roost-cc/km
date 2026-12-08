@@ -326,7 +326,7 @@ def test_validate_reports_a_manifest_that_does_not_parse_without_its_secret(
     )
     assert rc == 1, output
     assert SECRET not in output
-    assert f"{slug}.yaml: YAML parse error: " in output
+    assert f"manifests/{slug}.yaml: YAML parse error: " in output
     assert ending in output
 
 
