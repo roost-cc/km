@@ -8,8 +8,11 @@ accepts is published.
 
 The run, in order:
 
-1. Load every manifest the target lists. A manifest that fails to parse
-   stops the run before anything is written.
+1. Load every manifest the target lists. A manifest that km cannot read,
+   that fails to parse, that uses an undefined env var outside
+   ``secrets:``, ``login:`` and ``notes:``, that has a ``publishers:``
+   key, whose ``secrets:`` is not a mapping, or that has a secret that is
+   not a scalar stops the run before anything is written.
 2. Resolve the selection: exactly one of ``--all`` (every secret of
    every manifest; writing everything is always said out loud) or
    ``--only <slug>[:<name>]``, repeatable (F-54 Decision S2, resolved by
@@ -48,10 +51,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from km import refs
-from km.commands._manifests import manifest_refs, manifest_secrets, project_manifests
+from km.commands._manifests import (
+    READ_ERRORS,
+    manifest_refs,
+    manifest_secrets,
+    project_manifests,
+    read_error,
+    secrets_errors,
+)
 from km.config import Destination, LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
@@ -122,16 +130,13 @@ def _read_target_manifests(
         rel = path.relative_to(project.dir).as_posix()
         try:
             parsed = load_manifest(cfg.loader, path)
-        except yaml.YAMLError as e:
-            errors.append(f"{rel}: YAML parse error: {describe_error(e)}")
-            continue
-        except (FileNotFoundError, ValueError) as e:
-            errors.append(f"{rel}: {describe_error(e)}")
+        except READ_ERRORS as e:
+            errors.append(read_error(rel, e))
             continue
         if parsed is None:
             continue
-        if parsed.get("secrets") is not None and not isinstance(parsed.get("secrets"), dict):
-            errors.append(f"{rel}: `secrets:` must be a mapping")
+        if problems := secrets_errors(parsed):
+            errors.extend(f"{rel}: {p}" for p in problems)
             continue
         out.append(
             _Manifest(

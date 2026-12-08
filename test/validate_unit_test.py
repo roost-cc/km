@@ -87,6 +87,22 @@ def test_login_only_manifest_is_valid(tmp_path: Path) -> None:
     assert _errs(p, proj, cfg) == []
 
 
+@pytest.mark.parametrize(
+    ("block", "error"),
+    [
+        ("secrets:\n  k: {a: 1}\n", "secrets['k']: value must be a scalar (got dict)"),
+        ("secrets:\n  k: [1]\n", "secrets['k']: value must be a scalar (got list)"),
+        ("secrets: []\n", "`secrets:` must be a mapping"),
+        ("secrets: ''\n", "`secrets:` must be a mapping"),
+    ],
+)
+def test_validate_reports_a_bad_secrets_block(tmp_path: Path, block: str, error: str) -> None:
+    """The shared `secrets:` check (F-200 D2) names the secret, never its value."""
+    proj, cfg = _project(tmp_path)
+    p = _write(proj, "m.yaml", "service: m\n" + block)
+    assert f"m.yaml: {error}" in _errs(p, proj, cfg)
+
+
 def test_login_with_password_and_rotation_is_valid(tmp_path: Path) -> None:
     proj, cfg = _project(tmp_path)
     p = _write(
@@ -310,7 +326,7 @@ def test_validate_reports_a_manifest_that_does_not_parse_without_its_secret(
     )
     assert rc == 1, output
     assert SECRET not in output
-    assert f"{slug}.yaml: YAML parse error: " in output
+    assert f"manifests/{slug}.yaml: YAML parse error: " in output
     assert ending in output
 
 
@@ -854,6 +870,45 @@ def test_validate_reports_each_broken_ref_in_unlisted_login(
             line.startswith("manifests/unlisted.yaml: ") and f"has no `{missing}`" in line
             for line in lines
         ), out
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["unlisted", "listed"])
+def test_validate_reports_a_manifest_that_links_outside_the_project(
+    tmp_path: Path, monkeypatch, capsys, listed: bool
+) -> None:
+    """F-200: a manifest km refuses to open (a symlink out of the project)
+    is a schema row, not a traceback, whether the target lists it or not."""
+    import argparse
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    d = _manifests(proj, published=_LISTED)
+    (tmp_path / "outside.yaml").write_text("service: outside\n")
+    (d / "linked.yaml").symlink_to(tmp_path / "outside.yaml")
+    manifests = "[published, linked]" if listed else "[published]"
+    (proj.dir / "config.yaml").write_text(
+        f"schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: {manifests}\n"
+        "    destinations:\n      - publisher: template_file\n"
+        "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
+        f"        root: {tmp_path / 'out'}\n"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            schema_only=True,
+            json=False,
+            verbose=False,
+        )
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert any(
+        line.strip().startswith("manifests/linked.yaml: RefError: ") for line in out.splitlines()
+    ), out
 
 
 @pytest.mark.parametrize(
