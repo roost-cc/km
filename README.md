@@ -858,13 +858,17 @@ target in a valid state? Three gates run in order:
    every secret in `secrets:` matches the same value at every address
    it declares, for the given envs (default: every env the target
    accepts), and no destination holds a secret no manifest declares.
+   The same gate calls each rotation group's producer's `check`, which
+   compares what the vendor holds with what the group declares (F-207
+   A8). Each line it returns is a `producer_problems` row. A producer
+   whose `check` is not overridden returns no rows and makes no call.
 
 The system is valid iff all three pass. Schema errors short-circuit
 their file (a malformed manifest can't sensibly be checked for
 freshness/publication). Freshness and publication then run on every
 file that passed schema.
 
-Output rows fall into four categories:
+Output rows fall into five categories:
 
 | Category   | Meaning                                                                                                |
 | ---------- | ------------------------------------------------------------------------------------------------------ |
@@ -873,23 +877,29 @@ Output rows fall into four categories:
 | missing    | Manifest claims a secret; publisher has no entry at the declared address.                              |
 | differs    | Manifest and publisher both have the secret, but the values diverge (typical right after `km rotate`). |
 | store_only | The destination holds a secret no manifest declares (the mirror of `missing`).                         |
+| producer   | A producer's `check` found a difference between the vendor and the group's declaration.                |
 
 A `store_only` row invalidates the target like a `missing` one: nothing
 is created in a store by hand, so an extra is drift. `template_file` has
 no store-only (the rendered file is the store).
 
+A producer that fails to load, or a `check` that raises, is a reach
+error (exit `2`), as a publisher's read is. If the producer's entry in
+`config.yaml` has a `$ref` into a project km cannot read, km prints a
+`warn:` line that names the group and skips its check.
+
 Pass `--json` for machine-readable output (`{schema, freshness,
-publication, valid}`, with `publication.store_only` rows); `--verbose`
-adds the `manifest=… store=…`
-value pair on `differs` rows; `--schema-only` skips freshness and
-publication (useful in pre-commit hooks where we don't want network
+publication, producer_problems, valid}`, with `publication.store_only`
+rows); `--verbose` adds the `manifest=… store=…`
+value pair on `differs` rows; `--schema-only` skips freshness,
+publication and the producer checks, and builds no producer (useful in pre-commit hooks where we don't want network
 calls). There is no offline mode: a remote destination is always read
 through its transport, because a local copy written by the same publish
 could never show drift on the target.
 
 Exit codes: `0` valid; `1` invalid; `2` configuration / IO error
 (couldn't load config, couldn't reach a publisher to compute
-publication state).
+publication state, or a producer's `check` failed).
 
 ## Tests
 

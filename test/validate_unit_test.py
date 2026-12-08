@@ -1651,3 +1651,205 @@ def test_validate_fails_a_target_whose_ref_it_cannot_read(
     assert "warn:" not in err
     assert "config.yaml: RefUnavailable: cannot read `config.yaml#/targets/local/" in out
     assert "needs undefined env var(s): $KM_TEST_OTHER" in out
+
+
+# --- The producer check of the publication gate (F-207 A8, D5) ---
+
+# A project producer whose `check` records each call in the file
+# `record:` names, and whose `mode:` says what it returns. Its constructor
+# records that it was built.
+_CHECKING = """\
+import json
+from km.producers.contract import Producer
+
+
+class Checking(Producer):
+    def __init__(self, config):
+        self.config = dict(config)
+        self._record({"built": True})
+
+    def _record(self, data):
+        with open(self.config["record"], "a") as f:
+            f.write(json.dumps(data) + "\\n")
+
+    def produce(self, entries, ctx):
+        return []
+
+    def check(self, entries, ctx):
+        self._record({
+            "entries": [[e.name, e.format, e.group_name, str(e.manifest_path)] for e in entries],
+            "service": ctx.manifest["service"],
+            "current_secrets": dict(ctx.current_secrets),
+            "group": ctx.group["producer"],
+            "revoke_old": ctx.revoke_old,
+            "login": ctx.login,
+        })
+        if self.config["mode"] == "raise":
+            raise RuntimeError("the vendor did not answer")
+        return ["the token's grants differ"] if self.config["mode"] == "problem" else []
+"""
+
+
+def _checked_manifest() -> str:
+    import datetime as dt
+
+    return (
+        "service: checked\nlogin: {url: https://x.test, id: me}\n"
+        "secrets:\n  token: TTT\n  other: OOO\n"
+        "rotation:\n  runbook: r.md\n  groups:\n"
+        f"    keys:\n      max_age_days: 30\n      last_rotated: {dt.date.today().isoformat()}\n"
+        "      producer: checking\n      secrets:\n        - name: token\n          format: hex\n"
+        "    kept:\n      max_age_days: 0\n      producer: static\n      secrets: [other]\n"
+    )
+
+
+def _validate_checked(
+    tmp_path: Path, monkeypatch, entry: str, *, schema_only: bool = False, as_json: bool = False
+) -> tuple[int, list[dict]]:
+    """`km validate local` of a target that lists manifest ``checked``,
+    whose group ``keys`` has the producer ``checking`` (:data:`_CHECKING`)
+    with the producer entry lines ``entry``. Returns the rc and the
+    producer's records."""
+    import argparse
+    import json
+
+    from km.commands import _validate
+
+    monkeypatch.delenv("KM_TEST_OTHER", raising=False)
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, checked=_checked_manifest())
+    (proj.dir / "producers").mkdir()
+    (proj.dir / "producers" / "checking.py").write_text(_CHECKING)
+    record = tmp_path / "record.jsonl"
+    (proj.dir / "config.yaml").write_text(
+        f"schema: 2\nprojects:\n  '{_OTHER}': $KM_TEST_OTHER\nenvironments: [dev]\n"
+        "targets:\n  local:\n    manifests: [checked]\n"
+        "    destinations:\n      - publisher: template_file\n"
+        "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
+        f"        root: {tmp_path / 'out'}\n"
+        f"      - producer: checking\n        record: {record}\n{entry}"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            schema_only=schema_only,
+            json=as_json,
+            verbose=False,
+        )
+    )
+    lines = record.read_text().splitlines() if record.exists() else []
+    return rc, [json.loads(line) for line in lines]
+
+
+def test_validate_calls_each_groups_check_with_the_rotate_context(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """F-207 D5: the publication gate builds each group's producer and
+    calls `check` with the group's entries and the context `km rotate`
+    gives `produce`, with `revoke_old` false. A check with no problem
+    leaves the target valid."""
+    rc, records = _validate_checked(tmp_path, monkeypatch, "        mode: none\n")
+    out, err = capsys.readouterr()
+    assert rc == 0, out + err
+    assert "producers    ok" in out
+    manifest = str(tmp_path / "proj" / "manifests" / "checked.yaml")
+    assert records == [
+        {"built": True},
+        {
+            "entries": [["token", "hex", "keys", manifest]],
+            "service": "checked",
+            "current_secrets": {"token": "TTT", "other": "OOO"},
+            "group": "checking",
+            "revoke_old": False,
+            "login": {"url": "https://x.test", "id": "me"},
+        },
+    ]
+
+
+def test_validate_reports_a_check_problem_under_producer_problems(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """F-207 D5: a line from `check` names the manifest and the group, and
+    makes the result invalid (exit 1)."""
+    rc, _ = _validate_checked(tmp_path, monkeypatch, "        mode: problem\n")
+    out, err = capsys.readouterr()
+    assert rc == 1, out + err
+    assert (
+        "producers    1 problem(s)\n  checked :: group 'keys': the token's grants differ\n" in out
+    )
+    assert "invalid: 1 issue(s)" in out
+
+
+def test_validate_reports_a_check_problem_in_json(tmp_path: Path, monkeypatch, capsys) -> None:
+    import json
+
+    rc, _ = _validate_checked(tmp_path, monkeypatch, "        mode: problem\n", as_json=True)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["valid"] is False
+    assert payload["producer_problems"] == [
+        {"manifest": "checked", "group": "keys", "problem": "the token's grants differ"}
+    ]
+
+
+def test_validate_reports_a_check_that_raises_as_a_reach_error(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """F-207 A8: a check that fails is a reach error (exit 2), as a
+    publisher's `collect()` is."""
+    rc, _ = _validate_checked(tmp_path, monkeypatch, "        mode: raise\n")
+    out, err = capsys.readouterr()
+    assert rc == 2, out + err
+    assert (
+        "  manifests/checked.yaml: group 'keys': producer 'checking': check failed — "
+        "RuntimeError: the vendor did not answer"
+    ) in out
+
+
+def test_validate_reports_a_producer_that_fails_to_load_as_a_reach_error(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """An unset variable in the producer entry is a schema error, and a
+    reach error of the check, which never runs."""
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    rc, records = _validate_checked(
+        tmp_path, monkeypatch, "        mode: none\n        account: $KM_TEST_UNSET\n"
+    )
+    out, err = capsys.readouterr()
+    assert rc == 2, out + err
+    assert records == []
+    assert (
+        "  manifests/checked.yaml: group 'keys': producer 'checking': check failed — "
+        "ValueError: target 'local' producer 'checking': undefined env var(s): $KM_TEST_UNSET"
+    ) in out
+
+
+def test_validate_warns_and_skips_the_check_of_an_unreadable_producer_entry(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """F-180 D2, F-207 D4: a `$ref` of the producer entry into a project km
+    cannot read is a `warn:` line naming the group, and the check is
+    skipped."""
+    entry = f"        mode: problem\n        api_token: {{$ref: '{_OTHER}admin.yaml#/t'}}\n"
+    rc, records = _validate_checked(tmp_path, monkeypatch, entry)
+    out, err = capsys.readouterr()
+    assert rc == 0, out + err
+    assert records == []
+    assert (
+        "warn: manifests/checked.yaml: group 'keys': producer 'checking': check skipped: "
+        "RefUnavailable: "
+    ) in err
+    assert "producers    ok" in out
+
+
+def test_validate_schema_only_builds_no_producer(tmp_path: Path, monkeypatch, capsys) -> None:
+    """F-207 A5, D5: `--schema-only` builds no producer and calls no check."""
+    rc, records = _validate_checked(
+        tmp_path, monkeypatch, "        mode: problem\n", schema_only=True
+    )
+    out, err = capsys.readouterr()
+    assert rc == 0, out + err
+    assert records == []
