@@ -239,9 +239,11 @@ its producer loads: in `km rotate`, and in `km publish` when it mints a
 missing secret. A producer gets the first entry that names it across all
 targets, with `$VAR` expanded, each `$ref` followed and `./` paths
 resolved. So an unset variable, or a `$ref` into a project km cannot
-read, in a producer entry fails only that producer's load, with the
-`$ref` error of [References](#references); the rest of `km publish` and
-`km validate` of its target still run. `km validate <target>` prints a
+read, in a producer entry written in `config.yaml` fails only that
+producer's load, with the `$ref` error of [References](#references); the
+rest of `km publish` and `km validate` of its target still run. This
+does not hold for an entry that km reaches through a `$ref` (for example
+`destinations: {$ref: …}`): km reads that entry with its target. `km validate <target>` prints a
 `warn:` line for a `$ref` of a producer entry into a project km cannot
 read, and reports every other `$ref` problem and an unset variable of
 the entry as an error.

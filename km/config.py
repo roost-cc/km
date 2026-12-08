@@ -45,7 +45,9 @@ file holds:
   target (F-178 D10): the load keeps it as written, and
   :meth:`LoadedConfig.producer_config` expands its ``$VAR`` and follows
   its ``$ref``. So an unset variable or a ``$ref`` km cannot read in a
-  producer entry fails only the producer's load, never its target.
+  producer entry written in ``config.yaml`` fails only the producer's
+  load, never its target. An entry that km reaches through a ``$ref``
+  (for example ``destinations: {$ref: …}``) is read with its target.
 
 The old top-level ``publishers:`` and ``producers:`` sections are a load
 error: their contents moved onto destinations.
