@@ -219,7 +219,7 @@ class ProducerEntry:
     target: str
     pointer: str  # where the entry is in config.yaml
     # The entry without its `producer:` key, as written; plain data when
-    # `followed` (`targets:` is a `$ref`, which the load follows whole).
+    # `followed` (the entry sits behind a `$ref` that the load followed).
     written: dict[str, Any]
     followed: bool = False
 
@@ -445,9 +445,13 @@ def _read_targets(
                 continue
             expanded = _expand_env_vars(body, f"config.targets.{tname}")
             try:
-                out[tname] = file.resolve(expanded, refs.join_pointer(("targets", str(tname))))
+                resolved = file.resolve(expanded, refs.join_pointer(("targets", str(tname))))
             except refs.RefError as e:
                 unresolved[tname] = describe_error(e)
+                continue
+            # A producer entry reached through a `$ref` (a whole entry,
+            # `destinations:` or the target) is plain data now.
+            out[tname] = _take_producers(tname, resolved, producers, followed=True)
     if isinstance(out, dict):
         for tname in list(out):
             try:
@@ -467,20 +471,23 @@ def _take_producers(
     ``producer:`` and ``publisher:`` keys, for :func:`_parse_targets` to
     check; each entry stays at its index, so the pointers of the other
     destinations stay true. Each entry that names a producer goes into
-    ``found``, the rest of it as written (F-178 D10). ``followed`` says
-    that ``body`` is plain data already (``targets:`` is a ``$ref``)."""
+    ``found``, the rest of it as written (F-178 D10), unless ``found``
+    holds its pointer already. ``followed`` says that ``body`` is plain
+    data already (a ``$ref`` that the load followed)."""
     if not isinstance(body, dict) or not isinstance(body.get("destinations"), list):
         return body
+    taken = {e.pointer for e in found}
     entries = []
     for i, entry in enumerate(body["destinations"]):
         if isinstance(entry, dict) and "producer" in entry and not refs.is_ref(entry):
             name = entry["producer"]
-            if isinstance(name, str) and name:
+            pointer = refs.join_pointer(("targets", str(tname), "destinations", str(i)))
+            if isinstance(name, str) and name and pointer not in taken:
                 found.append(
                     ProducerEntry(
                         name=name,
                         target=str(tname),
-                        pointer=refs.join_pointer(("targets", str(tname), "destinations", str(i))),
+                        pointer=pointer,
                         written={k: v for k, v in entry.items() if k != "producer"},
                         followed=followed,
                     )

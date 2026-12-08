@@ -589,6 +589,34 @@ def test_a_producer_entry_read_through_targets_ref_is_plain_data(tmp_path) -> No
     }
 
 
+@pytest.mark.parametrize(
+    "destinations",
+    [
+        "\n      - {publisher: x, envs: [dev], mapping: mappings/m.yaml}\n"
+        "      - {$ref: 'manifests/n.yaml#/notes/entry'}\n",
+        " {$ref: 'manifests/n.yaml#/notes/destinations'}\n",
+    ],
+    ids=["whole-entry", "destinations"],
+)
+def test_a_producer_entry_behind_a_ref_in_its_target_is_read(tmp_path, destinations) -> None:
+    """A producer entry that the target's read reaches through a `$ref`
+    still configures its producer, as plain data."""
+    (tmp_path / "manifests").mkdir()
+    (tmp_path / "manifests" / "n.yaml").write_text(
+        "notes:\n  entry: {producer: p, host: h}\n  destinations:\n"
+        "    - {publisher: x, envs: [dev], mapping: mappings/m.yaml}\n"
+        "    - {producer: p, host: h}\n"
+    )
+    cfg = _load(
+        tmp_path,
+        "environments: [dev]\ntargets:\n  t:\n    manifests: [app]\n"
+        f"    destinations:{destinations}",
+        manifests=("app",),
+    )
+    assert [d.label for d in cfg.target("t").destinations] == ["0:x"]
+    assert cfg.producer_config("p") == {"host": "h"}
+
+
 def test_a_ref_outside_targets_resolves_at_load(tmp_path) -> None:
     (tmp_path / "manifests").mkdir()
     (tmp_path / "manifests" / "layout.yaml").write_text("notes: {envs: [dev, prod]}\n")
