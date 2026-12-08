@@ -77,6 +77,10 @@ def run(
             problems.append(f"{path}: no secret {secret!r} in `secrets:` (have: {have})")
         elif secrets[secret] == "":
             problems.append(f"{path}: secret {secret!r} is empty")
+        elif "\0" in secrets[secret]:
+            problems.append(
+                f"{path}: secret {secret!r} holds a NUL byte, which no environment variable can hold"
+            )
     for p in problems:
         _error(p)
     if problems:

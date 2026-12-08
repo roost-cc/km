@@ -157,6 +157,17 @@ def test_missing_and_empty_secrets_run_nothing_and_are_all_named(proj: Path, cap
     assert TOKEN not in err
 
 
+def test_a_secret_with_a_nul_byte_runs_nothing(proj: Path, capsys) -> None:
+    (proj / "manifests" / "nul.yaml").write_text('secrets:\n  t: "tok\\0value"\n')
+    assert _run(proj, "nul", "--env", "T=t", "--", "cmd") == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == (
+        f"error: {proj / 'manifests' / 'nul.yaml'}: secret 't' holds a NUL byte, "
+        "which no environment variable can hold\n"
+    )
+
+
 def test_a_manifest_without_secrets_names_none(proj: Path, capsys) -> None:
     (proj / "manifests" / "bare.yaml").write_text("service: x\n")
     assert _run(proj, "bare", "--env", "A=api_token", "--", "cmd") == 2
