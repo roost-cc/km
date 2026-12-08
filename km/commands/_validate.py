@@ -16,7 +16,10 @@ to no target). Three gates, run in order:
    destination of the target has a
    ``$ref`` where its publisher writes, for example under the infisical
    destination's ``credentials:`` node (F-177 D3,
-   :meth:`Publisher.destination_problems`).
+   :meth:`Publisher.destination_problems`). The ``$ref``s of the
+   target's producer entries are checked as a manifest's are: one into a
+   file of another project that km cannot read is a ``warn:`` line, and an
+   unset variable is an error (F-178 D10).
    When a ``$ref`` of the target in ``config.yaml`` or in the target's
    entries of a mapping file does not resolve, every such ``$ref`` and
    the reason the target failed are reported, and nothing else is
@@ -198,6 +201,37 @@ def _warn_unavailable(problems: list[refs.Problem], loc: str) -> tuple[list[str]
         else:
             errors.append(p.message)
     return skip, errors
+
+
+def _producer_entry_errors(cfg: LoadedConfig, target: str) -> list[str]:
+    """The errors of the producer entries of ``target`` in ``config.yaml``
+    (F-178 D10). km reads an entry when its producer loads, so it is not
+    part of the target's own read: a ``$ref`` of one into a file of
+    another project that km cannot read is a ``warn:`` line, as in a
+    manifest (:func:`_warn_unavailable`), and every other ``$ref``
+    problem and an unset variable are errors."""
+    entries = [e for e in cfg.producer_entries if e.target == target and not e.followed]
+    if not entries:
+        return []
+    name = cfg.path.name
+    others = [refs.join_pointer(("targets", t)) for t in [*cfg.targets, *cfg.unresolved]]
+    problems = cfg.loader.file(cfg.path).problems(
+        skip=[p for p in others if p != refs.join_pointer(("targets", target))],
+        only=["targets"],
+    )
+    errors: list[str] = []
+    for entry in entries:
+        found = [
+            p
+            for p in problems
+            if p.pointer == entry.pointer or p.pointer.startswith(entry.pointer + "/")
+        ]
+        _, messages = _warn_unavailable(found, f"{name}: {entry.label}")
+        errors.extend(f"{name}: {entry.label}: {m}" for m in messages)
+        unset = entry.unset()
+        if unset:
+            errors.append(f"{name}: {unset}")
+    return errors
 
 
 def _validate_file(
@@ -689,17 +723,27 @@ def run(args: argparse.Namespace) -> int:
     if target_name in cfg.unresolved:
         # Report every `$ref` of the config that does not resolve, except
         # in other targets: their files may be ones this user cannot read.
+        # The target's producer entries are checked as for a target that
+        # loads (F-178 D10): the target does not read them.
         others = [*cfg.targets, *cfg.unresolved]
+        producers = [e.pointer for e in cfg.producer_entries if e.target == target_name]
         # A `$ref` the target cannot read is an error here, not a warning
         # (F-180 D2 addition).
         config_errors = [
             p.message
             for p in cfg.loader.file(cfg.path).problems(
-                skip=[refs.join_pointer(("targets", str(t))) for t in others if t != target_name]
+                skip=[
+                    *(refs.join_pointer(("targets", str(t))) for t in others if t != target_name),
+                    *producers,
+                ]
             )
         ]
-        if config_errors:
-            result.schema_errors[cfg.path.name] = [f"{cfg.path.name}: {e}" for e in config_errors]
+        lines = [
+            *(f"{cfg.path.name}: {e}" for e in config_errors),
+            *_producer_entry_errors(cfg, target_name),
+        ]
+        if lines:
+            result.schema_errors[cfg.path.name] = lines
         # And every `$ref` problem of the target's mapping files.
         for file, found in cfg.mapping_problems.get(target_name, {}).items():
             result.schema_errors[file] = [f"{file}: {e}" for e in found]
@@ -732,8 +776,9 @@ def run(args: argparse.Namespace) -> int:
                 f"{cfg.path.name}: target {target_name!r} destination {ld.destination.label}: {e}"
                 for e in problems
             )
-        if destination_errors:
-            result.schema_errors[cfg.path.name] = destination_errors
+        config_errors = [*destination_errors, *_producer_entry_errors(cfg, target_name)]
+        if config_errors:
+            result.schema_errors[cfg.path.name] = config_errors
 
         # Directories of a retired layout: report a leftover one before the
         # per-manifest checks.

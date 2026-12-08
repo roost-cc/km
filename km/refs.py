@@ -537,11 +537,22 @@ class File:
     def check_write(self, pointer: str, written: Any = _UNREAD) -> None:
         """Raise :class:`RefError` when :meth:`write` would refuse to set
         ``pointer`` now: a ``$ref`` is at the node or on its path.
-        ``written`` is as in :meth:`read_each`. A file of another project
-        is refused as in :meth:`write`."""
+        ``written`` is as in :meth:`read_each`. Without it, the file is
+        loaded as :meth:`write` loads it (:meth:`_for_write`), so a load
+        that the write refuses, such as a duplicate key, raises its YAML
+        error here too. A file of another project is refused as in
+        :meth:`write`."""
         self._refuse_foreign(pointer)
-        data = self._parsed() if written is _UNREAD else written
+        data = self._for_write()[1] if written is _UNREAD else written
         self._refuse_refs(data, tuple(JsonPointer(pointer).parts), pointer)
+
+    def _for_write(self) -> tuple[YAML, Any]:
+        """The round-trip loader and the file's data as :meth:`write` reads
+        it. ruamel refuses some files that PyYAML loads, such as one with
+        a duplicate key. An empty file is an empty mapping."""
+        rt = _round_trip_yaml()
+        data = load_yaml(rt.load, self._text())
+        return rt, CommentedMap() if data is None else data
 
     def unkeyed(self) -> Any:
         """A copy of the file's data as written, without each mapping key
@@ -648,11 +659,7 @@ class File:
         whatever path led to it (F-180 D6.5)."""
         self._refuse_foreign(next(iter(changes), ""))
         with fileio.locked([self.path.parent]):
-            rt = _round_trip_yaml()
-            data = load_yaml(rt.load, self._text())
-            if data is None:
-                # An empty file is an empty mapping, as on the path of a set.
-                data = CommentedMap()
+            rt, data = self._for_write()
             planned = [(p, tuple(JsonPointer(p).parts), v) for p, v in changes.items()]
             for pointer, parts, _ in planned:
                 self._refuse_refs(data, parts, pointer)

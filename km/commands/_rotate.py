@@ -24,8 +24,9 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,7 @@ from km.config import load as load_config
 from km.config import resolve_config_path
 from km.errors import describe_error
 from km.loader import load_producer
-from km.manifest_io import effective_login, load_manifest, write_secrets
+from km.manifest_io import check_write_secrets, effective_login, load_manifest, write_secrets
 from km.producers.contract import (
     ManifestEntry,
     ProduceContext,
@@ -108,6 +109,12 @@ def _build_entries(gdata: dict, *, gname: str, manifest_path: Path) -> list[Mani
     return out
 
 
+def _allowed(name: str, allowed: Iterable[str]) -> bool:
+    """Whether ``name`` is in ``allowed``, a set of literal names and glob
+    patterns (entries containing ``*``), or matches one of its patterns."""
+    return name in allowed or any("*" in p and fnmatch.fnmatchcase(name, p) for p in allowed)
+
+
 def _validate_name(
     name: str,
     allowed: set[str],
@@ -115,18 +122,10 @@ def _validate_name(
     manifest_path: Path,
     gname: str,
 ) -> bool:
-    """Validate that ``name`` is in the producer's allowed-names set.
-
-    The set may contain literal names and glob patterns (entries
-    containing ``*``); names matching either are accepted.
-    """
-    if name in allowed:
+    """Validate that ``name`` is in the producer's allowed-names set
+    (:func:`_allowed`)."""
+    if _allowed(name, allowed):
         return True
-    import fnmatch
-
-    for pat in allowed:
-        if "*" in pat and fnmatch.fnmatchcase(name, pat):
-            return True
     sys.stderr.write(
         f"error: {manifest_path}: group {gname!r}: "
         f"producer returned name {name!r} not declared in group's secrets list "
@@ -225,6 +224,26 @@ def _rotate_one_manifest(
             failed_n += 1
             continue
         allowed_names = {e.name for e in entries} | set(declared_output_names)
+
+        # A producer may make a change km cannot undo (a new credential,
+        # a deleted one), so a write the manifest would refuse stops the
+        # group before any producer runs. A glob is checked through each
+        # current secret that it matches.
+        names = {n for n in {*allowed_names, *current_secrets} if "*" not in n}
+        try:
+            check_write_secrets(
+                cfg.loader,
+                manifest_path,
+                gname,
+                sorted(n for n in names if _allowed(n, allowed_names)),
+            )
+        except Exception as err:  # noqa: BLE001 -- what the write below would fail on
+            sys.stderr.write(
+                f"error: {manifest_path}: group {gname!r}: cannot write the new values: "
+                f"{describe_error(err)}\n"
+            )
+            failed_n += 1
+            continue
 
         sys.stdout.write(
             f"rotating {manifest_path.name} group={gname!r} "

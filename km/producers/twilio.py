@@ -1,6 +1,6 @@
 """Twilio producer — rotate the auth token via Secondary → Promote.
 
-Config block (``cfg.producers.twilio``):
+Config block (``cfg.producer_config("twilio")``):
 
 - ``sid_secret``: name in current_secrets that holds the Account SID
   (default ``"text_userid"``).

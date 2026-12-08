@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
+import ruamel.yaml.error
 
 from km import refs
 from km.errors import describe_error
@@ -301,7 +301,7 @@ class InfisicalPublisher(Publisher):
                 self._file.check_write(self._pointer(key))
             except refs.RefError as err:
                 out.append(describe_error(err))
-            except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
+            except (OSError, UnicodeDecodeError, ruamel.yaml.error.YAMLError) as err:
                 return [f"cannot load `{self._file.label}`: {describe_error(err)}"]
         return out
 

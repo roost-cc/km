@@ -163,6 +163,11 @@ targets:
       # Producer configuration, not a destination (most producers need none).
       - producer: aws_iam
         aws_profile: example-admin
+      # The cloudflare producer's admin token: an account-owned token with
+      # one permission, Account API Tokens Write.
+      - producer: cloudflare
+        account_id: c10318540b7aba8e13f5836e5390862c
+        api_token: { $ref: 'manifests/cloudflare-admin.yaml#/secrets/api_token' }
 ```
 
 A target publishes and validates only the manifests its `manifests:`
@@ -241,6 +246,23 @@ target expands and follows its references on its own: a target that
 references an unset variable, or a `$ref` km cannot read, fails, naming
 it, only when a command names that target, so `km publish local` needs
 none of the variables and files another target uses.
+
+A `producer:` entry is not part of its target's read: km reads it when
+its producer loads: in `km rotate`, and in `km publish` when it mints a
+missing secret. A producer gets the first entry that names it across all
+targets, with `$VAR` expanded, each `$ref` followed and `./` paths
+resolved. So an unset variable, or a `$ref` into a project km cannot
+read, in a producer entry written in `config.yaml` fails only that
+producer's load, with the `$ref` error of [References](#references); the
+rest of `km publish` and `km validate` of its target still run. This
+holds for the entry's keys other than `producer:`. km reads the
+`producer:` value with its target, to name the entry, so a problem there
+leaves the whole target out. It also does not hold for an entry that km
+reaches through a `$ref` (for example `destinations: {$ref: …}`): km
+reads that entry with its target.
+`km validate <target>` prints a `warn:` line for a `$ref` of a producer
+entry into a project km cannot read, and reports every other `$ref`
+problem and an unset variable of the entry as an error.
 
 ### Instance credentials
 
@@ -609,17 +631,18 @@ ships these built-ins; a project-local `producers/<name>.py` file
 overrides any built-in by name (the loader checks the project's
 `producers/` directory first).
 
-| Producer      | Behaviour                                                                                                                                                                                                                                                                                                                                                   |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `static`      | No-op — preserves the values currently in `secrets:`.                                                                                                                                                                                                                                                                                                       |
-| `interactive` | Opens the effective login's `url` and shows the `km login` menu (u/p/t), then prompts for each new value (paste-back). The clipboard is cleared when km exits.                                                                                                                                                                                              |
-| `ed25519`     | Mints an ed25519 private key (PKCS8 PEM) per entry. Public keys are derived from the private on demand by consumers; historical verification is the publisher's job (e.g. Infisical's per-secret version history).                                                                                                                                          |
-| `uuid`        | Mints a UUIDv4 per entry.                                                                                                                                                                                                                                                                                                                                   |
-| `base64-32`   | Mints 32 random bytes encoded as base64-with-padding per entry.                                                                                                                                                                                                                                                                                             |
-| `passphrase`  | Mints a uniform random string per entry. Each entry's `format:` may be a mapping of `{length, alphabet}`; defaults are length=32, alphabet=alphanumeric. Built-in alphabets: `alphanumeric`, `alpha`, `lower-alphanumeric`, `upper-alphanumeric`, `numeric`, `hex`, `hex-upper`, `urlsafe`, `printable`. Or pass an explicit char-set string of length ≥ 2. |
-| `aws-iam`     | Mints a fresh IAM access-key/secret pair for the group's `iam_user`; with `--revoke-old`, deletes prior keys after the new pair is live.                                                                                                                                                                                                                    |
-| `sendgrid`    | Mints a new API key with the prior key's scopes; with `--revoke-old`, deletes the prior key.                                                                                                                                                                                                                                                                |
-| `twilio`      | Rotates the auth token via Twilio's Secondary → Promote flow.                                                                                                                                                                                                                                                                                               |
+| Producer      | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `static`      | No-op — preserves the values currently in `secrets:`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `interactive` | Opens the effective login's `url` and shows the `km login` menu (u/p/t), then prompts for each new value (paste-back). The clipboard is cleared when km exits.                                                                                                                                                                                                                                                                                                                                                                                        |
+| `ed25519`     | Mints an ed25519 private key (PKCS8 PEM) per entry. Public keys are derived from the private on demand by consumers; historical verification is the publisher's job (e.g. Infisical's per-secret version history).                                                                                                                                                                                                                                                                                                                                    |
+| `uuid`        | Mints a UUIDv4 per entry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `base64-32`   | Mints 32 random bytes encoded as base64-with-padding per entry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `passphrase`  | Mints a uniform random string per entry. Each entry's `format:` may be a mapping of `{length, alphabet}`; defaults are length=32, alphabet=alphanumeric. Built-in alphabets: `alphanumeric`, `alpha`, `lower-alphanumeric`, `upper-alphanumeric`, `numeric`, `hex`, `hex-upper`, `urlsafe`, `printable`. Or pass an explicit char-set string of length ≥ 2.                                                                                                                                                                                           |
+| `aws-iam`     | Mints a fresh IAM access-key/secret pair for the group's `iam_user`; with `--revoke-old`, deletes prior keys after the new pair is live.                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `sendgrid`    | Mints a new API key with the prior key's scopes; with `--revoke-old`, deletes the prior key.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `twilio`      | Rotates the auth token via Twilio's Secondary → Promote flow.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `cloudflare`  | Replaces an account-owned Cloudflare API token through Cloudflare's API. The group declares one secret, the token; its current value finds the token (verify call). The admin token (the producer entry's `api_token`, an account-owned token with Account API Tokens Write) reads it and creates a token with the same name, policies and condition. With `--revoke-old`, deletes the old token; a failed delete is an `error:` line with its id, and the new value is still written. The first token of a kind is created by hand in the dashboard. |
 
 The Producer ABC and contract live in `km.producers.contract`. To add
 a producer drop a file at `<project>/producers/<name>.py` containing

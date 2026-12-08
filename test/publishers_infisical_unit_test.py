@@ -880,6 +880,31 @@ def test_destination_problems_name_a_ref_at_or_above_a_key_under_credentials(
         assert problem in message
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "secrets: {a: b}\nnotes: {}\nnotes: {}\n",
+        "secrets:\n  token: a\n  token: b\n",
+        "x: &x {a: 1}\ny: &y {b: 1}\nnotes:\n  <<: *x\n  <<: *y\n",
+    ],
+    ids=["duplicate-key", "duplicate-secret", "duplicate-merge"],
+)
+def test_destination_problems_name_a_manifest_the_write_cannot_load(
+    tmp_path: Path, text: str
+) -> None:
+    """F-178: PyYAML loads a duplicate key and the write's ruamel load
+    refuses it, so the check loads the file as the write does."""
+    manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(text)
+    pub = InfisicalPublisher(_ENSURE_CONFIG)
+    bind(pub, tmp_path)
+    [problem] = pub.destination_problems()
+    assert problem.startswith("cannot load `manifests/infisical/t.yaml`: DuplicateKeyError: line ")
+    with pytest.raises(RuntimeError, match="DuplicateKeyError"):
+        pub.check_writable()
+
+
 _OPERATIONS = {"ensure": infisical._ENSURED, "rotate": infisical._ROTATED}
 
 
