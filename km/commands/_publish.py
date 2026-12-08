@@ -9,9 +9,10 @@ accepts is published.
 The run, in order:
 
 1. Load every manifest the target lists. A manifest that km cannot read,
-   that fails to parse, that has a ``publishers:`` key, whose ``secrets:``
-   is not a mapping, or that has a secret that is not a scalar stops the
-   run before anything is written.
+   that fails to parse, that uses an undefined env var outside
+   ``secrets:``, ``login:`` and ``notes:``, that has a ``publishers:``
+   key, whose ``secrets:`` is not a mapping, or that has a secret that is
+   not a scalar stops the run before anything is written.
 2. Resolve the selection: exactly one of ``--all`` (every secret of
    every manifest; writing everything is always said out loud) or
    ``--only <slug>[:<name>]``, repeatable (F-54 Decision S2, resolved by

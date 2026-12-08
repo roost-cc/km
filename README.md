@@ -675,9 +675,10 @@ secrets, and a slug the target does not list is a usage error saying
 the target does not publish it. In order:
 
 1. Every manifest the target lists is loaded. A manifest that km
-   cannot read, that fails to parse, that has a `publishers:` key, whose
-   `secrets:` is not a mapping, or that has a secret that is not a
-   scalar (a mapping, a list or a date) stops the run; a manifest the
+   cannot read, that fails to parse, that uses an undefined env var
+   outside `secrets:`, `login:` and `notes:`, that has a `publishers:`
+   key, whose `secrets:` is not a mapping, or that has a secret that is
+   not a scalar (a mapping, a list or a date) stops the run; a manifest the
    target does not list is never read.
 2. Among the selected secrets, an empty generated secret (`passphrase`,
    `uuid`, `base64-32`, `ed25519` producer) is minted into its manifest.
