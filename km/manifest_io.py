@@ -283,12 +283,13 @@ def check_write_secrets(
     loader: refs.Loader, manifest_path: Path, group_name: str, names: Iterable[str]
 ) -> None:
     """Raise :class:`km.refs.RefError` when :func:`write_secrets` would
-    refuse now to set each secret of ``names`` and the group's
-    ``last_rotated``: a ``$ref`` is at one of those nodes or on its path.
-    `km rotate` runs it before a producer, which may make a change that
-    km cannot undo, such as a new Cloudflare token (F-178)."""
+    refuse now to set a new secret, each secret of ``names`` or the
+    group's ``last_rotated``: a ``$ref`` is at one of those nodes or on
+    its path. `km rotate` runs it before a producer, which may make a
+    change that km cannot undo, such as a new Cloudflare token (F-178)."""
     file = loader.file(manifest_path)
-    for pointer in [*map(_secret_pointer, names), _last_rotated_pointer(group_name)]:
+    pointers = ["/secrets", *map(_secret_pointer, names), _last_rotated_pointer(group_name)]
+    for pointer in pointers:
         file.check_write(pointer)
 
 

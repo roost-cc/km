@@ -24,8 +24,9 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -111,6 +112,12 @@ def _build_entries(gdata: dict, *, gname: str, manifest_path: Path) -> list[Mani
     return out
 
 
+def _allowed(name: str, allowed: Iterable[str]) -> bool:
+    """Whether ``name`` is in ``allowed``, a set of literal names and glob
+    patterns (entries containing ``*``), or matches one of its patterns."""
+    return name in allowed or any("*" in p and fnmatch.fnmatchcase(name, p) for p in allowed)
+
+
 def _validate_name(
     name: str,
     allowed: set[str],
@@ -118,18 +125,10 @@ def _validate_name(
     manifest_path: Path,
     gname: str,
 ) -> bool:
-    """Validate that ``name`` is in the producer's allowed-names set.
-
-    The set may contain literal names and glob patterns (entries
-    containing ``*``); names matching either are accepted.
-    """
-    if name in allowed:
+    """Validate that ``name`` is in the producer's allowed-names set
+    (:func:`_allowed`)."""
+    if _allowed(name, allowed):
         return True
-    import fnmatch
-
-    for pat in allowed:
-        if "*" in pat and fnmatch.fnmatchcase(name, pat):
-            return True
     sys.stderr.write(
         f"error: {manifest_path}: group {gname!r}: "
         f"producer returned name {name!r} not declared in group's secrets list "
@@ -231,10 +230,15 @@ def _rotate_one_manifest(
 
         # A producer may make a change km cannot undo (a new credential,
         # a deleted one), so a write the manifest would refuse stops the
-        # group before any producer runs.
+        # group before any producer runs. A glob is checked through each
+        # current secret that it matches.
+        names = {n for n in {*allowed_names, *current_secrets} if "*" not in n}
         try:
             check_write_secrets(
-                cfg.loader, manifest_path, gname, sorted(n for n in allowed_names if "*" not in n)
+                cfg.loader,
+                manifest_path,
+                gname,
+                sorted(n for n in names if _allowed(n, allowed_names)),
             )
         except refs.RefError as err:
             sys.stderr.write(
