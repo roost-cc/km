@@ -42,6 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True, metavar="<command>")
 
     from km.commands import (
+        exec,
         infisical,
         init,
         login,
@@ -60,6 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     infisical.add_parser(subparsers)
     mfa.add_parser(subparsers)
     login.add_parser(subparsers)
+    exec.add_parser(subparsers)
 
     return parser
 

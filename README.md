@@ -35,6 +35,7 @@ km resolves the active project by walking up until a directory containing
 | `km rotate [<slug>] [--force <group>]`                                        | Rotate stale or forced groups of every manifest, or of the one named by `<slug>`.                                                          |
 | `km mfa <slug> [--no-copy]`                                                   | Print the current TOTP of manifest `<slug>`'s login and copy it to the clipboard. See [Logins](#logins).                                   |
 | `km login <slug> [--no-open]`                                                 | Open manifest `<slug>`'s login `url` or start its `command`, then copy username, password or MFA token on keypress. See [Logins](#logins). |
+| `km exec <slug> --env NAME=<secret>… -- <command> [<arg>…]`                   | Run the command with each named secret of manifest `<slug>` in its environment variable `NAME`; km exits with the command's exit code.     |
 | `km infisical rotate-encryption-key <target> [--execute]`                     | Rotate the target's Infisical `ENCRYPTION_KEY` (dry run by default). See [Infisical master keys](#infisical-master-keys).                  |
 | `km infisical rotate-auth-secret <target> [--execute]`                        | Rotate the target's Infisical `AUTH_SECRET` and every token km records (dry run by default).                                               |
 
@@ -46,6 +47,18 @@ from `mfa`, and `x`, `q`, Esc, Ctrl-C or Ctrl-D exit. Only the keys the login ca
 listed, and no value is ever printed. Running the command hands km the clipboard: each key
 overwrites it, and km always clears it when the process exits. km never reads the clipboard.
 Clearing does not stop a clipboard-history manager from keeping the value.
+
+`km exec <slug> --env NAME=<secret> -- <command> [<arg>…]` replaces km with the command and sets
+each `NAME` to the secret `<secret>` of manifest `<slug>`; the command gets the rest of km's
+environment too. `--env` may be given more than once. km puts each secret in the environment and
+never in an argument, so it stays out of shell history and `ps`, and km prints no value. These
+exit 2 and run nothing: a missing manifest, a manifest that km cannot read or that does not
+parse, a missing or empty secret, a secret that is not a scalar, a secret that an environment
+variable cannot hold (a NUL byte or a character that cannot be encoded), a bad `--env`, and an
+empty command name. A command that is not found exits 127, and one that cannot start exits
+126, as `env(1)` does. To give a secret to a command's stdin, let a shell pipe it; `printf` is
+built into `sh`, so the value is in no process's arguments:
+`km exec <slug> --env TOKEN=<secret> -- sh -c 'printf %s "$TOKEN" | <command>'`.
 
 ### New projects
 
@@ -79,7 +92,7 @@ any depth. Its **slug** is its path under `manifests/` without `.yaml`:
 `manifests/apple-user.yaml` is `apple-user`, and
 `manifests/infisical/local.yaml` is `infisical/local`. Every command
 names a manifest by its slug: `km rotate <slug>`, `km publish --only
-<slug>`, `km login <slug>`, `km mfa <slug>` and a target's
+<slug>`, `km login <slug>`, `km mfa <slug>`, `km exec <slug>` and a target's
 `manifests:` list. A slug's
 segments are separated by `/`; a slug with an empty segment, a segment
 that starts with `.` (so also `..`), or a `\` names no manifest, so a
