@@ -158,15 +158,45 @@ def test_missing_and_empty_secrets_run_nothing_and_are_all_named(proj: Path, cap
     assert TOKEN not in err
 
 
-def test_a_secret_with_a_nul_byte_runs_nothing(proj: Path, capsys) -> None:
-    (proj / "manifests" / "nul.yaml").write_text('secrets:\n  t: "tok\\0value"\n')
-    assert _run(proj, "nul", "--env", "T=t", "--", "cmd") == 2
-    out, err = capsys.readouterr()
-    assert out == ""
-    assert err == (
-        f"error: {proj / 'manifests' / 'nul.yaml'}: secret 't' holds a NUL byte, "
-        "which no environment variable can hold\n"
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("tok\\0value", "holds a NUL byte, which no environment variable can hold"),
+        ("tok\\ud800value", "holds a character that the environment cannot encode"),
+    ],
+    ids=["nul", "lone-surrogate"],
+)
+def test_a_secret_that_cannot_be_encoded_runs_nothing(
+    proj: Path, capsys, value: str, reason: str
+) -> None:
+    (proj / "manifests" / "odd.yaml").write_text(f'secrets:\n  t: "{value}"\n')
+    assert _exec.run(_args(proj, "odd", "--env", "T=t", "--", "true")) == 2
+    assert capsys.readouterr() == (
+        "",
+        f"error: {proj / 'manifests' / 'odd.yaml'}: secret 't' {reason}\n",
     )
+
+
+def test_an_empty_command_name_runs_nothing(proj: Path, capsys) -> None:
+    assert _exec.run(_args(proj, "cf", "--env", "A=api_token", "--", "")) == 2
+    assert capsys.readouterr() == ("", "error: the command name is empty\n")
+
+
+@pytest.mark.parametrize(("present", "code"), [(False, 127), (True, 126)], ids=["absent", "no-x"])
+def test_an_exec_error_never_quotes_a_secret(
+    proj: Path, tmp_path: Path, capsys, present: bool, code: int
+) -> None:
+    """The real os.execvpe, with PATH set from a secret; the command is
+    absent, or present and not executable."""
+    secret_dir = tmp_path / "tok-s3cret-dir"
+    secret_dir.mkdir()
+    if present:
+        (secret_dir / "nosuch").write_text("#!/bin/sh\n")
+    (proj / "manifests" / "path.yaml").write_text(f"secrets:\n  p: {secret_dir}\n")
+    assert _exec.run(_args(proj, "path", "--env", "PATH=p", "--", "nosuch")) == code
+    err = capsys.readouterr().err
+    assert err.startswith("error: cannot run 'nosuch': ")
+    assert "tok-s3cret" not in err
 
 
 def test_a_manifest_without_secrets_names_none(proj: Path, capsys) -> None:

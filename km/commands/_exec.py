@@ -67,6 +67,18 @@ def _variables(flags: list[str]) -> dict[str, str] | None:
     return out
 
 
+def _unfit_for_env(value: str) -> str | None:
+    """Why ``value`` cannot be an environment variable's value, or None.
+    The text never quotes the value."""
+    if "\0" in value:
+        return "holds a NUL byte, which no environment variable can hold"
+    try:
+        os.fsencode(value)
+    except UnicodeEncodeError:
+        return "holds a character that the environment cannot encode"
+    return None
+
+
 def run(
     args: argparse.Namespace,
     *,
@@ -74,6 +86,9 @@ def run(
 ) -> int:
     variables = _variables(args.env)
     if variables is None:
+        return 2
+    if not args.command[0]:
+        _error("the command name is empty")
         return 2
 
     cfg = load_config(resolve_config_path(args.config))
@@ -91,10 +106,8 @@ def run(
             problems.append(f"{path}: no secret {secret!r} in `secrets:` (have: {have})")
         elif secrets[secret] == "":
             problems.append(f"{path}: secret {secret!r} is empty")
-        elif "\0" in secrets[secret]:
-            problems.append(
-                f"{path}: secret {secret!r} holds a NUL byte, which no environment variable can hold"
-            )
+        elif unfit := _unfit_for_env(secrets[secret]):
+            problems.append(f"{path}: secret {secret!r} {unfit}")
     for p in problems:
         _error(p)
     if problems:
@@ -104,5 +117,7 @@ def run(
     try:
         execvpe(args.command[0], args.command, env)
     except OSError as e:
-        _error(f"cannot run {args.command[0]!r}: {describe_error(e)}")
+        # Only errno and strerror: the filename can be built from a
+        # secret, for example a PATH that `--env` set.
+        _error(f"cannot run {args.command[0]!r}: {describe_error(OSError(e.errno, e.strerror))}")
         return _NOT_FOUND if isinstance(e, FileNotFoundError) else _CANNOT_RUN
