@@ -62,6 +62,26 @@ def test_parser_takes_slug_env_flags_and_command() -> None:
     )
 
 
+_COMMAND = ["git", "checkout", "--env", "B=b", "--", "name"]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["cf", "--env", "A=a", "--", *_COMMAND],
+        ["cf", "--env", "A=a", *_COMMAND],
+        ["--env", "A=a", "cf", "--", *_COMMAND],
+        ["--env", "A=a", "cf", *_COMMAND],
+    ],
+    ids=["separator", "no-separator", "env-first-separator", "env-first-no-separator"],
+)
+def test_the_command_s_arguments_pass_unchanged(argv: list[str]) -> None:
+    """The command's own `--` and `--env` stay its own, with or without
+    km's `--` separator."""
+    args = build_parser().parse_args(["exec", *argv])
+    assert (args.slug, args.env, args.command) == ("cf", ["A=a"], _COMMAND)
+
+
 @pytest.mark.parametrize(
     "argv",
     [["exec", "cf", "--", "cmd"], ["exec", "cf", "--env", "A=a", "--"]],
