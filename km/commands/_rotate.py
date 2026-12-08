@@ -240,7 +240,7 @@ def _rotate_one_manifest(
                 gname,
                 sorted(n for n in names if _allowed(n, allowed_names)),
             )
-        except refs.RefError as err:
+        except Exception as err:  # noqa: BLE001 -- what the write below would fail on
             sys.stderr.write(
                 f"error: {manifest_path}: group {gname!r}: cannot write the new values: "
                 f"{describe_error(err)}\n"

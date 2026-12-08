@@ -886,16 +886,34 @@ _GROUP = "max_age_days: 30, producer: {producer}, secrets: [{declared}]"
         "rotation: {$ref: '#/shared'}\n",
         "secrets:\n  token: OLD\n"
         f"rotation:\n  groups:\n    keys: {{{_GROUP}, last_rotated: {{$ref: '../holder.yaml#/date'}}}}\n",
+        # PyYAML loads these; the write's ruamel load refuses them.
+        f"secrets:\n  token: OLD\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\n"
+        "notes: {a: 1}\nnotes: {a: 2}\n",
+        f"secrets:\n  token: X\n  token: OLD\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
+        f"secrets:\n  token: OLD\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\n"
+        "x: &x {a: 1}\ny: &y {b: 1}\nnotes:\n  <<: *x\n  <<: *y\n",
     ],
-    ids=["secret", "secrets", "empty-secrets", "group", "groups", "rotation", "last-rotated"],
+    ids=[
+        "secret",
+        "secrets",
+        "empty-secrets",
+        "group",
+        "groups",
+        "rotation",
+        "last-rotated",
+        "duplicate-key",
+        "duplicate-secret",
+        "duplicate-merge",
+    ],
 )
 def test_rotate_refuses_before_any_call_when_the_manifest_cannot_be_written(
-    tmp_path: Path, capsys, httpx_mock: HTTPXMock, manifest, slug, producer, declared
+    tmp_path: Path, capsys, httpx_mock: HTTPXMock, request, manifest, slug, producer, declared
 ) -> None:
     """F-178: when a `$ref` sits at or above a node that the write sets
     (a secret of the group, a secret that its glob matches, or its
-    `last_rotated`), `km rotate` reports it and runs no producer: no
-    Cloudflare call, and the manifest stays as it was."""
+    `last_rotated`), or the write cannot load the manifest (a duplicate
+    key), `km rotate` reports it and runs no producer: no Cloudflare call,
+    and the manifest stays as it was."""
     proj = _make_project(tmp_path)
     (proj / "producers").mkdir()
     (proj / "producers" / "minting.py").write_text(
@@ -924,8 +942,11 @@ def test_rotate_refuses_before_any_call_when_the_manifest_cannot_be_written(
     assert httpx_mock.get_requests() == []
     assert not (proj / "produced").exists()
     assert path.read_text() == text
-    assert "group 'keys': cannot write the new values: RefError: cannot write" in err
-    assert "km never writes through one" in err
+    if "-duplicate-" in f"-{request.node.callspec.id}":
+        assert "group 'keys': cannot write the new values: DuplicateKeyError: line" in err
+    else:
+        assert "group 'keys': cannot write the new values: RefError: cannot write" in err
+        assert "km never writes through one" in err
 
 
 def test_rotate_with_the_cloudflare_producer_writes_the_new_token_with_no_prompt(
