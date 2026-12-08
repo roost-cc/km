@@ -22,10 +22,12 @@ replaces. :meth:`Cloudflare.produce` makes these calls on
    ``policies`` and ``condition``.
 3. ``POST /tokens`` with the admin token creates a token with the same
    name and permissions (:func:`create_body`); its ``value`` is the new
-   secret.
+   secret. If the call fails, Cloudflare may hold the new token anyway, so
+   the message says to look in the dashboard before a retry.
 4. With ``--revoke-old`` only: ``DELETE /tokens/<id>`` with the admin
    token deletes the old token. If the delete fails, an ``error:`` line
-   names the old token's id, and the new value is still returned.
+   names the old token's id and says that it may still be valid, and the
+   new value is still returned.
 
 The first token of a kind is created by hand in the dashboard, because
 the producer copies the permissions of the token it replaces.
@@ -154,18 +156,34 @@ class Cloudflare(Producer):
             path = f"/tokens/{cloudflare.segment(old_id)}"
             body = create_body(_call(admin, "GET", path, hidden))
 
-            created = _call(admin, "POST", "/tokens", hidden, json=body)
+            # The new token has the old token's name (D7), so a new token
+            # km has no id for is found by its name, beside the old one.
+            keep_old = (
+                f"two tokens are named {body['name']!r}: delete the one that is not "
+                f"token {old_id}, and keep {old_id}"
+            )
+            created = _call(
+                admin,
+                "POST",
+                "/tokens",
+                hidden,
+                json=body,
+                hint="Cloudflare may have created the new token: before a retry, look in "
+                f"the Cloudflare dashboard; if {keep_old}",
+            )
             # The new token exists: only its value matters from here, and
             # its id only names it in a message.
             created = created if isinstance(created, Mapping) else {}
             value = created.get("value")
             new_id = created.get("id")
-            new_id = new_id if cloudflare.is_segment(new_id) else f"named {body['name']!r}"
+            new_id = new_id if cloudflare.is_segment(new_id) else None
             if not isinstance(value, str) or not value:
+                find = f"delete the new token {new_id}" if new_id else keep_old
                 raise ProducerContractError(
-                    f"{_WHO}: POST /tokens: the reply has no token value; delete the new "
-                    f"token {new_id} in the Cloudflare dashboard"
+                    f"{_WHO}: POST /tokens: the reply has no token value; in the Cloudflare "
+                    f"dashboard, {find}"
                 )
+            new_id = new_id or f"named {body['name']!r}"
             hidden.append(value)
             sys.stderr.write(f"cloudflare: created token {new_id} to replace {old_id}\n")
 
@@ -175,8 +193,9 @@ class Cloudflare(Producer):
                     _request(admin, "DELETE", path, hidden)
                 except RuntimeError as err:
                     sys.stderr.write(
-                        f"error: {_WHO}: {describe_error(err)}; the old token {old_id} is "
-                        "still valid: delete it in the Cloudflare dashboard\n"
+                        f"error: {_WHO}: {describe_error(err)}; the old token {old_id} may "
+                        "still be valid: look for it in the Cloudflare dashboard, and delete "
+                        "it if it is there\n"
                     )
         finally:
             own.close()

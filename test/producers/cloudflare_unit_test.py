@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
@@ -202,21 +203,49 @@ def test_revoke_old_deletes_the_old_token_after_the_create(httpx_mock: HTTPXMock
     assert [r.method for r in httpx_mock.get_requests()] == ["GET", "GET", "POST", "DELETE"]
 
 
-def test_a_failed_delete_names_the_old_id_and_still_returns_the_new_value(
-    httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]
+# Failures after which km has not seen what Cloudflare holds: an error
+# reply, a 5xx, a reply that is not JSON, and a timeout.
+_UNSEEN = ["error-reply", "5xx", "not-json", "timeout"]
+
+
+def _stub(add, httpx_mock: HTTPXMock, failure: str, echo: tuple[str, ...]) -> None:
+    """``add`` (a stub helper) failing as ``failure`` names; an error
+    reply and a timeout echo each token of ``echo``."""
+    echoed = " or ".join(echo)
+    if failure == "timeout":
+        httpx_mock.add_exception(
+            httpx.ReadTimeout(f"timed out for {echoed}"),
+            method={_create: "POST", _delete: "DELETE"}[add],
+            url=f"{BASE}/tokens" + ("/old-id" if add is _delete else ""),
+        )
+    else:
+        add(
+            httpx_mock,
+            **{
+                "error-reply": {"status_code": 403, "json": _fail(f"no access for {echoed}")},
+                "5xx": {"status_code": 502, "text": "Bad Gateway"},
+                "not-json": {"status_code": 200, "text": "<html>"},
+            }[failure],
+        )
+
+
+@pytest.mark.parametrize("failure", list(_UNSEEN))
+def test_a_failed_delete_says_the_old_token_may_be_valid_and_still_returns_the_new_value(
+    httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str], failure: str
 ) -> None:
     _verify(httpx_mock)
     _read(httpx_mock)
     _create(httpx_mock)
-    _delete(httpx_mock, status_code=403, json=_fail(f"no access for {ADMIN}, {OLD} or {NEW}"))
+    _stub(_delete, httpx_mock, failure, TOKENS)
     out = Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(revoke_old=True))
     assert out == [Secret(name="api_token", value=NEW)]
     err = capsys.readouterr().err
-    assert (
-        "error: cloudflare producer: RuntimeError: DELETE /tokens/old-id: HTTP 403: no access for "
-        "<redacted>, <redacted> or <redacted>; the old token old-id is still valid: "
-        "delete it in the Cloudflare dashboard\n"
-    ) in err
+    assert "error: cloudflare producer: RuntimeError: DELETE /tokens/old-id: " in err
+    assert err.endswith(
+        "; the old token old-id may still be valid: look for it in the Cloudflare dashboard, "
+        "and delete it if it is there\n"
+    )
+    assert "still valid:" not in err
 
 
 # --- refusals ---
@@ -264,12 +293,24 @@ def test_a_read_reply_that_is_not_a_token_is_refused(httpx_mock: HTTPXMock) -> N
     assert httpx_mock.get_request(method="POST") is None
 
 
-def test_a_failed_create_names_the_call(httpx_mock: HTTPXMock) -> None:
+_KEEP_OLD = (
+    "two tokens are named 'paraph workers': delete the one that is not token old-id, "
+    "and keep old-id"
+)
+
+
+@pytest.mark.parametrize("failure", list(_UNSEEN))
+def test_a_failed_create_names_the_call_and_says_to_look_before_a_retry(
+    httpx_mock: HTTPXMock, failure: str
+) -> None:
     _verify(httpx_mock)
     _read(httpx_mock)
-    _create(httpx_mock, status_code=400, json=_fail(f"bad request from {ADMIN}"))
-    assert _refused(_ctx(revoke_old=True)) == (
-        "cloudflare producer: RuntimeError: POST /tokens: HTTP 400: bad request from <redacted>"
+    _stub(_create, httpx_mock, failure, (ADMIN, OLD))
+    text = _refused(_ctx(revoke_old=True))
+    assert text.startswith("cloudflare producer: RuntimeError: POST /tokens: ")
+    assert text.endswith(
+        "; Cloudflare may have created the new token: before a retry, look in the "
+        f"Cloudflare dashboard; if {_KEEP_OLD}"
     )
     assert httpx_mock.get_request(method="DELETE") is None
 
@@ -299,7 +340,10 @@ def test_a_create_reply_without_a_value_or_an_id_names_the_token_by_name(
     _verify(httpx_mock)
     _read(httpx_mock)
     _create(httpx_mock, json=_ok(None))
-    assert "delete the new token named 'paraph workers'" in _refused()
+    assert _refused() == (
+        "cloudflare producer: POST /tokens: the reply has no token value; in the Cloudflare "
+        f"dashboard, {_KEEP_OLD}"
+    )
 
 
 @pytest.mark.parametrize("names", [(), ("api_token", "other")])
