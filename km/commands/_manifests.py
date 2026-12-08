@@ -53,6 +53,12 @@ def load_or_report(loader: refs.Loader, path: Path) -> tuple[bool, dict | None]:
     return False, None
 
 
+def is_scalar(value: Any) -> bool:
+    """True when ``value`` may be a secret's value: null, a string, a
+    number or a boolean. A list, a mapping or a YAML date is not."""
+    return value is None or isinstance(value, (str, int, float, bool))
+
+
 def manifest_secrets(parsed: Mapping[str, Any]) -> dict[str, str]:
     """The manifest's ``secrets:`` as strings; null is an empty string."""
     raw = parsed.get("secrets") or {}
@@ -84,6 +90,7 @@ def located(file: str, where: str, messages: Iterable[str]) -> list[str]:
 
 
 __all__ = [
+    "is_scalar",
     "load_or_report",
     "located",
     "manifest_refs",

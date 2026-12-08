@@ -197,6 +197,27 @@ def test_a_secret_that_cannot_be_encoded_runs_nothing(
     )
 
 
+@pytest.mark.parametrize(
+    ("value", "kind"),
+    [
+        ("[x, y]", "list"),
+        ("{user: u, pw: hunter2}", "dict"),
+        ("{$ref: 'cf.yaml#/secrets'}", "dict"),
+        ("2026-12-07", "date"),
+    ],
+    ids=["list", "mapping", "ref-to-a-mapping", "date"],
+)
+def test_a_secret_that_is_not_a_scalar_runs_nothing(
+    proj: Path, capsys, value: str, kind: str
+) -> None:
+    (proj / "manifests" / "odd.yaml").write_text(f"secrets:\n  t: {value}\n")
+    assert _run(proj, "odd", "--env", "T=t", "--", "cmd") == 2
+    assert capsys.readouterr() == (
+        "",
+        f"error: {proj / 'manifests' / 'odd.yaml'}: secret 't' must be a scalar (got {kind})\n",
+    )
+
+
 def test_an_empty_command_name_runs_nothing(proj: Path, capsys) -> None:
     assert _exec.run(_args(proj, "cf", "--env", "A=api_token", "--", "")) == 2
     assert capsys.readouterr() == ("", "error: the command name is empty\n")

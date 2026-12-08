@@ -19,7 +19,7 @@ import sys
 from collections.abc import Callable
 from typing import NoReturn
 
-from km.commands._manifests import load_or_report, manifest_secrets, resolve_slug
+from km.commands._manifests import is_scalar, load_or_report, manifest_secrets, resolve_slug
 from km.config import load as load_config
 from km.config import resolve_config_path
 from km.errors import describe_error
@@ -104,6 +104,10 @@ def run(
         if secret not in secrets:
             have = ", ".join(sorted(secrets)) or "(none)"
             problems.append(f"{path}: no secret {secret!r} in `secrets:` (have: {have})")
+        elif not is_scalar(raw := parsed["secrets"][secret]):
+            problems.append(
+                f"{path}: secret {secret!r} must be a scalar (got {type(raw).__name__})"
+            )
         elif secrets[secret] == "":
             problems.append(f"{path}: secret {secret!r} is empty")
         elif unfit := _unfit_for_env(secrets[secret]):
