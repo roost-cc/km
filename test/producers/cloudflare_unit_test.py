@@ -1,0 +1,310 @@
+"""Unit tests for km.producers.cloudflare (F-178 D6 to D8), with
+Cloudflare's API stubbed by pytest-httpx."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from pytest_httpx import HTTPXMock
+
+from km.producers.cloudflare import Cloudflare
+from km.producers.contract import (
+    ManifestEntry,
+    ProduceContext,
+    ProducerContractError,
+    Secret,
+)
+
+ADMIN = "cf-admin-token-AAA"
+OLD = "cf-old-token-OOO"
+NEW = "cf-new-token-NNN"
+TOKENS = (ADMIN, OLD, NEW)
+BASE = "https://api.cloudflare.com/client/v4/accounts/acc"
+CONFIG = {"account_id": "acc", "api_token": ADMIN}
+
+OLD_TOKEN = {
+    "id": "old-id",
+    "name": "paraph workers",
+    "status": "active",
+    "issued_on": "2026-01-01T00:00:00Z",
+    "expires_on": "2027-01-01T00:00:00Z",
+    "not_before": "2026-01-01T00:00:00Z",
+    "policies": [
+        {
+            "id": "policy-id",
+            "effect": "allow",
+            "permission_groups": [
+                {"id": "pg-1", "name": "Workers Scripts Write", "meta": {"key": "k"}},
+                {"id": "pg-2", "name": "Account Settings Read"},
+            ],
+            "resources": {"com.cloudflare.api.account.acc": "*"},
+        }
+    ],
+    "condition": {"request_ip": {"in": ["192.0.2.0/24"]}},
+}
+
+
+@pytest.fixture(autouse=True)
+def output(capsys: pytest.CaptureFixture[str]):
+    """Every case: captured stdout and stderr hold no token."""
+    yield
+    out, err = capsys.readouterr()
+    for token in TOKENS:
+        assert token not in out + err
+
+
+def _entries(*names: str) -> list[ManifestEntry]:
+    return [
+        ManifestEntry(name=n, format=None, group_name="token", manifest_path=Path("/m.yaml"))
+        for n in names
+    ]
+
+
+def _ctx(*, current: str | None = OLD, revoke_old: bool = False) -> ProduceContext:
+    return ProduceContext(
+        manifest={},
+        current_secrets={} if current is None else {"api_token": current},
+        revoke_old=revoke_old,
+    )
+
+
+def _ok(result: object) -> dict:
+    return {"success": True, "errors": [], "messages": [], "result": result}
+
+
+def _fail(*messages: str) -> dict:
+    return {"success": False, "errors": [{"code": 1000, "message": m} for m in messages]}
+
+
+def _verify(httpx_mock: HTTPXMock, **kw) -> None:
+    kw.setdefault("json", _ok({"id": "old-id", "status": "active"}))
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{BASE}/tokens/verify",
+        match_headers={"Authorization": f"Bearer {OLD}"},
+        **kw,
+    )
+
+
+def _read(httpx_mock: HTTPXMock, **kw) -> None:
+    kw.setdefault("json", _ok(OLD_TOKEN))
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{BASE}/tokens/old-id",
+        match_headers={"Authorization": f"Bearer {ADMIN}"},
+        **kw,
+    )
+
+
+def _create(httpx_mock: HTTPXMock, **kw) -> None:
+    kw.setdefault("json", _ok({"id": "new-id", "name": "paraph workers", "value": NEW}))
+    httpx_mock.add_response(
+        method="POST",
+        url=f"{BASE}/tokens",
+        match_headers={"Authorization": f"Bearer {ADMIN}"},
+        **kw,
+    )
+
+
+def _delete(httpx_mock: HTTPXMock, **kw) -> None:
+    kw.setdefault("json", _ok({"id": "old-id"}))
+    httpx_mock.add_response(
+        method="DELETE",
+        url=f"{BASE}/tokens/old-id",
+        match_headers={"Authorization": f"Bearer {ADMIN}"},
+        **kw,
+    )
+
+
+def _refused(ctx: ProduceContext | None = None, entries=None) -> str:
+    """The message of the ProducerContractError that produce raises; it
+    holds no token."""
+    with pytest.raises(ProducerContractError) as ei:
+        Cloudflare(CONFIG).produce(
+            _entries("api_token") if entries is None else entries, ctx or _ctx()
+        )
+    text = str(ei.value)
+    for token in TOKENS:
+        assert token not in text
+    return text
+
+
+# --- a rotation ---
+
+
+def test_rotation_copies_the_token_and_returns_the_new_value(httpx_mock: HTTPXMock) -> None:
+    _verify(httpx_mock)
+    _read(httpx_mock)
+    _create(httpx_mock)
+    out = Cloudflare(CONFIG).produce(_entries("api_token"), _ctx())
+    assert out == [Secret(name="api_token", value=NEW)]
+    create = httpx_mock.get_request(method="POST")
+    assert json.loads(create.content) == {
+        "name": "paraph workers",
+        "policies": [
+            {
+                "effect": "allow",
+                "permission_groups": [{"id": "pg-1"}, {"id": "pg-2"}],
+                "resources": {"com.cloudflare.api.account.acc": "*"},
+            }
+        ],
+        "condition": {"request_ip": {"in": ["192.0.2.0/24"]}},
+    }
+    assert [r.method for r in httpx_mock.get_requests()] == ["GET", "GET", "POST"]
+
+
+def test_a_token_without_a_condition_is_created_without_one(httpx_mock: HTTPXMock) -> None:
+    _verify(httpx_mock)
+    _read(httpx_mock, json=_ok({k: v for k, v in OLD_TOKEN.items() if k != "condition"}))
+    _create(httpx_mock)
+    Cloudflare(CONFIG).produce(_entries("api_token"), _ctx())
+    assert "condition" not in json.loads(httpx_mock.get_request(method="POST").content)
+
+
+def test_progress_lines_name_the_calls_and_the_token_ids(
+    httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _verify(httpx_mock)
+    _read(httpx_mock)
+    _create(httpx_mock)
+    _delete(httpx_mock)
+    Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(revoke_old=True))
+    err = capsys.readouterr().err
+    assert err == (
+        "cloudflare: GET /tokens/verify -> ok\n"
+        "cloudflare: GET /tokens/old-id -> ok\n"
+        "cloudflare: POST /tokens -> ok\n"
+        "cloudflare: created token new-id to replace old-id\n"
+        "cloudflare: DELETE /tokens/old-id -> ok\n"
+    )
+
+
+# --- --revoke-old ---
+
+
+def test_no_delete_without_revoke_old(httpx_mock: HTTPXMock) -> None:
+    _verify(httpx_mock)
+    _read(httpx_mock)
+    _create(httpx_mock)
+    Cloudflare(CONFIG).produce(_entries("api_token"), _ctx())
+    assert httpx_mock.get_request(method="DELETE") is None
+
+
+def test_revoke_old_deletes_the_old_token_after_the_create(httpx_mock: HTTPXMock) -> None:
+    _verify(httpx_mock)
+    _read(httpx_mock)
+    _create(httpx_mock)
+    _delete(httpx_mock)
+    out = Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(revoke_old=True))
+    assert out == [Secret(name="api_token", value=NEW)]
+    assert [r.method for r in httpx_mock.get_requests()] == ["GET", "GET", "POST", "DELETE"]
+
+
+def test_a_failed_delete_names_the_old_id_and_still_returns_the_new_value(
+    httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _verify(httpx_mock)
+    _read(httpx_mock)
+    _create(httpx_mock)
+    _delete(httpx_mock, status_code=403, json=_fail(f"no access for {ADMIN}, {OLD} or {NEW}"))
+    out = Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(revoke_old=True))
+    assert out == [Secret(name="api_token", value=NEW)]
+    err = capsys.readouterr().err
+    assert (
+        "error: cloudflare producer: RuntimeError: DELETE /tokens/old-id: HTTP 403: no access for "
+        "<redacted>, <redacted> or <redacted>; the old token old-id is still valid: "
+        "delete it in the Cloudflare dashboard\n"
+    ) in err
+
+
+# --- refusals ---
+
+
+def test_a_failed_verify_names_the_call_and_the_fallback(httpx_mock: HTTPXMock) -> None:
+    _verify(httpx_mock, status_code=401, json=_fail(f"Invalid API Token {OLD}"))
+    text = _refused()
+    assert text.startswith(
+        "cloudflare producer: RuntimeError: GET /tokens/verify: HTTP 401: Invalid API Token <redacted>"
+    )
+    assert "`producer:` to `interactive`" in text
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_a_token_that_is_not_active_is_refused(httpx_mock: HTTPXMock) -> None:
+    _verify(httpx_mock, json=_ok({"id": "old-id", "status": "disabled"}))
+    text = _refused()
+    assert text.startswith("cloudflare producer: token old-id is 'disabled', not 'active'")
+    assert "`producer:` to `interactive`" in text
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_a_failed_read_names_the_call(httpx_mock: HTTPXMock) -> None:
+    _verify(httpx_mock)
+    _read(httpx_mock, status_code=403, json=_fail("Unauthorized to access requested resource"))
+    assert _refused() == (
+        "cloudflare producer: RuntimeError: GET /tokens/old-id: HTTP 403: "
+        "Unauthorized to access requested resource"
+    )
+    assert httpx_mock.get_request(method="POST") is None
+
+
+def test_a_read_reply_that_is_not_a_token_is_refused(httpx_mock: HTTPXMock) -> None:
+    _verify(httpx_mock)
+    _read(httpx_mock, json=_ok({"id": "old-id", "name": "n", "policies": [{"effect": "allow"}]}))
+    assert "has no name, or a policy without" in _refused()
+    assert httpx_mock.get_request(method="POST") is None
+
+
+def test_a_failed_create_names_the_call(httpx_mock: HTTPXMock) -> None:
+    _verify(httpx_mock)
+    _read(httpx_mock)
+    _create(httpx_mock, status_code=400, json=_fail(f"bad request from {ADMIN}"))
+    assert _refused(_ctx(revoke_old=True)) == (
+        "cloudflare producer: RuntimeError: POST /tokens: HTTP 400: bad request from <redacted>"
+    )
+    assert httpx_mock.get_request(method="DELETE") is None
+
+
+def test_a_create_reply_without_a_value_names_the_new_token(httpx_mock: HTTPXMock) -> None:
+    _verify(httpx_mock)
+    _read(httpx_mock)
+    _create(httpx_mock, json=_ok({"id": "new-id"}))
+    assert "delete the new token new-id" in _refused(_ctx(revoke_old=True))
+    assert httpx_mock.get_request(method="DELETE") is None
+
+
+@pytest.mark.parametrize("names", [(), ("api_token", "other")])
+def test_a_group_of_other_than_one_secret_is_refused(names: tuple[str, ...]) -> None:
+    assert "exactly one secret" in _refused(entries=_entries(*names))
+
+
+@pytest.mark.parametrize("current", [None, ""])
+def test_no_current_value_is_refused(current: str | None) -> None:
+    text = _refused(_ctx(current=current))
+    assert text.startswith("cloudflare producer: secrets.api_token has no current token")
+    assert "Cloudflare dashboard" in text
+
+
+def test_a_current_token_km_cannot_send_names_its_key(httpx_mock: HTTPXMock) -> None:
+    with pytest.raises(RuntimeError) as ei:
+        Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(current=OLD + "\n"))
+    assert str(ei.value) == (
+        "cloudflare producer: secrets.api_token holds a character that is not visible ASCII"
+    )
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ({**CONFIG, "zone": "z"}, "cloudflare producer: config.zone: unknown key"),
+        ({"api_token": ADMIN}, "cloudflare producer: config.account_id is required"),
+        ({"account_id": "acc"}, "cloudflare producer: config.api_token is required"),
+    ],
+)
+def test_a_bad_configuration_fails_the_construction(config: dict, message: str) -> None:
+    with pytest.raises(ValueError, match=message) as ei:
+        Cloudflare(config)
+    assert ADMIN not in str(ei.value)

@@ -85,21 +85,29 @@ def _redact(text: str, secrets: Collection[Any]) -> str:
 
 class Client:
     """Calls Cloudflare's API on ``/accounts/<account_id>`` with
-    ``api_token`` as the bearer. ``who`` names the caller in the token
-    check's error, such as ``cloudflare_worker publisher``. The HTTP
-    connection opens at the first call."""
+    ``api_token`` as the bearer. ``who`` and ``token_key`` name the caller
+    and the token in the token check's error, such as
+    ``cloudflare_worker publisher: config.api_token``. The HTTP connection
+    opens at the first call."""
 
-    def __init__(self, account_id: str, api_token: str, who: str) -> None:
+    def __init__(
+        self,
+        account_id: str,
+        api_token: str,
+        who: str,
+        *,
+        token_key: str = "config.api_token",
+    ) -> None:
         self._account_id = account_id
         self._api_token = api_token
-        self._who = who
+        self._token_name = f"{who}: {token_key}"
         self._client: httpx.Client | None = None
 
     def check_token(self) -> str:
         """The API token; RuntimeError naming the key, never the token,
         unless it is visible ASCII (the only text an HTTP header carries
         unchanged)."""
-        return header_token(self._api_token, f"{self._who}: config.api_token")
+        return header_token(self._api_token, self._token_name)
 
     def _http(self) -> httpx.Client:
         if self._client is None:

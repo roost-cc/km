@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 from _malformed_yaml import PYYAML_FAILURES, SECRET, text_and_ending
+from pytest_httpx import HTTPXMock
 
 from km.commands import _rotate
 from km.commands._rotate import _due_groups
@@ -860,6 +861,66 @@ def test_rotate_stops_before_produce_when_the_producer_entry_cannot_be_read(
         "`config.yaml#/targets/t/destinations/0/api_token`"
     ) in err
     assert "put a checkout of that project at" in err
+
+
+def test_rotate_with_the_cloudflare_producer_writes_the_new_token_with_no_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, httpx_mock: HTTPXMock
+) -> None:
+    """F-178: `km rotate` of a `producer: cloudflare` group copies the
+    current token through Cloudflare's API (stubbed) with the admin token
+    that its producer entry names, and writes the new value."""
+    monkeypatch.setattr("builtins.input", lambda *_a: pytest.fail("km prompted"))
+    proj = _make_project(tmp_path)
+    (proj / "manifests" / "cloudflare-admin.yaml").write_text(
+        "service: cloudflare\nsecrets:\n  api_token: ADMIN-TOKEN\n"
+    )
+    manifest = proj / "manifests" / "cloudflare-workers.yaml"
+    manifest.write_text(
+        "service: cloudflare\n"
+        "secrets:\n"
+        "  api_token: OLD-TOKEN\n"
+        "rotation:\n"
+        "  runbook: r.md\n"
+        "  groups:\n"
+        "    token:\n"
+        "      max_age_days: 90\n"
+        "      producer: cloudflare\n"
+        "      secrets:\n"
+        "        - name: api_token\n"
+    )
+    _config_path(proj).write_text(
+        "schema: 2\nenvironments: [prod]\ntargets:\n  t:\n    manifests: [cloudflare-workers]\n"
+        "    destinations:\n"
+        "      - producer: cloudflare\n"
+        "        account_id: acc\n"
+        "        api_token: {$ref: 'manifests/cloudflare-admin.yaml#/secrets/api_token'}\n"
+    )
+    base = "https://api.cloudflare.com/client/v4/accounts/acc/tokens"
+    ok = {"success": True, "errors": []}
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{base}/verify",
+        match_headers={"Authorization": "Bearer OLD-TOKEN"},
+        json={**ok, "result": {"id": "old-id", "status": "active"}},
+    )
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{base}/old-id",
+        match_headers={"Authorization": "Bearer ADMIN-TOKEN"},
+        json={**ok, "result": {"id": "old-id", "name": "workers", "policies": []}},
+    )
+    httpx_mock.add_response(
+        method="POST",
+        url=base,
+        match_headers={"Authorization": "Bearer ADMIN-TOKEN"},
+        match_json={"name": "workers", "policies": []},
+        json={**ok, "result": {"id": "new-id", "value": "NEW-TOKEN"}},
+    )
+    rc = _rotate.run(_make_args(slug=manifest.stem, config=str(_config_path(proj))))
+    assert rc == 0
+    data = yaml.safe_load(manifest.read_text())
+    assert data["secrets"]["api_token"] == "NEW-TOKEN"
+    assert data["rotation"]["groups"]["token"]["last_rotated"] == dt.date.today().isoformat()
 
 
 def test_rotate_reads_a_ref_in_secrets_and_notes_as_plain_data(tmp_path: Path) -> None:
