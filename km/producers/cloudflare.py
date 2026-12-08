@@ -109,15 +109,6 @@ def _call(
         ) from None
 
 
-def _token_id(result: Any, call: str) -> str:
-    """The ``id`` of a token in the reply of ``call``;
-    ProducerContractError unless it is one URL path segment."""
-    token_id = result.get("id") if isinstance(result, Mapping) else None
-    if not cloudflare.is_segment(token_id):
-        raise ProducerContractError(f"{_WHO}: {call}: the reply has no token id")
-    return token_id
-
-
 class Cloudflare(Producer):
     def __init__(self, config: Mapping[str, Any]) -> None:
         super().__init__(config)
@@ -148,7 +139,12 @@ class Cloudflare(Producer):
         admin.check_token()
         try:
             verified = _call(own, "GET", "/tokens/verify", hidden, hint=_FALLBACK)
-            old_id = _token_id(verified, "GET /tokens/verify")
+            verified = verified if isinstance(verified, Mapping) else {}
+            old_id = verified.get("id")
+            if not cloudflare.is_segment(old_id):
+                raise ProducerContractError(
+                    f"{_WHO}: GET /tokens/verify: the reply has no token id"
+                )
             status = verified.get("status")
             if status != "active":
                 raise ProducerContractError(
@@ -159,8 +155,12 @@ class Cloudflare(Producer):
             body = create_body(_call(admin, "GET", path, hidden))
 
             created = _call(admin, "POST", "/tokens", hidden, json=body)
-            new_id = _token_id(created, "POST /tokens")
+            # The new token exists: only its value matters from here, and
+            # its id only names it in a message.
+            created = created if isinstance(created, Mapping) else {}
             value = created.get("value")
+            new_id = created.get("id")
+            new_id = new_id if cloudflare.is_segment(new_id) else f"named {body['name']!r}"
             if not isinstance(value, str) or not value:
                 raise ProducerContractError(
                     f"{_WHO}: POST /tokens: the reply has no token value; delete the new "

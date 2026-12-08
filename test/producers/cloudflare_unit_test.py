@@ -240,6 +240,13 @@ def test_a_token_that_is_not_active_is_refused(httpx_mock: HTTPXMock) -> None:
     assert len(httpx_mock.get_requests()) == 1
 
 
+@pytest.mark.parametrize("result", [None, {"status": "active"}, {"id": "..", "status": "active"}])
+def test_a_verify_reply_without_a_token_id_is_refused(httpx_mock: HTTPXMock, result) -> None:
+    _verify(httpx_mock, json=_ok(result))
+    assert _refused() == "cloudflare producer: GET /tokens/verify: the reply has no token id"
+    assert len(httpx_mock.get_requests()) == 1
+
+
 def test_a_failed_read_names_the_call(httpx_mock: HTTPXMock) -> None:
     _verify(httpx_mock)
     _read(httpx_mock, status_code=403, json=_fail("Unauthorized to access requested resource"))
@@ -273,6 +280,26 @@ def test_a_create_reply_without_a_value_names_the_new_token(httpx_mock: HTTPXMoc
     _create(httpx_mock, json=_ok({"id": "new-id"}))
     assert "delete the new token new-id" in _refused(_ctx(revoke_old=True))
     assert httpx_mock.get_request(method="DELETE") is None
+
+
+def test_a_create_reply_without_an_id_still_returns_the_new_value(
+    httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _verify(httpx_mock)
+    _read(httpx_mock)
+    _create(httpx_mock, json=_ok({"value": NEW}))
+    out = Cloudflare(CONFIG).produce(_entries("api_token"), _ctx())
+    assert out == [Secret(name="api_token", value=NEW)]
+    assert "created token named 'paraph workers' to replace old-id" in capsys.readouterr().err
+
+
+def test_a_create_reply_without_a_value_or_an_id_names_the_token_by_name(
+    httpx_mock: HTTPXMock,
+) -> None:
+    _verify(httpx_mock)
+    _read(httpx_mock)
+    _create(httpx_mock, json=_ok(None))
+    assert "delete the new token named 'paraph workers'" in _refused()
 
 
 @pytest.mark.parametrize("names", [(), ("api_token", "other")])
