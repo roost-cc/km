@@ -23,7 +23,10 @@ replaces. :meth:`Cloudflare.produce` makes these calls on
 3. ``POST /tokens`` with the admin token creates a token with the same
    name and permissions (:func:`create_body`); its ``value`` is the new
    secret. If the call fails, Cloudflare may hold the new token anyway, so
-   the message says to look in the dashboard before a retry.
+   the message says to look in the dashboard before a retry. Older tokens
+   may have the same name (each rotation keeps the replaced token), so it
+   says to delete only a token of that name created at the minute of the
+   call or later, and to keep every older token of that name.
 4. With ``--revoke-old`` only: ``DELETE /tokens/<id>`` with the admin
    token deletes the old token. If the delete fails, an ``error:`` line
    names the old token's id and says that it may still be valid, and the
@@ -35,6 +38,7 @@ the producer copies the permissions of the token it replaces.
 
 from __future__ import annotations
 
+import datetime as dt
 import sys
 from collections.abc import Collection, Mapping
 from typing import Any
@@ -156,11 +160,14 @@ class Cloudflare(Producer):
             path = f"/tokens/{cloudflare.segment(old_id)}"
             body = create_body(_call(admin, "GET", path, hidden))
 
-            # The new token has the old token's name (D7), so a new token
-            # km has no id for is found by its name, beside the old one.
-            keep_old = (
-                f"two tokens are named {body['name']!r}: delete the one that is not "
-                f"token {old_id}, and keep {old_id}"
+            # The new token has the old token's name (D7), and older tokens
+            # may have it too (D3 keeps each replaced token). So a new token
+            # km has no id for is found by its name and its creation time.
+            since = dt.datetime.now(dt.UTC).strftime("%Y-%m-%d %H:%M UTC")
+            only_new = (
+                f"delete only a token named {body['name']!r} that was created at {since} "
+                f"or later, which this attempt may have made; keep every older token named "
+                f"{body['name']!r}, token {old_id} included: a consumer may still use them"
             )
             created = _call(
                 admin,
@@ -169,7 +176,7 @@ class Cloudflare(Producer):
                 hidden,
                 json=body,
                 hint="Cloudflare may have created the new token: before a retry, look in "
-                f"the Cloudflare dashboard; if {keep_old}",
+                f"the Cloudflare dashboard, and {only_new}",
             )
             # The new token exists: only its value matters from here, and
             # its id only names it in a message.
@@ -178,7 +185,7 @@ class Cloudflare(Producer):
             new_id = created.get("id")
             new_id = new_id if cloudflare.is_segment(new_id) else None
             if not isinstance(value, str) or not value:
-                find = f"delete the new token {new_id}" if new_id else keep_old
+                find = f"delete the new token {new_id}" if new_id else only_new
                 raise ProducerContractError(
                     f"{_WHO}: POST /tokens: the reply has no token value; in the Cloudflare "
                     f"dashboard, {find}"

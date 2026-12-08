@@ -3,7 +3,9 @@ Cloudflare's API stubbed by pytest-httpx."""
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -293,10 +295,22 @@ def test_a_read_reply_that_is_not_a_token_is_refused(httpx_mock: HTTPXMock) -> N
     assert httpx_mock.get_request(method="POST") is None
 
 
-_KEEP_OLD = (
-    "two tokens are named 'paraph workers': delete the one that is not token old-id, "
-    "and keep old-id"
-)
+_SINCE = re.compile(r"created at (\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC) or later")
+
+
+def _only_new(text: str, start: dt.datetime) -> str:
+    """The advice on a token that the create may have made, as ``text``
+    must hold it. Its time is the minute of the call: from ``start``, the
+    test's time before the call, to now."""
+    found = _SINCE.search(text)
+    assert found, text
+    at = dt.datetime.strptime(found[1], "%Y-%m-%d %H:%M UTC").replace(tzinfo=dt.UTC)
+    assert start.replace(second=0, microsecond=0) <= at <= dt.datetime.now(dt.UTC)
+    return (
+        f"delete only a token named 'paraph workers' that was created at {found[1]} or later, "
+        "which this attempt may have made; keep every older token named 'paraph workers', "
+        "token old-id included: a consumer may still use them"
+    )
 
 
 @pytest.mark.parametrize("failure", list(_UNSEEN))
@@ -306,13 +320,40 @@ def test_a_failed_create_names_the_call_and_says_to_look_before_a_retry(
     _verify(httpx_mock)
     _read(httpx_mock)
     _stub(_create, httpx_mock, failure, (ADMIN, OLD))
+    start = dt.datetime.now(dt.UTC)
     text = _refused(_ctx(revoke_old=True))
     assert text.startswith("cloudflare producer: RuntimeError: POST /tokens: ")
     assert text.endswith(
         "; Cloudflare may have created the new token: before a retry, look in the "
-        f"Cloudflare dashboard; if {_KEEP_OLD}"
+        f"Cloudflare dashboard, and {_only_new(text, start)}"
     )
     assert httpx_mock.get_request(method="DELETE") is None
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        {"status_code": 400, "json": _fail("rejected")},
+        {"status_code": 502, "text": "Bad Gateway"},
+        {"json": _ok(None)},
+    ],
+    ids=["rejected", "5xx", "no-value-or-id"],
+)
+def test_a_failed_create_after_an_earlier_rotation_does_not_say_to_delete_the_older_token(
+    httpx_mock: HTTPXMock, create: dict
+) -> None:
+    """An earlier rotation without --revoke-old kept the token it
+    replaced, under the same name (D3). So a token of that name that is
+    not the current one may be live: the advice allows a delete only of a
+    token created at the call or later, and says to keep every older one."""
+    _verify(httpx_mock)
+    _read(httpx_mock)
+    _create(httpx_mock, **create)
+    start = dt.datetime.now(dt.UTC)
+    text = _refused()
+    assert text.endswith(_only_new(text, start))
+    assert "the one that is not" not in text
+    assert "two tokens" not in text
 
 
 def test_a_create_reply_without_a_value_names_the_new_token(httpx_mock: HTTPXMock) -> None:
@@ -340,9 +381,11 @@ def test_a_create_reply_without_a_value_or_an_id_names_the_token_by_name(
     _verify(httpx_mock)
     _read(httpx_mock)
     _create(httpx_mock, json=_ok(None))
-    assert _refused() == (
+    start = dt.datetime.now(dt.UTC)
+    text = _refused()
+    assert text == (
         "cloudflare producer: POST /tokens: the reply has no token value; in the Cloudflare "
-        f"dashboard, {_KEEP_OLD}"
+        f"dashboard, {_only_new(text, start)}"
     )
 
 
