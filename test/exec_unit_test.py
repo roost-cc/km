@@ -287,7 +287,7 @@ def test_a_manifest_that_does_not_parse_runs_nothing_and_hides_its_secret(
     assert _run(proj, "cf", "--env", "A=password", "--", "cmd") == 2
     err = capsys.readouterr().err
     assert SECRET not in err
-    assert "cf.yaml: yaml parse error: " in err
+    assert "cf.yaml: YAML parse error: " in err
     assert err.endswith(ending)
 
 

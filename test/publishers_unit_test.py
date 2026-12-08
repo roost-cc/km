@@ -1219,6 +1219,38 @@ def test_a_manifest_with_publishers_is_reported_by_validate_and_refused_by_publi
     assert message.startswith(f"manifests/g.yaml: ValueError: {moved}")
 
 
+def test_publish_refuses_a_manifest_it_cannot_read(tmp_path, monkeypatch, capsys):
+    """A manifest of mode 000 is a manifest error (F-200 D1): an `error:`
+    line that names the file, no traceback, no value, and no publisher call."""
+    fake = _FakePublisher()
+    _patch_destinations(monkeypatch, _publish, fake)
+    proj = _make_project(tmp_path)
+    path = _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
+    break_yaml_file(path, "unreadable")
+
+    assert _publish.run(_publish_args(proj, "dev")) == 1
+    err = capsys.readouterr().err
+    assert "error: manifests/g.yaml: PermissionError: " in err
+    assert "nothing written" in err
+    assert fake.calls == [] and fake.publish_calls == [] and fake.store == {}
+    assert "y: z" not in err
+
+
+def test_validate_reports_a_manifest_it_cannot_read(tmp_path, monkeypatch, capsys):
+    """A manifest of mode 000 is one schema row that names the file
+    (F-200 D1), with no traceback."""
+    _patch_destinations(monkeypatch, _validate, _FakePublisher())
+    proj = _make_project(tmp_path)
+    path = _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
+    break_yaml_file(path, "unreadable")
+
+    assert _validate.run(_validate_args(proj, "dev", schema_only=True)) == 1
+    [error] = json.loads(capsys.readouterr().out)["schema"]["errors"]
+    assert error["manifest"] == "manifests/g.yaml"
+    [message] = error["errors"]
+    assert message.startswith("manifests/g.yaml: PermissionError: ")
+
+
 def test_validate_schema_only_skips_publication(tmp_path, monkeypatch, capsys):
     """`--schema-only` never collects from a destination."""
 

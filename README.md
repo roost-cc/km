@@ -674,9 +674,9 @@ unknown slug or name is a usage error listing the manifest's groups and
 secrets, and a slug the target does not list is a usage error saying
 the target does not publish it. In order:
 
-1. Every manifest the target lists is loaded. A manifest that fails
-   to parse stops the run; a manifest the target does not list is never
-   read.
+1. Every manifest the target lists is loaded. A manifest that km
+   cannot read or that fails to parse stops the run; a manifest the
+   target does not list is never read.
 2. Among the selected secrets, an empty generated secret (`passphrase`,
    `uuid`, `base64-32`, `ed25519` producer) is minted into its manifest.
    An empty `static`, `interactive` or vendor secret fails the publish

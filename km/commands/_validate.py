@@ -52,15 +52,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from km import refs
 from km.commands._manifests import (
+    READ_ERRORS,
     is_scalar,
     located,
     manifest_refs,
     manifest_secrets,
     project_manifests,
+    read_error,
 )
 from km.config import RETIRED_DIRECTORIES, LoadedConfig, resolve_config_path
 from km.config import load as load_config
@@ -214,17 +214,15 @@ def _validate_file(
     """
     errors: list[str] = []
     loc = path.relative_to(project.dir).as_posix()
-    file = cfg.loader.file(path)
     try:
+        file = cfg.loader.file(path)
         skip, ref_problems = _warn_unavailable(file.problems(), loc)
         rotated = _rotated_ref_errors(file, loc)
         if ref_problems:
             return [*(f"{loc}: {e}" for e in ref_problems), *rotated], None
         data = load_manifest(cfg.loader, path, skip)
-    except yaml.YAMLError as e:
-        return [f"{path.name}: YAML parse error: {describe_error(e)}"], None
-    except (FileNotFoundError, ValueError) as e:
-        return [f"{loc}: {describe_error(e)}"], None
+    except READ_ERRORS as e:
+        return [read_error(loc, e)], None
     if data is None:
         return [f"{path.name}: top-level must be a mapping"], None
 
@@ -781,8 +779,8 @@ def run(args: argparse.Namespace) -> int:
             if slug not in unlisted:
                 continue
             rel = fp.relative_to(project.dir).as_posix()
-            file = cfg.loader.file(fp)
             try:
+                file = cfg.loader.file(fp)
                 data = file.written()
                 if isinstance(data, dict):
                     # A `$ref` in `login:` km cannot read is a warning, and
@@ -790,11 +788,8 @@ def run(args: argparse.Namespace) -> int:
                     skip, _ = _warn_unavailable(file.problems(only=["login"]), rel)
                     _, problems = _warn_unavailable(file.problems(only=["notes"]), rel)
                     moved = publishers_error(file)
-            except yaml.YAMLError as e:
-                result.schema_errors[rel] = [f"{rel}: YAML parse error: {describe_error(e)}"]
-                continue
-            except (OSError, ValueError) as e:
-                result.schema_errors[rel] = [f"{rel}: {describe_error(e)}"]
+            except READ_ERRORS as e:
+                result.schema_errors[rel] = [read_error(rel, e)]
                 continue
             if not isinstance(data, dict):
                 result.schema_errors[rel] = [f"{rel}: top-level must be a mapping"]

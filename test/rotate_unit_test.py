@@ -510,7 +510,7 @@ def test_a_manifest_that_does_not_parse_is_reported_without_its_secret(
 
     err = capsys.readouterr().err
     assert SECRET not in err
-    assert "x.yaml: yaml parse error: " in err
+    assert "x.yaml: YAML parse error: " in err
     assert ending in err
 
 

@@ -40,16 +40,29 @@ def resolve_slug(project: Project, cfg: LoadedConfig, slug: str) -> Path:
     return by_slug[slug]
 
 
+# What reading and parsing a manifest raises: a YAML error, a file km
+# cannot open (OSError), and a RefError, a UnicodeDecodeError or a
+# ``publishers:`` key (ValueError).
+READ_ERRORS = (yaml.YAMLError, OSError, ValueError)
+
+
+def read_error(label: str | Path, err: BaseException) -> str:
+    """The text of ``err``, one of :data:`READ_ERRORS`, for the manifest
+    ``label``: the file and :func:`km.errors.describe_error` of the
+    error, never a value."""
+    if isinstance(err, yaml.YAMLError):
+        return f"{label}: YAML parse error: {describe_error(err)}"
+    return f"{label}: {describe_error(err)}"
+
+
 def load_or_report(loader: refs.Loader, path: Path) -> tuple[bool, dict | None]:
     """``(True, load_manifest(loader, path))``; on a read or parse error,
-    print the error and give ``(False, None)``. The error names the
-    file and :func:`km.errors.describe_error` of the error, never a value."""
+    print :func:`read_error` and give ``(False, None)``."""
     try:
         return True, load_manifest(loader, path)
-    except yaml.YAMLError as e:
-        sys.stderr.write(f"error: {path}: yaml parse error: {describe_error(e)}\n")
-    except (OSError, ValueError) as e:
-        sys.stderr.write(f"error: {path}: {describe_error(e)}\n")
+    except READ_ERRORS as e:
+        message = read_error(path, e)
+    sys.stderr.write(f"error: {message}\n")
     return False, None
 
 
@@ -90,11 +103,13 @@ def located(file: str, where: str, messages: Iterable[str]) -> list[str]:
 
 
 __all__ = [
+    "READ_ERRORS",
     "is_scalar",
     "load_or_report",
     "located",
     "manifest_refs",
     "manifest_secrets",
     "project_manifests",
+    "read_error",
     "resolve_slug",
 ]

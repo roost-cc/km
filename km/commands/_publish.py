@@ -48,10 +48,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from km import refs
-from km.commands._manifests import manifest_refs, manifest_secrets, project_manifests
+from km.commands._manifests import (
+    READ_ERRORS,
+    manifest_refs,
+    manifest_secrets,
+    project_manifests,
+    read_error,
+)
 from km.config import Destination, LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
@@ -122,11 +126,8 @@ def _read_target_manifests(
         rel = path.relative_to(project.dir).as_posix()
         try:
             parsed = load_manifest(cfg.loader, path)
-        except yaml.YAMLError as e:
-            errors.append(f"{rel}: YAML parse error: {describe_error(e)}")
-            continue
-        except (FileNotFoundError, ValueError) as e:
-            errors.append(f"{rel}: {describe_error(e)}")
+        except READ_ERRORS as e:
+            errors.append(read_error(rel, e))
             continue
         if parsed is None:
             continue
