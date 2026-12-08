@@ -51,9 +51,11 @@ Clearing does not stop a clipboard-history manager from keeping the value.
 `km exec <slug> --env NAME=<secret> -- <command> [<arg>…]` replaces km with the command and sets
 each `NAME` to the secret `<secret>` of manifest `<slug>`; the command gets the rest of km's
 environment too. `--env` may be given more than once. km puts each secret in the environment and
-never in an argument, so it stays out of shell history and `ps`, and km prints no value. A
-missing manifest, a manifest that does not parse, a missing or empty secret, or a bad `--env`
-exits 2 and runs nothing. A command that is not found exits 127, and one that cannot start exits
+never in an argument, so it stays out of shell history and `ps`, and km prints no value. These
+exit 2 and run nothing: a missing manifest, a manifest that km cannot read or that does not
+parse, a missing or empty secret, a secret that is not a scalar, a secret that an environment
+variable cannot hold (a NUL byte or a character that cannot be encoded), a bad `--env`, and an
+empty command name. A command that is not found exits 127, and one that cannot start exits
 126, as `env(1)` does. To give a secret to a command's stdin, let a shell pipe it; `printf` is
 built into `sh`, so the value is in no process's arguments:
 `km exec <slug> --env TOKEN=<secret> -- sh -c 'printf %s "$TOKEN" | <command>'`.
