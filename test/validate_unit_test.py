@@ -872,6 +872,45 @@ def test_validate_reports_each_broken_ref_in_unlisted_login(
         ), out
 
 
+@pytest.mark.parametrize("listed", [False, True], ids=["unlisted", "listed"])
+def test_validate_reports_a_manifest_that_links_outside_the_project(
+    tmp_path: Path, monkeypatch, capsys, listed: bool
+) -> None:
+    """F-200: a manifest km refuses to open (a symlink out of the project)
+    is a schema row, not a traceback, whether the target lists it or not."""
+    import argparse
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    d = _manifests(proj, published=_LISTED)
+    (tmp_path / "outside.yaml").write_text("service: outside\n")
+    (d / "linked.yaml").symlink_to(tmp_path / "outside.yaml")
+    manifests = "[published, linked]" if listed else "[published]"
+    (proj.dir / "config.yaml").write_text(
+        f"schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: {manifests}\n"
+        "    destinations:\n      - publisher: template_file\n"
+        "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
+        f"        root: {tmp_path / 'out'}\n"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            schema_only=True,
+            json=False,
+            verbose=False,
+        )
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert any(
+        line.strip().startswith("manifests/linked.yaml: RefError: ") for line in out.splitlines()
+    ), out
+
+
 @pytest.mark.parametrize(
     ("body", "files"),
     [
