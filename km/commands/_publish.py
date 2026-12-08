@@ -55,6 +55,7 @@ from km.commands._manifests import (
     manifest_secrets,
     project_manifests,
     read_error,
+    secrets_errors,
 )
 from km.config import Destination, LoadedConfig, resolve_config_path
 from km.config import load as load_config
@@ -131,8 +132,8 @@ def _read_target_manifests(
             continue
         if parsed is None:
             continue
-        if parsed.get("secrets") is not None and not isinstance(parsed.get("secrets"), dict):
-            errors.append(f"{rel}: `secrets:` must be a mapping")
+        if problems := secrets_errors(parsed):
+            errors.extend(f"{rel}: {p}" for p in problems)
             continue
         out.append(
             _Manifest(

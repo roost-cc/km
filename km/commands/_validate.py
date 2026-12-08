@@ -55,12 +55,12 @@ from typing import Any
 from km import refs
 from km.commands._manifests import (
     READ_ERRORS,
-    is_scalar,
     located,
     manifest_refs,
     manifest_secrets,
     project_manifests,
     read_error,
+    secrets_errors,
 )
 from km.config import RETIRED_DIRECTORIES, LoadedConfig, resolve_config_path
 from km.config import load as load_config
@@ -229,14 +229,8 @@ def _validate_file(
     errors.extend(f"{loc}: {e}" for e in login_errors(file, skip))
     errors.extend(rotated)
 
-    secrets = data.get("secrets") or {}
-    if not isinstance(secrets, dict):
-        errors.append(f"{loc}: `secrets:` must be a mapping")
-        secrets = {}
-
-    for k, v in secrets.items():
-        if not is_scalar(v):
-            errors.append(f"{loc}: secrets['{k}']: value must be a scalar (got {type(v).__name__})")
+    errors.extend(f"{loc}: {e}" for e in secrets_errors(data))
+    secrets = data.get("secrets") if isinstance(data.get("secrets"), dict) else {}
 
     rotation = data.get("rotation")
     if rotation is None:

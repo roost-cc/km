@@ -72,6 +72,22 @@ def is_scalar(value: Any) -> bool:
     return value is None or isinstance(value, (str, int, float, bool))
 
 
+def secrets_errors(parsed: Mapping[str, Any]) -> list[str]:
+    """The problems of the manifest's ``secrets:``: it is not a mapping,
+    or a value is not a scalar (:func:`is_scalar`). Each message names
+    the secret and never its value; the caller puts the file in front."""
+    raw = parsed.get("secrets")
+    if raw is None:
+        return []
+    if not isinstance(raw, Mapping):
+        return ["`secrets:` must be a mapping"]
+    return [
+        f"secrets['{k}']: value must be a scalar (got {type(v).__name__})"
+        for k, v in raw.items()
+        if not is_scalar(v)
+    ]
+
+
 def manifest_secrets(parsed: Mapping[str, Any]) -> dict[str, str]:
     """The manifest's ``secrets:`` as strings; null is an empty string."""
     raw = parsed.get("secrets") or {}
@@ -112,4 +128,5 @@ __all__ = [
     "project_manifests",
     "read_error",
     "resolve_slug",
+    "secrets_errors",
 ]

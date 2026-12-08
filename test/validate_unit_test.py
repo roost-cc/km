@@ -87,6 +87,21 @@ def test_login_only_manifest_is_valid(tmp_path: Path) -> None:
     assert _errs(p, proj, cfg) == []
 
 
+@pytest.mark.parametrize(
+    ("block", "error"),
+    [
+        ("secrets:\n  k: {a: 1}\n", "secrets['k']: value must be a scalar (got dict)"),
+        ("secrets:\n  k: [1]\n", "secrets['k']: value must be a scalar (got list)"),
+        ("secrets: []\n", "`secrets:` must be a mapping"),
+    ],
+)
+def test_validate_reports_a_bad_secrets_block(tmp_path: Path, block: str, error: str) -> None:
+    """The shared `secrets:` check (F-200 D2) names the secret, never its value."""
+    proj, cfg = _project(tmp_path)
+    p = _write(proj, "m.yaml", "service: m\n" + block)
+    assert f"m.yaml: {error}" in _errs(p, proj, cfg)
+
+
 def test_login_with_password_and_rotation_is_valid(tmp_path: Path) -> None:
     proj, cfg = _project(tmp_path)
     p = _write(

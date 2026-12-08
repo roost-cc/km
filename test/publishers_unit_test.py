@@ -1251,6 +1251,30 @@ def test_validate_reports_a_manifest_it_cannot_read(tmp_path, monkeypatch, capsy
     assert message.startswith("manifests/g.yaml: PermissionError: ")
 
 
+@pytest.mark.parametrize(
+    ("value", "kind"), [("{a: CID}", "dict"), ("[CID]", "list"), ("2026-01-02", "date")]
+)
+@pytest.mark.parametrize("execute", [False, True])
+def test_publish_refuses_a_secret_that_is_not_a_scalar(
+    tmp_path, monkeypatch, capsys, execute, value, kind
+):
+    """A secret that is not a scalar is a manifest error (F-200 D2): km
+    publish names it, writes nothing and calls no publisher, in a dry run
+    too."""
+    fake = _FakePublisher()
+    _patch_destinations(monkeypatch, _publish, fake)
+    proj = _make_project(tmp_path)
+    _write_manifest(proj, "g.yaml", G_MANIFEST.replace("CID", value), G_SECTIONS)
+
+    assert _publish.run(_publish_args(proj, "dev", execute=execute)) == 1
+    err = capsys.readouterr().err
+    assert (
+        f"error: manifests/g.yaml: secrets['client_id']: value must be a scalar (got {kind})" in err
+    )
+    assert "nothing written" in err
+    assert fake.calls == [] and fake.store == {}
+
+
 def test_validate_schema_only_skips_publication(tmp_path, monkeypatch, capsys):
     """`--schema-only` never collects from a destination."""
 
