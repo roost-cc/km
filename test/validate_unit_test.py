@@ -93,6 +93,7 @@ def test_login_only_manifest_is_valid(tmp_path: Path) -> None:
         ("secrets:\n  k: {a: 1}\n", "secrets['k']: value must be a scalar (got dict)"),
         ("secrets:\n  k: [1]\n", "secrets['k']: value must be a scalar (got list)"),
         ("secrets: []\n", "`secrets:` must be a mapping"),
+        ("secrets: ''\n", "`secrets:` must be a mapping"),
     ],
 )
 def test_validate_reports_a_bad_secrets_block(tmp_path: Path, block: str, error: str) -> None:

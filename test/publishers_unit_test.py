@@ -1236,6 +1236,22 @@ def test_publish_refuses_a_manifest_it_cannot_read(tmp_path, monkeypatch, capsys
     assert "y: z" not in err
 
 
+def test_publish_refuses_a_manifest_that_is_not_utf8(tmp_path, monkeypatch, capsys):
+    """A manifest km cannot decode is a manifest error (F-200 D1), like
+    one it cannot open: an `error:` line, no traceback, no publisher call."""
+    fake = _FakePublisher()
+    _patch_destinations(monkeypatch, _publish, fake)
+    proj = _make_project(tmp_path)
+    path = _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
+    path.write_bytes(b"service: g\nsecrets:\n  client_id: \xff\n")
+
+    assert _publish.run(_publish_args(proj, "dev")) == 1
+    err = capsys.readouterr().err
+    assert "error: manifests/g.yaml: UnicodeDecodeError: " in err
+    assert "nothing written" in err
+    assert fake.calls == [] and fake.publish_calls == [] and fake.store == {}
+
+
 def test_validate_reports_a_manifest_it_cannot_read(tmp_path, monkeypatch, capsys):
     """A manifest of mode 000 is one schema row that names the file
     (F-200 D1), with no traceback."""
