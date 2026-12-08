@@ -58,7 +58,13 @@ from typing import Any
 import yaml
 
 from km import refs
-from km.commands._manifests import located, manifest_refs, manifest_secrets, project_manifests
+from km.commands._manifests import (
+    is_scalar,
+    located,
+    manifest_refs,
+    manifest_secrets,
+    project_manifests,
+)
 from km.config import RETIRED_DIRECTORIES, LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
@@ -265,7 +271,7 @@ def _validate_file(
         secrets = {}
 
     for k, v in secrets.items():
-        if v is not None and not isinstance(v, (str, int, float, bool)):
+        if not is_scalar(v):
             errors.append(f"{loc}: secrets['{k}']: value must be a scalar (got {type(v).__name__})")
 
     rotation = data.get("rotation")
