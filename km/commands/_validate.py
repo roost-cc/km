@@ -725,8 +725,8 @@ def run(args: argparse.Namespace) -> int:
     if target_name in cfg.unresolved:
         # Report every `$ref` of the config that does not resolve, except
         # in other targets: their files may be ones this user cannot read.
-        # Nor in the target's producer entries: the target does not read
-        # them (F-178 D10).
+        # The target's producer entries are checked as for a target that
+        # loads (F-178 D10): the target does not read them.
         others = [*cfg.targets, *cfg.unresolved]
         producers = [e.pointer for e in cfg.producer_entries if e.target == target_name]
         # A `$ref` the target cannot read is an error here, not a warning
@@ -740,8 +740,12 @@ def run(args: argparse.Namespace) -> int:
                 ]
             )
         ]
-        if config_errors:
-            result.schema_errors[cfg.path.name] = [f"{cfg.path.name}: {e}" for e in config_errors]
+        lines = [
+            *(f"{cfg.path.name}: {e}" for e in config_errors),
+            *_producer_entry_errors(cfg, target_name),
+        ]
+        if lines:
+            result.schema_errors[cfg.path.name] = lines
         # And every `$ref` problem of the target's mapping files.
         for file, found in cfg.mapping_problems.get(target_name, {}).items():
             result.schema_errors[file] = [f"{file}: {e}" for e in found]

@@ -1448,6 +1448,65 @@ def test_validate_reports_the_errors_of_a_producer_entry(
     assert "manifests/workers.yaml: `rotation.runbook` is required" in out
 
 
+_ENTRY_AT = "target 'local' producer 'cloudflare'"
+
+
+@pytest.mark.parametrize(
+    ("cause", "reason"),
+    [
+        ("root: $KM_TEST_ROOT_UNSET", "undefined env var(s): $KM_TEST_ROOT_UNSET"),
+        ("root: {$ref: 'manifests/workers.yaml#/nope'}", "`manifests/workers.yaml#` has no `nope`"),
+    ],
+    ids=["unset-variable", "missing-pointer"],
+)
+@pytest.mark.parametrize(
+    ("case", "entry", "line"),
+    [
+        (
+            "ok",
+            _producer_entry(f"{_OTHER}manifests/user.yaml#/login/id")
+            + "        account_id: $KM_TEST_UNSET\n",
+            f"config.yaml: {_ENTRY_AT}: undefined env var(s): $KM_TEST_UNSET",
+        ),
+        (
+            "ok",
+            _producer_entry(f"{_OTHER}manifests/user.yaml#/nope"),
+            f"config.yaml: {_ENTRY_AT}: RefError: cannot read "
+            "`config.yaml#/targets/local/destinations/2/api_token`",
+        ),
+        (
+            "unset",
+            _producer_entry(f"{_OTHER}manifests/user.yaml#/login/id"),
+            f"warn: config.yaml: {_ENTRY_AT}: RefUnavailable: cannot read "
+            "`config.yaml#/targets/local/destinations/2/api_token`",
+        ),
+    ],
+    ids=["entry-unset-variable", "entry-missing-pointer", "entry-unreadable-project"],
+)
+def test_validate_reports_producer_entry_problems_of_an_unresolved_target(
+    tmp_path: Path, monkeypatch, capsys, cause, reason, case, entry, line
+) -> None:
+    """F-178 D10: when km leaves the target out for another reason, `km
+    validate <target>` still reports the problems of its producer entries
+    as for a target that loads: a `$ref` km cannot read is a `warn:` line,
+    and every other problem is an error. The reason is reported too."""
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    monkeypatch.delenv("KM_TEST_ROOT_UNSET", raising=False)
+    other = (
+        "      - publisher: template_file\n        mapping: mappings/template_file.yaml\n"
+        f"        envs: [dev]\n        {cause}\n"
+    )
+    try:
+        rc = _other_project(tmp_path, monkeypatch, case, _LISTED, other + entry)
+    except SystemExit as e:
+        rc = e.code
+    out, err = capsys.readouterr()
+    assert rc != 0
+    assert line in (err if line.startswith("warn: ") else out), out + err
+    assert reason in out + err
+    assert ("warn:" in err) is line.startswith("warn: ")
+
+
 def test_validate_fails_a_target_whose_ref_it_cannot_read(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
