@@ -139,6 +139,18 @@ class Producer(ABC):
         """
         return [e.name for e in entries]
 
+    @classmethod
+    def group_problems(cls, group: Mapping[str, Any]) -> list[str]:
+        """The problems of the producer's own keys in rotation group
+        ``group`` (F-207 A8), one line each, naming the key path.
+
+        Default: none. `km validate`'s schema gate calls it for each group
+        of each listed manifest, before it builds any producer, so it is a
+        class method: it reads no producer configuration and calls no
+        external system.
+        """
+        return []
+
     @abstractmethod
     def produce(
         self, entries: list[ManifestEntry], ctx: ProduceContext

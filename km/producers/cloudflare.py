@@ -11,6 +11,13 @@ loads)::
 admin token: an account-owned token with Account API Tokens Write. Any
 other key fails the construction (:func:`km.cloudflare.check_config`).
 
+The rotation group declares its token in a ``token:`` key (F-207 D1):
+its ``name``, and its ``policies``, each with a ``kind`` (``account`` or
+``zone``), ``permissions`` (Cloudflare's permission group names) and, for
+a ``zone`` policy, ``zones`` (zone names). :func:`parse_declaration`
+reads it, and :meth:`Cloudflare.group_problems` gives its problems to
+`km validate`'s schema gate.
+
 The rotation group declares exactly one secret, the token. Its current
 value in the manifest's ``secrets:`` is the token that the rotation
 replaces. :meth:`Cloudflare.produce` makes these calls on
@@ -41,6 +48,7 @@ from __future__ import annotations
 import datetime as dt
 import sys
 from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from km import cloudflare
@@ -52,6 +60,109 @@ _FALLBACK = (
     "to replace it by hand, set the group's `producer:` to `interactive` and paste a "
     "token created in the Cloudflare dashboard"
 )
+
+
+@dataclass(frozen=True)
+class TokenPolicy:
+    """One policy of a token declaration (F-207 D1). An ``account``
+    policy's resource is the producer entry's account, so its ``zones``
+    is empty; a ``zone`` policy names its zones."""
+
+    kind: str
+    permissions: tuple[str, ...]
+    zones: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class TokenDeclaration:
+    """A rotation group's ``token:`` key (F-207 D1): the token's name and
+    its policies, each of effect ``allow``."""
+
+    name: str
+    policies: tuple[TokenPolicy, ...]
+
+
+_TOKEN_KEYS = ("name", "policies")
+_POLICY_KEYS = ("kind", "permissions", "zones")
+_KINDS = ("account", "zone")
+_NAME_MAX = 120  # Cloudflare's limit on a token's name
+
+
+def _unknown_keys(block: Mapping[str, Any], known: tuple[str, ...], at: str) -> list[str]:
+    unknown = [str(k) for k in block if k not in known]
+    if not unknown:
+        return []
+    return [f"{at}: unknown key(s) {', '.join(unknown)}; known keys: {', '.join(known)}"]
+
+
+def _names(value: Any, at: str) -> tuple[tuple[str, ...], list[str]]:
+    """``value`` as a non-empty list of distinct non-empty strings, and
+    the problems that keep it from being one."""
+    if not isinstance(value, list) or not value:
+        return (), [f"{at}: must be a non-empty list"]
+    problems: list[str] = []
+    seen: list[str] = []
+    for i, item in enumerate(value):
+        if not isinstance(item, str) or not item:
+            problems.append(f"{at}[{i}]: must be a non-empty string")
+        elif item in seen:
+            problems.append(f"{at}[{i}]: {item!r} is repeated")
+        else:
+            seen.append(item)
+    return tuple(seen), problems
+
+
+def _parse_policy(policy: Any, at: str) -> tuple[TokenPolicy | None, list[str]]:
+    if not isinstance(policy, Mapping):
+        return None, [f"{at}: must be a mapping"]
+    problems = _unknown_keys(policy, _POLICY_KEYS, at)
+    kind = policy.get("kind")
+    if kind not in _KINDS:
+        problems.append(f"{at}.kind: must be one of {', '.join(_KINDS)}")
+    permissions, found = _names(policy.get("permissions"), f"{at}.permissions")
+    problems.extend(found)
+    zones: tuple[str, ...] = ()
+    if kind == "zone":
+        if "zones" not in policy:
+            problems.append(f"{at}.zones: required for kind 'zone'")
+        else:
+            zones, found = _names(policy["zones"], f"{at}.zones")
+            problems.extend(found)
+    elif kind == "account" and "zones" in policy:
+        problems.append(f"{at}.zones: not allowed for kind 'account' (its resource is the account)")
+    if problems:
+        return None, problems
+    return TokenPolicy(kind=kind, permissions=permissions, zones=zones), []
+
+
+def parse_declaration(group: Mapping[str, Any]) -> tuple[TokenDeclaration | None, list[str]]:
+    """The token declaration of rotation group ``group`` (its ``token:``
+    key, F-207 D1), and every problem with it, one line each, naming the
+    key path. The declaration is None when there is a problem."""
+    token = group.get("token")
+    if token is None:
+        return None, ["token: required (the token's name and policies)"]
+    if not isinstance(token, Mapping):
+        return None, ["token: must be a mapping"]
+    problems = _unknown_keys(token, _TOKEN_KEYS, "token")
+    name = token.get("name")
+    if not isinstance(name, str) or not name:
+        problems.append("token.name: required (a non-empty string)")
+    elif len(name) > _NAME_MAX:
+        problems.append(f"token.name: at most {_NAME_MAX} characters (got {len(name)})")
+    raw = token.get("policies")
+    policies: list[TokenPolicy] = []
+    if not isinstance(raw, list) or not raw:
+        problems.append("token.policies: must be a non-empty list")
+    else:
+        for i, item in enumerate(raw):
+            policy, found = _parse_policy(item, f"token.policies[{i}]")
+            problems.extend(found)
+            if policy is not None:
+                policies.append(policy)
+    if problems:
+        return None, problems
+    return TokenDeclaration(name=name, policies=tuple(policies)), []
 
 
 def create_body(token: Any) -> dict[str, Any]:
@@ -121,6 +232,11 @@ class Cloudflare(Producer):
         cloudflare.check_config(config, _WHO)
         self._account_id: str = config["account_id"]
         self._api_token: str = config["api_token"]
+
+    @classmethod
+    def group_problems(cls, group: Mapping[str, Any]) -> list[str]:
+        """The problems of the group's token declaration (F-207 D1)."""
+        return parse_declaration(group)[1]
 
     def produce(self, entries, ctx):
         if len(entries) != 1:
@@ -210,4 +326,4 @@ class Cloudflare(Producer):
         return [Secret(name=entry.name, value=value)]
 
 
-__all__ = ["Cloudflare", "create_body"]
+__all__ = ["Cloudflare", "TokenDeclaration", "TokenPolicy", "create_body", "parse_declaration"]

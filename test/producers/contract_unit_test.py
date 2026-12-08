@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
+import inspect
+import pkgutil
 from pathlib import Path
 
 import pytest
 
-from km.producers.contract import ManifestEntry, ProducerContractError
+from km.producers.contract import ManifestEntry, Producer, ProducerContractError
 
 
 def test_manifest_entry_is_frozen() -> None:
@@ -37,6 +40,29 @@ def test_manifest_entry_equality() -> None:
     a = ManifestEntry(name="x", format=None, group_name="g", manifest_path=Path("/m.yaml"))
     b = ManifestEntry(name="x", format=None, group_name="g", manifest_path=Path("/m.yaml"))
     assert a == b
+
+
+def test_group_problems_is_a_class_method_that_finds_none_by_default() -> None:
+    """F-207 A8: a producer that does not override it reports no problem,
+    and the schema gate calls it on the class."""
+
+    class Plain(Producer):
+        def produce(self, entries, ctx):
+            return []
+
+    assert Plain.group_problems({"producer": "plain", "anything": 1}) == []
+
+
+def test_only_the_cloudflare_producer_overrides_group_problems() -> None:
+    import km.producers
+
+    overriding = set()
+    for info in pkgutil.iter_modules(km.producers.__path__):
+        module = importlib.import_module(f"km.producers.{info.name}")
+        for _, cls in inspect.getmembers(module, inspect.isclass):
+            if issubclass(cls, Producer) and "group_problems" in vars(cls):
+                overriding.add(cls.__qualname__)
+    assert overriding == {"Producer", "Cloudflare"}
 
 
 def test_producer_contract_error_is_exception() -> None:

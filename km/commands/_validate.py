@@ -7,7 +7,8 @@ to no target). Three gates, run in order:
 1. **Schema**: every listed manifest parses; every ``$ref`` in it
    resolves, none is a mapping key and none is at a secret of a rotation
    group (F-177 D3, D10); required keys present; producer names resolve
-   via the loader; every destination's publisher loads; in each
+   via the loader, and each producer's ``group_problems`` finds no problem
+   in its rotation group's own keys (F-207 A8); every destination's publisher loads; in each
    destination's mapping file every slug names a manifest, and the
    publisher's ``validate()`` passes for the section of each manifest the
    target lists (F-181 D3, D6); a ``$ref`` of a manifest into a file of
@@ -313,11 +314,14 @@ def _validate_file(
             errors.append(f"{loc}: group {gname!r}: `producer:` must be a string")
         else:
             try:
-                producer_class(producer, project, cfg)
+                cls = producer_class(producer, project, cfg)
             except Exception as err:  # noqa: BLE001
                 errors.append(
                     f"{loc}: group {gname!r}: producer {producer!r}: {describe_error(err)}"
                 )
+            else:
+                # The producer's own keys of the group (F-207 A8, D5).
+                errors.extend(f"{loc}: group {gname!r}: {e}" for e in cls.group_problems(g))
         max_age = g.get("max_age_days")
         if not isinstance(max_age, int) or isinstance(max_age, bool) or max_age < 0:
             errors.append(f"{loc}: group '{gname}': max_age_days must be a non-negative int")

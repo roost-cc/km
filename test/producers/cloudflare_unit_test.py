@@ -12,7 +12,12 @@ import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
-from km.producers.cloudflare import Cloudflare
+from km.producers.cloudflare import (
+    Cloudflare,
+    TokenDeclaration,
+    TokenPolicy,
+    parse_declaration,
+)
 from km.producers.contract import (
     ManifestEntry,
     ProduceContext,
@@ -422,3 +427,116 @@ def test_a_bad_configuration_fails_the_construction(config: dict, message: str) 
     with pytest.raises(ValueError, match=message) as ei:
         Cloudflare(config)
     assert ADMIN not in str(ei.value)
+
+
+# ---------- the token declaration (F-207 D1) ----------
+
+ACCOUNT_POLICY = {
+    "kind": "account",
+    "permissions": ["Cloudflare Tunnel Read", "Cloudflare Tunnel Write", "Email Sending Write"],
+}
+ZONE_POLICY = {
+    "kind": "zone",
+    "permissions": ["DNS Read", "DNS Write", "Cache Settings Read"],
+    "zones": ["roost.cc"],
+}
+DECLARATION = {"name": "Roost IoC Token", "policies": [ACCOUNT_POLICY, ZONE_POLICY]}
+
+
+def test_a_declaration_parses_to_its_dataclasses() -> None:
+    assert parse_declaration({"producer": "cloudflare", "token": DECLARATION}) == (
+        TokenDeclaration(
+            name="Roost IoC Token",
+            policies=(
+                TokenPolicy(
+                    kind="account",
+                    permissions=(
+                        "Cloudflare Tunnel Read",
+                        "Cloudflare Tunnel Write",
+                        "Email Sending Write",
+                    ),
+                ),
+                TokenPolicy(
+                    kind="zone",
+                    permissions=("DNS Read", "DNS Write", "Cache Settings Read"),
+                    zones=("roost.cc",),
+                ),
+            ),
+        ),
+        [],
+    )
+    assert Cloudflare.group_problems({"token": DECLARATION}) == []
+
+
+def _policy(i: int, **kw) -> dict:
+    """``DECLARATION`` with policy ``i`` changed by ``kw`` (a None value
+    drops the key)."""
+    policies = [dict(p) for p in DECLARATION["policies"]]
+    policies[i].update(kw)
+    policies[i] = {k: v for k, v in policies[i].items() if v is not None}
+    return {**DECLARATION, "policies": policies}
+
+
+@pytest.mark.parametrize(
+    ("token", "problems"),
+    [
+        (None, ["token: required (the token's name and policies)"]),
+        ("Roost IoC Token", ["token: must be a mapping"]),
+        (
+            {**DECLARATION, "expires_on": "2027-01-01", "condition": {}},
+            [
+                "token: unknown key(s) expires_on, condition; known keys: name, policies",
+            ],
+        ),
+        ({"policies": DECLARATION["policies"]}, ["token.name: required (a non-empty string)"]),
+        ({**DECLARATION, "name": ""}, ["token.name: required (a non-empty string)"]),
+        ({**DECLARATION, "name": 7}, ["token.name: required (a non-empty string)"]),
+        ({**DECLARATION, "name": "n" * 121}, ["token.name: at most 120 characters (got 121)"]),
+        ({"name": "t"}, ["token.policies: must be a non-empty list"]),
+        ({"name": "t", "policies": []}, ["token.policies: must be a non-empty list"]),
+        ({"name": "t", "policies": ["DNS Write"]}, ["token.policies[0]: must be a mapping"]),
+        (
+            _policy(0, effect="deny"),
+            [
+                "token.policies[0]: unknown key(s) effect; known keys: kind, permissions, zones",
+            ],
+        ),
+        (_policy(0, kind=None), ["token.policies[0].kind: must be one of account, zone"]),
+        (_policy(0, kind="user"), ["token.policies[0].kind: must be one of account, zone"]),
+        (_policy(0, permissions=None), ["token.policies[0].permissions: must be a non-empty list"]),
+        (_policy(0, permissions=[]), ["token.policies[0].permissions: must be a non-empty list"]),
+        (
+            _policy(0, permissions=["DNS Write", ""]),
+            ["token.policies[0].permissions[1]: must be a non-empty string"],
+        ),
+        (
+            _policy(1, permissions=["DNS Write", "DNS Read", "DNS Write"]),
+            ["token.policies[1].permissions[2]: 'DNS Write' is repeated"],
+        ),
+        (_policy(1, zones=None), ["token.policies[1].zones: required for kind 'zone'"]),
+        (_policy(1, zones=[]), ["token.policies[1].zones: must be a non-empty list"]),
+        (
+            _policy(1, zones=["roost.cc", "roost.cc"]),
+            ["token.policies[1].zones[1]: 'roost.cc' is repeated"],
+        ),
+        (
+            _policy(0, zones=["roost.cc"]),
+            [
+                "token.policies[0].zones: not allowed for kind 'account' "
+                "(its resource is the account)"
+            ],
+        ),
+        (
+            {"name": "", "policies": [{"kind": "zone", "permissions": []}]},
+            [
+                "token.name: required (a non-empty string)",
+                "token.policies[0].permissions: must be a non-empty list",
+                "token.policies[0].zones: required for kind 'zone'",
+            ],
+        ),
+    ],
+)
+def test_each_declaration_problem_names_its_key_path(token, problems: list[str]) -> None:
+    group = {"producer": "cloudflare"} if token is None else {"token": token}
+    assert parse_declaration(group) == (None, problems)
+    assert Cloudflare.group_problems(group) == problems

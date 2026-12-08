@@ -1562,6 +1562,83 @@ def test_validate_reports_producer_entry_problems_of_an_unresolved_target(
     assert ("warn:" in err) is line.startswith("warn: ")
 
 
+_DECLARED = (
+    "service: cloudflare\nsecrets:\n  api_token: cf-token-TTT\nrotation:\n  runbook: r.md\n"
+    "  groups:\n    ioc:\n      max_age_days: 365\n      last_rotated: null\n"
+    "      producer: cloudflare\n"
+    "      token:\n"
+    "        name: Roost IoC Token\n"
+    "        policies:\n"
+    "          - kind: account\n"
+    "            permissions: [Cloudflare Tunnel Read, Cloudflare Tunnel Write]\n"
+    "          - kind: zone\n"
+    "            permissions: [DNS Read, DNS Write]\n"
+    "            zones: [roost.cc]\n"
+    "      secrets:\n        - name: api_token\n"
+)
+
+
+def _validate_declared(tmp_path: Path, monkeypatch, capsys, manifest: str) -> tuple[int, str]:
+    """`km validate local --schema-only` of a target that lists manifest
+    ``ioc`` and has a `cloudflare` producer entry; its rc and stdout."""
+    import argparse
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, ioc=manifest)
+    (proj.dir / "config.yaml").write_text(
+        "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [ioc]\n"
+        "    destinations:\n      - publisher: template_file\n"
+        "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
+        f"        root: {tmp_path / 'out'}\n"
+        "      - producer: cloudflare\n        account_id: acc\n        api_token: cf-admin-AAA\n"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            schema_only=True,
+            json=False,
+            verbose=False,
+        )
+    )
+    return rc, capsys.readouterr().out
+
+
+def test_validate_accepts_a_token_declaration_with_no_http_call(
+    tmp_path: Path, monkeypatch, capsys, httpx_mock
+) -> None:
+    """F-207 D1, D5: a valid declaration is no schema error, and
+    `--schema-only` makes no Cloudflare call."""
+    rc, out = _validate_declared(tmp_path, monkeypatch, capsys, _DECLARED)
+    assert rc == 0, out
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize(
+    ("change", "line"),
+    [
+        (("      token:\n", "      tokens:\n"), "group 'ioc': token: required"),
+        (
+            ("            zones: [roost.cc]\n", ""),
+            "group 'ioc': token.policies[1].zones: required for kind 'zone'",
+        ),
+    ],
+)
+def test_validate_reports_a_bad_token_declaration_as_a_schema_error(
+    tmp_path: Path, monkeypatch, capsys, httpx_mock, change: tuple[str, str], line: str
+) -> None:
+    """F-207 A8, D5: the schema gate reports each problem of the cloudflare
+    producer's `group_problems`, with the manifest and the group."""
+    rc, out = _validate_declared(tmp_path, monkeypatch, capsys, _DECLARED.replace(*change))
+    assert rc == 1, out
+    assert f"  manifests/ioc.yaml: {line}" in out
+    assert httpx_mock.get_requests() == []
+
+
 def test_validate_fails_a_target_whose_ref_it_cannot_read(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
