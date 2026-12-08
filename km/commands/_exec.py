@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import signal
 import sys
 from collections.abc import Callable
 from typing import NoReturn
@@ -31,6 +32,19 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # but not started.
 _NOT_FOUND = 127
 _CANNOT_RUN = 126
+
+
+def _execvpe(file: str, argv: list[str], env: dict[str, str]) -> NoReturn:
+    """:func:`os.execvpe` with ``SIGPIPE`` and ``SIGXFSZ`` at their default
+    action, as ``env(1)`` gives them. Python ignores both at startup, and
+    an exec keeps an ignored signal ignored. If the exec fails, km's own
+    actions come back."""
+    old = {s: signal.signal(s, signal.SIG_DFL) for s in (signal.SIGPIPE, signal.SIGXFSZ)}
+    try:
+        os.execvpe(file, argv, env)
+    finally:
+        for s, action in old.items():
+            signal.signal(s, action)
 
 
 def _error(msg: str) -> None:
@@ -56,7 +70,7 @@ def _variables(flags: list[str]) -> dict[str, str] | None:
 def run(
     args: argparse.Namespace,
     *,
-    execvpe: Callable[[str, list[str], dict[str, str]], NoReturn] = os.execvpe,
+    execvpe: Callable[[str, list[str], dict[str, str]], NoReturn] = _execvpe,
 ) -> int:
     variables = _variables(args.env)
     if variables is None:

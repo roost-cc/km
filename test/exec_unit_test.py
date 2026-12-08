@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -265,3 +266,39 @@ def test_km_exits_with_the_command_s_exit_code(proj: Path, code: int) -> None:
         env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
     )
     assert (done.returncode, done.stdout, done.stderr) == (code, "", "")
+
+
+def _km(proj: Path, *command: str) -> subprocess.CompletedProcess:
+    """``python -m km exec cf --env T=api_token -- <command>`` as a real process."""
+    return subprocess.run(
+        [sys.executable, "-m", "km", "-C", str(proj), "exec", "cf", "--env", "T=api_token"]
+        + ["--", *command],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+    )
+
+
+# Every signal Python sets to ignored at startup.
+_PYTHON_IGNORES = [signal.SIGPIPE, signal.SIGXFSZ]
+
+
+@pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="needs Linux /proc")
+@pytest.mark.parametrize("sig", _PYTHON_IGNORES, ids=lambda s: s.name)
+def test_the_command_does_not_inherit_ignored_signals(proj: Path, sig: signal.Signals) -> None:
+    done = _km(proj, "grep", "SigIgn", "/proc/self/status")
+    assert done.returncode == 0, done.stderr
+    ignored = int(done.stdout.split()[1], 16)
+    assert not ignored & (1 << (sig - 1))
+
+
+def test_a_pipe_under_km_exec_ends_without_an_error(proj: Path) -> None:
+    done = _km(proj, "sh", "-c", "yes | head -n1")
+    assert (done.returncode, done.stdout, done.stderr) == (0, "y\n", "")
+
+
+@pytest.mark.parametrize("sig", _PYTHON_IGNORES, ids=lambda s: s.name)
+def test_a_failed_exec_gives_km_its_signals_back(proj: Path, sig: signal.Signals) -> None:
+    before = signal.getsignal(sig)
+    assert _exec.run(_args(proj, "cf", "--env", "A=api_token", "--", "km-no-such-command")) == 127
+    assert signal.getsignal(sig) == before
