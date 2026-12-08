@@ -36,8 +36,9 @@ _CANNOT_RUN = 126
 
 def _execvpe(file: str, argv: list[str], env: dict[str, str]) -> NoReturn:
     """:func:`os.execvpe` with ``SIGPIPE`` and ``SIGXFSZ`` at their default
-    action, as ``env(1)`` gives them. Python ignores both at startup, and
-    an exec keeps an ignored signal ignored. If the exec fails, km's own
+    action. Python ignores both at startup, and an exec keeps an ignored
+    signal ignored. Unlike ``env(1)``, km also sets the default action
+    when km's caller ignored the signal. If the exec fails, km's own
     actions come back."""
     old = {s: signal.signal(s, signal.SIG_DFL) for s in (signal.SIGPIPE, signal.SIGXFSZ)}
     try:
