@@ -243,10 +243,10 @@ read, in a producer entry written in `config.yaml` fails only that
 producer's load, with the `$ref` error of [References](#references); the
 rest of `km publish` and `km validate` of its target still run. This
 does not hold for an entry that km reaches through a `$ref` (for example
-`destinations: {$ref: …}`): km reads that entry with its target. `km validate <target>` prints a
-`warn:` line for a `$ref` of a producer entry into a project km cannot
-read, and reports every other `$ref` problem and an unset variable of
-the entry as an error.
+`destinations: {$ref: …}`): km reads that entry with its target.
+`km validate <target>` prints a `warn:` line for a `$ref` of a producer
+entry into a project km cannot read, and reports every other `$ref`
+problem and an unset variable of the entry as an error.
 
 ### Instance credentials
 
