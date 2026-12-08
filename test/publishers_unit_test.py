@@ -339,6 +339,27 @@ def test_publish_drives_fake_publisher_end_to_end(tmp_path, monkeypatch):
     assert fake.store == {("dev", "/oauth/g/client_id"): "CID"}
 
 
+def test_publish_runs_with_a_producer_entry_it_cannot_read(tmp_path, monkeypatch):
+    """F-178 D10: km reads a producer entry when its producer loads, so a
+    `$ref` into a project km cannot read, or an unset variable, in one
+    does not stop `km publish` of its target."""
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    fake = _FakePublisher()
+    _patch_destinations(monkeypatch, _publish, fake)
+    proj = _make_project(
+        tmp_path,
+        "projects:\n  'https://example.test/other/': ./absent\n"
+        + CONFIG
+        + "      - producer: cloudflare\n"
+        "        account_id: $KM_TEST_UNSET\n"
+        "        api_token: {$ref: 'https://example.test/other/admin.yaml#/secrets/api_token'}\n",
+    )
+    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
+
+    assert _publish.run(_publish_args(proj, "dev")) == 0
+    assert fake.store == {("dev", "/oauth/g/client_id"): "CID"}
+
+
 def test_publish_runs_ensure_publish_apply_per_destination_in_order(tmp_path, monkeypatch):
     first, second = _FakePublisher(), _FakePublisher()
     _patch_destinations(monkeypatch, _publish, first, second)

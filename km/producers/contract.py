@@ -1,9 +1,9 @@
 """Producer contract.
 
 Every producer subclasses :class:`Producer`. The constructor receives
-the producer's slice of the project config (``cfg.producers[<name>]``,
-or ``{}`` if absent); the subclass demarshals what it needs into typed
-instance state. Concrete producers implement at minimum
+the producer's slice of the project config
+(``cfg.producer_config(<name>)``, or ``{}`` if absent); the subclass
+demarshals what it needs into typed instance state. Concrete producers implement at minimum
 :meth:`Producer.produce`; :meth:`Producer.output_names` has a sensible
 default and only needs overriding when the producer emits synthetic
 names not present in the input entries (e.g. ed25519's paired public
@@ -119,7 +119,7 @@ class Producer(ABC):
     """Abstract base for every producer.
 
     Constructors receive the producer's config block (the value of
-    ``cfg.producers[<name>]``, or ``{}`` if no block was declared) and
+    ``cfg.producer_config(<name>)``, or ``{}`` if no block was declared) and
     are responsible for demarshalling what they need. Producers without
     config rely on the default no-op ``__init__``.
     """

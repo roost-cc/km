@@ -11,7 +11,7 @@ key for the same IAM user after the new pair is minted —
 breach-response posture. The default leaves the prior key valid
 (routine rotation overlap window).
 
-Config block (``cfg.producers.aws-iam``):
+Config block (``cfg.producer_config("aws_iam")``):
 
 - ``aws_profile``: passed as ``--profile`` to every ``aws`` call.
 

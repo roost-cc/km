@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from km.config import Destination, MappingFile, load
+from km.refs import RefError, RefUnavailable
 
 SCHEMA = "schema: 2\n"
 
@@ -116,8 +117,8 @@ def test_targets_and_environments_parse_in_order(tmp_path, monkeypatch) -> None:
     assert cfg.targets["remote"].destinations[0].config == {"host": "http://192.0.2.1:8888"}
     # A `producer:` entry is producer configuration, not a destination;
     # relative paths resolve against the config dir.
-    assert cfg.producers == {
-        "aws_iam": {"credentials_file": str((tmp_path / "aws/credentials").resolve())}
+    assert cfg.producer_config("aws_iam") == {
+        "credentials_file": str((tmp_path / "aws/credentials").resolve())
     }
 
 
@@ -381,7 +382,7 @@ def test_producer_entries_sit_among_the_destinations(tmp_path) -> None:
         ),
     )
     assert [d.label for d in cfg.targets["t"].destinations] == ["0:x"]
-    assert cfg.producers == {"aws_iam": {"aws_profile": "p"}}
+    assert cfg.producer_config("aws_iam") == {"aws_profile": "p"}
 
 
 def test_unknown_target_is_a_usage_error_naming_the_declared_ones(
@@ -415,7 +416,7 @@ def test_select_envs(tmp_path, monkeypatch, capsys) -> None:
 
 def test_a_config_of_only_its_schema_has_no_targets(tmp_path) -> None:
     cfg = _load(tmp_path, "")
-    assert cfg.environments == [] and cfg.targets == {} and cfg.producers == {}
+    assert cfg.environments == [] and cfg.targets == {} and cfg.producer_entries == []
 
 
 # ---------- projects: (F-180 D1, D6.2) ----------
@@ -488,7 +489,221 @@ def test_a_ref_in_a_destination_and_a_producer_entry_reaches_them_as_plain_data(
     assert dest.config["host"] == "expanded"
     assert dest.config["token"] == "has $KM_TEST_HOST inside"
     assert dest.config["all"]["token"] == "has $KM_TEST_HOST inside"
-    assert cfg.producers == {"aws_iam": {"aws_profile": "has $KM_TEST_HOST inside"}}
+    assert cfg.producer_config("aws_iam") == {"aws_profile": "has $KM_TEST_HOST inside"}
+
+
+# ---------- a producer entry is read when its producer loads (F-178 D10) ----------
+
+_ABSENT = "https://example.test/other/"
+
+
+def _producer_target(entry: str) -> str:
+    """Target ``t`` with a usable destination and the producer entry
+    ``entry`` (its keys, under ``producer: p``); ``projects:`` maps
+    :data:`_ABSENT` to a directory that does not exist."""
+    return f"projects:\n  '{_ABSENT}': ./absent\n" + _target(
+        "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n"
+        f"      - producer: p\n{entry}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("entry", "error", "message"),
+    [
+        (
+            "        token: $KM_TEST_UNSET\n",
+            ValueError,
+            "target 't' producer 'p': undefined env var(s): $KM_TEST_UNSET",
+        ),
+        (
+            f"        token: {{$ref: '{_ABSENT}manifests/admin.yaml#/secrets/token'}}\n",
+            RefUnavailable,
+            "target 't' producer 'p': cannot read `config.yaml#/targets/t/destinations/1/token`",
+        ),
+        (
+            "        token: {$ref: 'manifests/app.yaml#/nope'}\n",
+            RefError,
+            "target 't' producer 'p': cannot read `config.yaml#/targets/t/destinations/1/token`",
+        ),
+    ],
+    ids=["unset-variable", "unreadable-project", "missing-pointer"],
+)
+def test_a_producer_entry_that_cannot_be_read_fails_only_its_producer(
+    tmp_path, monkeypatch, entry, error, message
+) -> None:
+    """The target loads, and `producer_config` raises, naming the target
+    and the entry, and no value."""
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    cfg = _load(tmp_path, _producer_target(entry))
+    assert [d.label for d in cfg.target("t").destinations] == ["0:x"]
+    assert cfg.unresolved == {}
+    with pytest.raises(error) as e:
+        cfg.producer_config("p")
+    assert str(e.value).startswith(message), e.value
+    assert type(e.value) is error
+
+
+def test_producer_config_reads_the_first_entry_expanded_and_followed(tmp_path, monkeypatch) -> None:
+    """The first `producer: <name>` entry across all targets: `$VAR`
+    expanded, `$ref` followed, `./` paths resolved; `{}` for a producer
+    no entry names."""
+    monkeypatch.setenv("KM_TEST_HOST", "expanded")
+    cfg = _ref_project(
+        tmp_path,
+        "environments: [dev]\ntargets:\n"
+        "  one:\n    manifests: [app]\n    destinations:\n"
+        "      - producer: p\n        host: $KM_TEST_HOST\n        file: ./aws/credentials\n"
+        "        token: {$ref: 'manifests/cf.yaml#/secrets/token'}\n"
+        "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n"
+        "  two:\n    manifests: [app]\n    destinations:\n"
+        "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n"
+        "      - producer: p\n        host: second\n",
+    )
+    assert cfg.producer_config("p") == {
+        "host": "expanded",
+        "file": str((tmp_path / "aws/credentials").resolve()),
+        "token": "has $KM_TEST_HOST inside",
+    }
+    assert cfg.producer_config("other") == {}
+
+
+def test_a_producer_entry_read_through_targets_ref_is_plain_data(tmp_path) -> None:
+    """When `targets:` is a `$ref`, the load follows it whole, and the
+    producer entry is plain data: nothing in it is expanded."""
+    (tmp_path / "manifests").mkdir()
+    (tmp_path / "manifests" / "t.yaml").write_text(
+        "notes:\n  targets:\n    t:\n      manifests: [app]\n"
+        "      destinations:\n"
+        "        - {publisher: x, envs: [dev], mapping: mappings/m.yaml}\n"
+        "        - {producer: p, host: $NOT_EXPANDED, file: ./f}\n"
+    )
+    cfg = _load(
+        tmp_path,
+        "environments: [dev]\ntargets: {$ref: 'manifests/t.yaml#/notes/targets'}\n",
+        manifests=("app",),
+    )
+    assert [d.label for d in cfg.target("t").destinations] == ["0:x"]
+    assert cfg.producer_config("p") == {
+        "host": "$NOT_EXPANDED",
+        "file": str((tmp_path / "f").resolve()),
+    }
+
+
+@pytest.mark.parametrize(
+    "destinations",
+    [
+        "\n      - {publisher: x, envs: [dev], mapping: mappings/m.yaml}\n"
+        "      - {$ref: 'manifests/n.yaml#/notes/entry'}\n",
+        " {$ref: 'manifests/n.yaml#/notes/destinations'}\n",
+    ],
+    ids=["whole-entry", "destinations"],
+)
+def test_a_producer_entry_behind_a_ref_in_its_target_is_read(tmp_path, destinations) -> None:
+    """A producer entry that the target's read reaches through a `$ref`
+    still configures its producer, as plain data."""
+    (tmp_path / "manifests").mkdir()
+    (tmp_path / "manifests" / "n.yaml").write_text(
+        "notes:\n  entry: {producer: p, host: h}\n  destinations:\n"
+        "    - {publisher: x, envs: [dev], mapping: mappings/m.yaml}\n"
+        "    - {producer: p, host: h}\n"
+    )
+    cfg = _load(
+        tmp_path,
+        "environments: [dev]\ntargets:\n  t:\n    manifests: [app]\n"
+        f"    destinations:{destinations}",
+        manifests=("app",),
+    )
+    assert [d.label for d in cfg.target("t").destinations] == ["0:x"]
+    assert cfg.producer_config("p") == {"host": "h"}
+
+
+_NOTES = (
+    "notes:\n  name: p\n  first: {producer: p, host: first}\n"
+    "  second: {producer: p, host: second}\n"
+    "  destinations:\n    - {publisher: x, envs: [dev], mapping: mappings/m.yaml}\n"
+    "    - {producer: p, host: first}\n"
+)
+_PUB = "      - {publisher: x, envs: [dev], mapping: mappings/m.yaml}\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "unresolved"),
+    [
+        (name, unresolved)
+        for name in (
+            "p",
+            "$KM_TEST_NAME",
+            "'${KM_TEST_NAME}'",
+            "{$ref: 'manifests/n.yaml#/notes/name'}",
+        )
+        for unresolved in (False, True)
+    ],
+    ids=[
+        f"{name}-{target}"
+        for name in ("literal", "var", "braced-var", "ref")
+        for target in ("resolved-target", "unresolved-target")
+    ],
+)
+def test_producer_config_reads_a_producer_name_written_as_ref_or_var(
+    tmp_path, monkeypatch, name, unresolved
+) -> None:
+    """The entry configures the producer that its `producer:` value names
+    after the expansion and the `$ref`, in a target km leaves out too, and
+    keeps its other keys as written until that producer loads."""
+    monkeypatch.setenv("KM_TEST_NAME", "p")
+    monkeypatch.setenv("KM_TEST_HOST", "h")
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    (tmp_path / "manifests").mkdir()
+    (tmp_path / "manifests" / "n.yaml").write_text(_NOTES)
+    other = "files: $KM_TEST_UNSET, " if unresolved else ""
+    cfg = _load(
+        tmp_path,
+        "environments: [dev]\ntargets:\n  t:\n    manifests: [app]\n    destinations:\n"
+        f"      - {{publisher: x, envs: [dev], {other}mapping: mappings/m.yaml}}\n"
+        f"      - {{producer: {name}, host: $KM_TEST_HOST}}\n",
+        manifests=("app",),
+    )
+    assert ("t" in cfg.unresolved) is unresolved
+    assert [(e.name, e.written) for e in cfg.producer_entries] == [("p", {"host": "$KM_TEST_HOST"})]
+    assert cfg.producer_config("p") == {"host": "h"}
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [
+        "  t:\n    manifests: [app]\n    destinations:\n"
+        + _PUB
+        + f"      - {first}\n      - {second}\n"
+        for first, second in [
+            ("{$ref: 'manifests/n.yaml#/notes/first'}", "{producer: p, host: second}"),
+            ("{producer: p, host: first}", "{$ref: 'manifests/n.yaml#/notes/second'}"),
+            (
+                "{producer: {$ref: 'manifests/n.yaml#/notes/name'}, host: first}",
+                "{producer: p, host: second}",
+            ),
+            ("{producer: $KM_TEST_NAME, host: first}", "{producer: p, host: second}"),
+        ]
+    ]
+    + [
+        "  one:\n    manifests: [app]\n"
+        "    destinations: {$ref: 'manifests/n.yaml#/notes/destinations'}\n"
+        "  two:\n    manifests: [app]\n    destinations:\n"
+        + _PUB
+        + "      - {producer: p, host: second}\n",
+    ],
+    ids=["whole-entry-ref-first", "whole-entry-ref-second", "name-ref", "name-var", "targets"],
+)
+def test_producer_config_takes_the_first_entry_in_config_order(
+    tmp_path, monkeypatch, targets
+) -> None:
+    """Of two entries for one producer, the first in config order wins,
+    whether a `$ref` or the target's own read reaches it."""
+    monkeypatch.setenv("KM_TEST_NAME", "p")
+    (tmp_path / "manifests").mkdir()
+    (tmp_path / "manifests" / "n.yaml").write_text(_NOTES)
+    cfg = _load(tmp_path, "environments: [dev]\ntargets:\n" + targets, manifests=("app",))
+    assert cfg.unresolved == {}
+    assert cfg.producer_config("p") == {"host": "first"}
 
 
 def test_a_ref_outside_targets_resolves_at_load(tmp_path) -> None:

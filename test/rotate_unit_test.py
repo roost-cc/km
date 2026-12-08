@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 from _malformed_yaml import PYYAML_FAILURES, SECRET, text_and_ending
+from pytest_httpx import HTTPXMock
 
 from km.commands import _rotate
 from km.commands._rotate import _due_groups
@@ -811,6 +812,201 @@ def test_remove_rejects_indirect_login_secret_reference(tmp_path: Path, capsys, 
     assert rc != 0
     assert manifest.read_text() == text
     assert "cannot remove the secret named by" in capsys.readouterr().err
+
+
+def test_rotate_stops_before_produce_when_the_producer_entry_cannot_be_read(
+    tmp_path: Path, capsys
+) -> None:
+    """F-178 D10: `load_producer` reads the producer's entry; a `$ref` in
+    it into a project km cannot read exits with F-180's D2 error, and the
+    producer never runs."""
+    proj = _make_project(tmp_path)
+    (proj / "producers").mkdir()
+    (proj / "producers" / "minting.py").write_text(
+        "from pathlib import Path\n"
+        "from km.producers.contract import Producer, Secret\n"
+        "class Minting(Producer):\n"
+        "    def produce(self, entries, ctx):\n"
+        f"        Path({str(proj / 'produced')!r}).touch()\n"
+        "        return [Secret('token', 'NEW')]\n"
+    )
+    manifest = proj / "manifests" / "keys.yaml"
+    text = (
+        "service: keys\n"
+        "secrets:\n"
+        "  token: OLD\n"
+        "rotation:\n"
+        "  runbook: r.md\n"
+        "  groups:\n"
+        "    keys:\n"
+        "      max_age_days: 30\n"
+        "      producer: minting\n"
+        "      secrets:\n"
+        "        - name: token\n"
+    )
+    manifest.write_text(text)
+    _config_path(proj).write_text(
+        "schema: 2\nprojects:\n  'https://example.test/other/': ./absent\n"
+        "environments: [dev]\ntargets:\n  t:\n    manifests: [keys]\n    destinations:\n"
+        "      - producer: minting\n"
+        "        api_token: {$ref: 'https://example.test/other/admin.yaml#/secrets/api_token'}\n"
+    )
+    rc = _rotate.run(_make_args(slug="keys", config=str(_config_path(proj)), force="keys"))
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert not (proj / "produced").exists()
+    assert manifest.read_text() == text
+    assert (
+        "group 'keys': RefUnavailable: target 't' producer 'minting': cannot read "
+        "`config.yaml#/targets/t/destinations/0/api_token`"
+    ) in err
+    assert "put a checkout of that project at" in err
+
+
+_GROUP = "max_age_days: 30, producer: {producer}, secrets: [{declared}]"
+
+
+@pytest.mark.parametrize("declared", ["token", "'tok*'"], ids=["name", "glob"])
+@pytest.mark.parametrize("producer", ["minting", "cloudflare"])
+@pytest.mark.parametrize("slug", ["keys", None], ids=["single", "batch"])
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "secrets:\n  token: {$ref: '../holder.yaml#/secrets/token'}\n"
+        f"rotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
+        "secrets: {$ref: '../holder.yaml#/secrets'}\n"
+        f"rotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
+        "secrets: {$ref: '../holder.yaml#/none'}\n"
+        f"rotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
+        f"secrets:\n  token: OLD\nshared: {{{_GROUP}}}\n"
+        "rotation:\n  groups:\n    keys: {$ref: '#/shared'}\n",
+        f"secrets:\n  token: OLD\nshared:\n  keys: {{{_GROUP}}}\n"
+        "rotation:\n  groups: {$ref: '#/shared'}\n",
+        f"secrets:\n  token: OLD\nshared:\n  groups:\n    keys: {{{_GROUP}}}\n"
+        "rotation: {$ref: '#/shared'}\n",
+        "secrets:\n  token: OLD\n"
+        f"rotation:\n  groups:\n    keys: {{{_GROUP}, last_rotated: {{$ref: '../holder.yaml#/date'}}}}\n",
+        # PyYAML loads these; the write's ruamel load refuses them.
+        f"secrets:\n  token: OLD\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\n"
+        "notes: {a: 1}\nnotes: {a: 2}\n",
+        f"secrets:\n  token: X\n  token: OLD\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
+        f"secrets:\n  token: OLD\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\n"
+        "x: &x {a: 1}\ny: &y {b: 1}\nnotes:\n  <<: *x\n  <<: *y\n",
+    ],
+    ids=[
+        "secret",
+        "secrets",
+        "empty-secrets",
+        "group",
+        "groups",
+        "rotation",
+        "last-rotated",
+        "duplicate-key",
+        "duplicate-secret",
+        "duplicate-merge",
+    ],
+)
+def test_rotate_refuses_before_any_call_when_the_manifest_cannot_be_written(
+    tmp_path: Path, capsys, httpx_mock: HTTPXMock, request, manifest, slug, producer, declared
+) -> None:
+    """F-178: when a `$ref` sits at or above a node that the write sets
+    (a secret of the group, a secret that its glob matches, or its
+    `last_rotated`), or the write cannot load the manifest (a duplicate
+    key), `km rotate` reports it and runs no producer: no Cloudflare call,
+    and the manifest stays as it was."""
+    proj = _make_project(tmp_path)
+    (proj / "producers").mkdir()
+    (proj / "producers" / "minting.py").write_text(
+        "from pathlib import Path\n"
+        "from km.producers.contract import Producer, Secret\n"
+        "class Minting(Producer):\n"
+        "    def produce(self, entries, ctx):\n"
+        f"        Path({str(proj / 'produced')!r}).touch()\n"
+        "        return [Secret('token', 'NEW')]\n"
+    )
+    (proj / "holder.yaml").write_text("secrets:\n  token: OLD\nnone: {}\ndate: '2020-01-01'\n")
+    (proj / "manifests" / "admin.yaml").write_text("service: cf\nsecrets:\n  api_token: ADMIN\n")
+    path = proj / "manifests" / "keys.yaml"
+    text = "service: keys\n" + manifest.replace("{producer}", producer).replace(
+        "{declared}", declared
+    )
+    path.write_text(text)
+    _config_path(proj).write_text(
+        "schema: 2\nenvironments: [dev]\ntargets:\n  t:\n    manifests: [keys]\n"
+        "    destinations:\n      - producer: cloudflare\n        account_id: acc\n"
+        "        api_token: {$ref: 'manifests/admin.yaml#/secrets/api_token'}\n"
+    )
+    rc = _rotate.run(_make_args(slug=slug, config=str(_config_path(proj)), force="keys"))
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert httpx_mock.get_requests() == []
+    assert not (proj / "produced").exists()
+    assert path.read_text() == text
+    if "-duplicate-" in f"-{request.node.callspec.id}":
+        assert "group 'keys': cannot write the new values: DuplicateKeyError: line" in err
+    else:
+        assert "group 'keys': cannot write the new values: RefError: cannot write" in err
+        assert "km never writes through one" in err
+
+
+def test_rotate_with_the_cloudflare_producer_writes_the_new_token_with_no_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, httpx_mock: HTTPXMock
+) -> None:
+    """F-178: `km rotate` of a `producer: cloudflare` group copies the
+    current token through Cloudflare's API (stubbed) with the admin token
+    that its producer entry names, and writes the new value."""
+    monkeypatch.setattr("builtins.input", lambda *_a: pytest.fail("km prompted"))
+    proj = _make_project(tmp_path)
+    (proj / "manifests" / "cloudflare-admin.yaml").write_text(
+        "service: cloudflare\nsecrets:\n  api_token: ADMIN-TOKEN\n"
+    )
+    manifest = proj / "manifests" / "cloudflare-workers.yaml"
+    manifest.write_text(
+        "service: cloudflare\n"
+        "secrets:\n"
+        "  api_token: OLD-TOKEN\n"
+        "rotation:\n"
+        "  runbook: r.md\n"
+        "  groups:\n"
+        "    token:\n"
+        "      max_age_days: 90\n"
+        "      producer: cloudflare\n"
+        "      secrets:\n"
+        "        - name: api_token\n"
+    )
+    _config_path(proj).write_text(
+        "schema: 2\nenvironments: [prod]\ntargets:\n  t:\n    manifests: [cloudflare-workers]\n"
+        "    destinations:\n"
+        "      - producer: cloudflare\n"
+        "        account_id: acc\n"
+        "        api_token: {$ref: 'manifests/cloudflare-admin.yaml#/secrets/api_token'}\n"
+    )
+    base = "https://api.cloudflare.com/client/v4/accounts/acc/tokens"
+    ok = {"success": True, "errors": []}
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{base}/verify",
+        match_headers={"Authorization": "Bearer OLD-TOKEN"},
+        json={**ok, "result": {"id": "old-id", "status": "active"}},
+    )
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{base}/old-id",
+        match_headers={"Authorization": "Bearer ADMIN-TOKEN"},
+        json={**ok, "result": {"id": "old-id", "name": "workers", "policies": []}},
+    )
+    httpx_mock.add_response(
+        method="POST",
+        url=base,
+        match_headers={"Authorization": "Bearer ADMIN-TOKEN"},
+        match_json={"name": "workers", "policies": []},
+        json={**ok, "result": {"id": "new-id", "value": "NEW-TOKEN"}},
+    )
+    rc = _rotate.run(_make_args(slug=manifest.stem, config=str(_config_path(proj))))
+    assert rc == 0
+    data = yaml.safe_load(manifest.read_text())
+    assert data["secrets"]["api_token"] == "NEW-TOKEN"
+    assert data["rotation"]["groups"]["token"]["last_rotated"] == dt.date.today().isoformat()
 
 
 def test_rotate_reads_a_ref_in_secrets_and_notes_as_plain_data(tmp_path: Path) -> None:
