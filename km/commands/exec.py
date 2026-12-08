@@ -5,6 +5,20 @@ from __future__ import annotations
 import argparse
 
 
+class _Command(argparse.Action):
+    """Stores the command without km's leading ``--``. Python 3.12.7 and
+    3.13.1 remove that ``--`` from a PARSER positional; 3.12.0-3.12.6 and
+    3.13.0 keep it. No command is named ``--``, so removing every leading
+    ``--`` gives the same command on every release."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        while values[:1] == ["--"]:
+            values = values[1:]
+        if not values:
+            parser.error("the following arguments are required: COMMAND")
+        setattr(namespace, self.dest, values)
+
+
 def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "exec",
@@ -26,12 +40,14 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         help="set the variable NAME to the manifest's secret SECRET (repeatable)",
     )
     # PARSER (``A...``), not "+": argparse removes a "--" from inside a
-    # "+" positional's arguments, but from a PARSER positional only the
-    # leading "--". The command's own "--" and options (for example
-    # `--env`) then reach it unchanged, with or without the separator.
+    # "+" positional's arguments, but not from a PARSER positional's.
+    # The command's own "--" and options (for example `--env`) then reach
+    # it unchanged, with or without the separator. _Command removes km's
+    # leading "--".
     p.add_argument(
         "command",
         nargs=argparse.PARSER,
+        action=_Command,
         metavar="COMMAND",
         help="the command and its arguments, after `--`",
     )

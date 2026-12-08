@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import signal
 import subprocess
@@ -80,6 +81,37 @@ def test_the_command_s_arguments_pass_unchanged(argv: list[str]) -> None:
     km's `--` separator."""
     args = build_parser().parse_args(["exec", *argv])
     assert (args.slug, args.env, args.command) == ("cf", ["A=a"], _COMMAND)
+
+
+@pytest.mark.parametrize(
+    ("words", "command"),
+    [
+        (["cmd", "-x"], ["cmd", "-x"]),
+        (["--", "cmd", "-x"], ["cmd", "-x"]),
+        (["--", "--", "cmd"], ["cmd"]),
+        (["cmd", "--", "x"], ["cmd", "--", "x"]),
+        (["--", ""], [""]),
+    ],
+    ids=["kept-by-argparse", "leading", "two-leading", "inner", "empty-name"],
+)
+def test_a_leading_separator_never_reaches_the_command(words, command) -> None:
+    """The words that argparse gives the action differ between patch
+    releases: 3.12.0-3.12.6 and 3.13.0 keep km's leading `--`, later
+    releases remove it. Each shape is given to the action directly."""
+    from km.commands import exec as exec_cmd
+
+    ns = argparse.Namespace()
+    exec_cmd._Command([], "command")(argparse.ArgumentParser(), ns, words)
+    assert ns.command == command
+
+
+@pytest.mark.parametrize("words", [["--"], ["--", "--"]], ids=["one", "two"])
+def test_a_separator_without_a_command_is_a_usage_error(words) -> None:
+    from km.commands import exec as exec_cmd
+
+    with pytest.raises(SystemExit) as exc:
+        exec_cmd._Command([], "command")(argparse.ArgumentParser(), argparse.Namespace(), words)
+    assert exc.value.code == 2
 
 
 @pytest.mark.parametrize(
