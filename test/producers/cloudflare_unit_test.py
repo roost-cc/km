@@ -12,11 +12,13 @@ import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
+from km import cloudflare
 from km.producers.cloudflare import (
     Cloudflare,
     TokenDeclaration,
     TokenPolicy,
     parse_declaration,
+    token_body,
 )
 from km.producers.contract import (
     ManifestEntry,
@@ -540,3 +542,188 @@ def test_each_declaration_problem_names_its_key_path(token, problems: list[str])
     group = {"producer": "cloudflare"} if token is None else {"token": token}
     assert parse_declaration(group) == (None, problems)
     assert Cloudflare.group_problems(group) == problems
+
+
+# --- token_body (F-207 D2) ---
+
+ACCOUNT_SCOPE = "com.cloudflare.api.account"
+ZONE_SCOPE = "com.cloudflare.api.account.zone"
+PERMISSION_GROUPS = [
+    {"id": "pg-tr", "name": "Cloudflare Tunnel Read", "scopes": [ACCOUNT_SCOPE]},
+    {"id": "pg-tw", "name": "Cloudflare Tunnel Write", "scopes": [ACCOUNT_SCOPE]},
+    {"id": "pg-es", "name": "Email Sending Write", "scopes": [ACCOUNT_SCOPE]},
+    {
+        "id": "pg-atw",
+        "name": "Account API Tokens Write",
+        "scopes": [ACCOUNT_SCOPE],
+        "is_selectable": False,
+    },
+    {"id": "pg-dr", "name": "DNS Read", "scopes": [ZONE_SCOPE]},
+    {"id": "pg-dw", "name": "DNS Write", "scopes": [ZONE_SCOPE]},
+    {"id": "pg-cr", "name": "Cache Settings Read", "scopes": [ZONE_SCOPE]},
+    {"id": "pg-ws", "name": "Workers Scripts Write", "scopes": [ACCOUNT_SCOPE]},
+]
+
+
+def _groups(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{BASE}/tokens/permission_groups",
+        match_headers={"Authorization": f"Bearer {ADMIN}"},
+        json=_ok(PERMISSION_GROUPS),
+    )
+
+
+def _zone(httpx_mock: HTTPXMock, name: str, result: list) -> None:
+    httpx_mock.add_response(
+        method="GET",
+        url=f"https://api.cloudflare.com/client/v4/zones?name={name}&account.id=acc",
+        match_headers={"Authorization": f"Bearer {ADMIN}"},
+        json=_ok(result),
+    )
+
+
+def _build(token: dict) -> dict:
+    declaration, problems = parse_declaration({"token": token})
+    assert problems == []
+    client = cloudflare.Client("acc", ADMIN, "cloudflare producer")
+    try:
+        return token_body(declaration, client, "acc", [OLD])
+    finally:
+        client.close()
+
+
+def test_token_body_of_an_account_policy(httpx_mock: HTTPXMock) -> None:
+    _groups(httpx_mock)
+    token = {
+        "name": "paraph workers",
+        "policies": [{"kind": "account", "permissions": ["Workers Scripts Write"]}],
+    }
+    assert _build(token) == {
+        "name": "paraph workers",
+        "policies": [
+            {
+                "effect": "allow",
+                "permission_groups": [{"id": "pg-ws"}],
+                "resources": {f"{ACCOUNT_SCOPE}.acc": "*"},
+            }
+        ],
+    }
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_token_body_of_a_zone_policy_with_two_zones(httpx_mock: HTTPXMock) -> None:
+    _groups(httpx_mock)
+    _zone(httpx_mock, "roost.cc", [{"id": "z-roost", "name": "roost.cc"}])
+    _zone(httpx_mock, "paraph.cc", [{"id": "z-paraph", "name": "paraph.cc"}])
+    token = {
+        "name": "dns",
+        "policies": [
+            {
+                "kind": "zone",
+                "permissions": ["DNS Read", "DNS Write"],
+                "zones": ["roost.cc", "paraph.cc"],
+            }
+        ],
+    }
+    assert _build(token) == {
+        "name": "dns",
+        "policies": [
+            {
+                "effect": "allow",
+                "permission_groups": [{"id": "pg-dr"}, {"id": "pg-dw"}],
+                "resources": {f"{ZONE_SCOPE}.z-roost": "*", f"{ZONE_SCOPE}.z-paraph": "*"},
+            }
+        ],
+    }
+    assert len(httpx_mock.get_requests()) == 3
+
+
+def test_token_body_of_d1s_example_reads_each_zone_once(httpx_mock: HTTPXMock) -> None:
+    _groups(httpx_mock)
+    _zone(httpx_mock, "roost.cc", [{"id": "z-roost", "name": "roost.cc"}])
+    token = {**DECLARATION, "policies": [*DECLARATION["policies"], ZONE_POLICY]}
+    body = _build(token)
+    assert body["name"] == "Roost IoC Token"
+    assert [p["permission_groups"] for p in body["policies"]] == [
+        [{"id": "pg-tr"}, {"id": "pg-tw"}, {"id": "pg-es"}],
+        [{"id": "pg-dr"}, {"id": "pg-dw"}, {"id": "pg-cr"}],
+        [{"id": "pg-dr"}, {"id": "pg-dw"}, {"id": "pg-cr"}],
+    ]
+    assert [p["resources"] for p in body["policies"]] == [
+        {f"{ACCOUNT_SCOPE}.acc": "*"},
+        {f"{ZONE_SCOPE}.z-roost": "*"},
+        {f"{ZONE_SCOPE}.z-roost": "*"},
+    ]
+    assert {p["effect"] for p in body["policies"]} == {"allow"}
+    urls = [str(r.url) for r in httpx_mock.get_requests()]
+    assert urls.count(f"{BASE}/tokens/permission_groups") == 1
+    assert len(urls) == 2
+
+
+def test_token_body_unknown_permission_lists_names_that_share_its_first_word(
+    httpx_mock: HTTPXMock,
+) -> None:
+    _groups(httpx_mock)
+    token = {
+        "name": "t",
+        "policies": [{"kind": "account", "permissions": ["Cloudflare Tunnel Edit"]}],
+    }
+    with pytest.raises(ProducerContractError) as ei:
+        _build(token)
+    assert str(ei.value) == (
+        "cloudflare producer: permission 'Cloudflare Tunnel Edit' is not a permission of kind "
+        "'account'; names of kind 'account': Cloudflare Tunnel Read, Cloudflare Tunnel Write"
+    )
+
+
+def test_token_body_unknown_permission_lists_every_selectable_name_of_its_kind(
+    httpx_mock: HTTPXMock,
+) -> None:
+    _groups(httpx_mock)
+    token = {"name": "t", "policies": [{"kind": "account", "permissions": ["Tunnels: Edit"]}]}
+    with pytest.raises(ProducerContractError) as ei:
+        _build(token)
+    assert str(ei.value) == (
+        "cloudflare producer: permission 'Tunnels: Edit' is not a permission of kind "
+        "'account'; names of kind 'account': Cloudflare Tunnel Read, Cloudflare Tunnel Write, "
+        "Email Sending Write, Workers Scripts Write"
+    )
+
+
+def test_token_body_permission_of_the_other_kind_says_so(httpx_mock: HTTPXMock) -> None:
+    _groups(httpx_mock)
+    token = {"name": "t", "policies": [{"kind": "account", "permissions": ["DNS Write"]}]}
+    with pytest.raises(ProducerContractError) as ei:
+        _build(token)
+    assert str(ei.value).startswith(
+        "cloudflare producer: permission 'DNS Write' is not a permission of kind 'account' "
+        "('DNS Write' is a permission of kind 'zone'); names of kind 'account': "
+    )
+
+
+@pytest.mark.parametrize("found", [[], [{"id": "z1"}, {"id": "z2"}]])
+def test_token_body_zone_count_not_one(httpx_mock: HTTPXMock, found: list) -> None:
+    _groups(httpx_mock)
+    _zone(httpx_mock, "roost.cc", found)
+    with pytest.raises(ProducerContractError) as ei:
+        _build({"name": "t", "policies": [ZONE_POLICY]})
+    assert str(ei.value) == (
+        f"cloudflare producer: zone 'roost.cc': GET /zones found {len(found)} zones of that "
+        "name in account acc; expected exactly 1"
+    )
+
+
+def test_token_body_failed_call_names_it(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{BASE}/tokens/permission_groups",
+        status_code=403,
+        json=_fail(f"denied for {ADMIN} and {OLD}"),
+    )
+    with pytest.raises(ProducerContractError) as ei:
+        _build({"name": "t", "policies": [ACCOUNT_POLICY]})
+    assert str(ei.value) == (
+        "cloudflare producer: RuntimeError: GET /tokens/permission_groups: HTTP 403: "
+        "denied for <redacted> and <redacted>"
+    )

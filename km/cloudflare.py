@@ -84,8 +84,9 @@ def _redact(text: str, secrets: Collection[Any]) -> str:
 
 
 class Client:
-    """Calls Cloudflare's API on ``/accounts/<account_id>`` with
-    ``api_token`` as the bearer. ``who`` and ``token_key`` name the caller
+    """Calls Cloudflare's API on ``/accounts/<account_id>`` (or from the
+    API root, for a call such as ``/zones``) with ``api_token`` as the
+    bearer. ``who`` and ``token_key`` name the caller
     and the token in the token check's error, such as
     ``cloudflare_worker publisher: config.api_token``. The HTTP connection
     opens at the first call."""
@@ -130,17 +131,20 @@ class Client:
         *,
         label: str,
         json: Mapping[str, Any] | None = None,
+        params: Mapping[str, str] | None = None,
+        root: bool = False,
         secrets: Collection[Any] = (),
     ) -> Any:
-        """``result`` of one request on ``/accounts/<account_id><path>``;
-        RuntimeError naming ``method``, ``label``, the HTTP status and
-        Cloudflare's error messages unless it succeeded. The message never
-        holds the token or any of ``secrets``, even when Cloudflare or the
-        transport echoes them."""
-        url = f"/accounts/{segment(self._account_id)}{path}"
+        """``result`` of one request on ``/accounts/<account_id><path>``,
+        or on ``<path>`` from the API's base URL when ``root`` is true, with
+        ``params`` as the query; RuntimeError naming ``method``, ``label``,
+        the HTTP status and Cloudflare's error messages unless it succeeded.
+        The message never holds the token or any of ``secrets``, even when
+        Cloudflare or the transport echoes them."""
+        url = path if root else f"/accounts/{segment(self._account_id)}{path}"
         hidden = (self._api_token, *secrets)
         try:
-            resp = self._http().request(method, url, json=json)
+            resp = self._http().request(method, url, json=json, params=params)
         except UnicodeError:
             # The exception's text holds the text it failed to encode.
             raise RuntimeError(f"{method} {label}: the request cannot be encoded") from None

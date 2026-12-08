@@ -50,6 +50,7 @@ import sys
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlencode
 
 from km import cloudflare
 from km.errors import describe_error
@@ -199,13 +200,57 @@ def _request(
     path: str,
     hidden: Collection[str],
     json: Mapping[str, Any] | None = None,
+    *,
+    params: Mapping[str, str] | None = None,
+    root: bool = False,
 ) -> Any:
     """``result`` of one call, with a progress line on stderr; the
     client's RuntimeError when it fails. No line or message holds a token
     or any of ``hidden``."""
-    result = client.call(method, path, label=path, json=json, secrets=hidden)
-    sys.stderr.write(f"cloudflare: {method} {path} -> ok\n")
+    label = f"{path}?{urlencode(params)}" if params else path
+    result = client.call(
+        method, path, label=label, json=json, params=params, root=root, secrets=hidden
+    )
+    sys.stderr.write(f"cloudflare: {method} {label} -> ok\n")
     return result
+
+
+# The scope of a policy kind's permission groups and resources (F-207 D2).
+_SCOPES = {"account": "com.cloudflare.api.account", "zone": "com.cloudflare.api.account.zone"}
+
+
+def _scopes(group: Mapping[str, Any]) -> list[Any]:
+    scopes = group.get("scopes")
+    return scopes if isinstance(scopes, list) else []
+
+
+def _permission_id(groups: list[Mapping[str, Any]], name: str, kind: str) -> str:
+    """The id of the permission group named ``name`` in ``kind``'s scope
+    (F-207 D2 step 1); ProducerContractError naming ``name`` and the
+    selectable names of that scope that share its first word (all of them
+    when none does), and saying so when ``name`` is in the other scope."""
+    scope = _SCOPES[kind]
+    for group in groups:
+        if group.get("name") == name and scope in _scopes(group) and group.get("id"):
+            return group["id"]
+    offered = sorted(
+        {
+            g["name"]
+            for g in groups
+            if scope in _scopes(g)
+            and g.get("is_selectable") is not False
+            and isinstance(g.get("name"), str)
+        }
+    )
+    first = name.split()[0]
+    near = [n for n in offered if n.split()[0] == first] or offered
+    other = next(k for k in _SCOPES if k != kind)
+    elsewhere = any(g.get("name") == name and _SCOPES[other] in _scopes(g) for g in groups)
+    where = f" ({name!r} is a permission of kind {other!r})" if elsewhere else ""
+    raise ProducerContractError(
+        f"{_WHO}: permission {name!r} is not a permission of kind {kind!r}{where}; "
+        f"names of kind {kind!r}: {', '.join(near)}"
+    )
 
 
 def _call(
@@ -215,15 +260,70 @@ def _call(
     hidden: Collection[str],
     json: Mapping[str, Any] | None = None,
     hint: str = "",
+    **kw: Any,
 ) -> Any:
     """:func:`_request`, with a ProducerContractError naming the call, and
     ending in ``hint`` when there is one, if it fails."""
     try:
-        return _request(client, method, path, hidden, json)
+        return _request(client, method, path, hidden, json, **kw)
     except RuntimeError as err:
         raise ProducerContractError(
             f"{_WHO}: {describe_error(err)}{f'; {hint}' if hint else ''}"
         ) from None
+
+
+def token_body(
+    declaration: TokenDeclaration,
+    client: cloudflare.Client,
+    account_id: str,
+    hidden: Collection[str],
+) -> dict[str, Any]:
+    """The ``POST /accounts/<account_id>/tokens`` body that creates the
+    token ``declaration`` declares (F-207 D2), built with ``client``, the
+    admin token's: ``GET /tokens/permission_groups`` once maps each
+    permission name to its id, and ``GET /zones`` once per distinct zone
+    maps each zone name to its id. ProducerContractError for a permission
+    or a zone that does not resolve, or a call that fails; no message holds
+    a token or any of ``hidden``."""
+    reply = _call(client, "GET", "/tokens/permission_groups", hidden)
+    groups = [g for g in reply if isinstance(g, Mapping)] if isinstance(reply, list) else []
+    zone_ids: dict[str, str] = {}
+    policies = []
+    for policy in declaration.policies:
+        if policy.kind == "account":
+            resources = {f"{_SCOPES['account']}.{account_id}": "*"}
+        else:
+            for zone in policy.zones:
+                if zone not in zone_ids:
+                    zone_ids[zone] = _zone_id(client, zone, account_id, hidden)
+            resources = {f"{_SCOPES['zone']}.{zone_ids[z]}": "*" for z in policy.zones}
+        policies.append(
+            {
+                "effect": "allow",
+                "permission_groups": [
+                    {"id": _permission_id(groups, name, policy.kind)} for name in policy.permissions
+                ],
+                "resources": resources,
+            }
+        )
+    return {"name": declaration.name, "policies": policies}
+
+
+def _zone_id(client: cloudflare.Client, zone: str, account_id: str, hidden: Collection[str]) -> str:
+    """The id of the account's zone named ``zone`` (F-207 D2 step 2);
+    ProducerContractError naming it unless exactly one zone matches."""
+    params = {"name": zone, "account.id": account_id}
+    found = _call(client, "GET", "/zones", hidden, params=params, root=True)
+    found = found if isinstance(found, list) else []
+    if len(found) != 1:
+        raise ProducerContractError(
+            f"{_WHO}: zone {zone!r}: GET /zones found {len(found)} zones of that name in "
+            f"account {account_id}; expected exactly 1"
+        )
+    zone_id = found[0].get("id") if isinstance(found[0], Mapping) else None
+    if not isinstance(zone_id, str) or not zone_id:
+        raise ProducerContractError(f"{_WHO}: zone {zone!r}: the GET /zones reply has no zone id")
+    return zone_id
 
 
 class Cloudflare(Producer):
@@ -326,4 +426,11 @@ class Cloudflare(Producer):
         return [Secret(name=entry.name, value=value)]
 
 
-__all__ = ["Cloudflare", "TokenDeclaration", "TokenPolicy", "create_body", "parse_declaration"]
+__all__ = [
+    "Cloudflare",
+    "TokenDeclaration",
+    "TokenPolicy",
+    "create_body",
+    "parse_declaration",
+    "token_body",
+]

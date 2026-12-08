@@ -71,6 +71,29 @@ def test_call_returns_result(httpx_mock: HTTPXMock) -> None:
     client.close()
 
 
+def test_call_sends_params_as_the_query(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        method="POST",
+        url=f"{URL}?name=roost.cc&account.id=a%2Fb",
+        json={"success": True, "result": []},
+    )
+    client = _client()
+    assert _call(client, params={"name": "roost.cc", "account.id": "a/b"}) == []
+    client.close()
+
+
+def test_call_from_the_api_root(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        method="GET",
+        url="https://api.cloudflare.com/client/v4/zones?name=roost.cc",
+        json={"success": True, "result": [{"id": "z"}]},
+    )
+    client = _client()
+    result = client.call("GET", "/zones", label="lbl", params={"name": "roost.cc"}, root=True)
+    assert result == [{"id": "z"}]
+    client.close()
+
+
 def test_call_http_error_names_cloudflare_messages(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         method="POST",
