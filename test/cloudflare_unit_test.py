@@ -124,6 +124,30 @@ def test_call_transport_error(httpx_mock: HTTPXMock) -> None:
         _call(_client())
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"status_code": 403, "json": {"success": False, "errors": [{"message": "no"}]}},
+        {"json": {"success": False, "errors": []}},
+        {"status_code": 502, "text": "<html>bad</html>"},
+    ],
+    ids=["http-error", "success-false", "not-json"],
+)
+def test_call_a_reply_that_is_not_a_success_is_a_reply_error(
+    httpx_mock: HTTPXMock, reply: dict
+) -> None:
+    httpx_mock.add_response(method="POST", url=URL, **reply)
+    with pytest.raises(cloudflare.ReplyError, match=r"^POST lbl: HTTP \d+: "):
+        _call(_client())
+
+
+def test_call_no_reply_is_not_a_reply_error(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_exception(httpx.ConnectError("connection refused"))
+    with pytest.raises(RuntimeError) as ei:
+        _call(_client())
+    assert not isinstance(ei.value, cloudflare.ReplyError)
+
+
 def test_call_bad_token_names_the_key_not_the_token(httpx_mock: HTTPXMock) -> None:
     with pytest.raises(RuntimeError, match="test caller: config.api_token holds a char") as ei:
         _call(_client("tok\n"))
