@@ -11,7 +11,7 @@ import pytest
 from _malformed_yaml import PYYAML_FAILURES, SECRET, text_and_ending
 
 from km.cli import build_parser
-from km.commands import _exec
+from km.commands import _exec, _manifests
 
 TOKEN = "tok-s3cret-value"
 
@@ -185,6 +185,34 @@ def test_a_manifest_that_does_not_parse_runs_nothing_and_hides_its_secret(
     assert SECRET not in err
     assert "cf.yaml: yaml parse error: " in err
     assert err.endswith(ending)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file of mode 000")
+def test_a_manifest_km_cannot_read_runs_nothing(proj: Path, capsys) -> None:
+    path = proj / "manifests" / "cf.yaml"
+    path.chmod(0)
+    try:
+        assert _run(proj, "cf", "--env", "A=api_token", "--", "cmd") == 2
+    finally:
+        path.chmod(0o600)
+    err = capsys.readouterr().err
+    assert err.startswith(f"error: {path}: PermissionError: ")
+    assert TOKEN not in err
+
+
+@pytest.mark.parametrize("error", [PermissionError, IsADirectoryError, OSError])
+def test_load_or_report_reports_every_read_error(
+    tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+) -> None:
+    """The shared read of `km exec` and `km rotate` (single and batch)."""
+
+    def fail(loader, path):
+        raise error("cannot read")
+
+    monkeypatch.setattr(_manifests, "load_manifest", fail)
+    path = tmp_path / "m.yaml"
+    assert _manifests.load_or_report(None, path) == (False, None)
+    assert capsys.readouterr().err.startswith(f"error: {path}: {error.__name__}: ")
 
 
 def test_a_secret_read_through_a_ref_is_followed(proj: Path) -> None:

@@ -48,7 +48,7 @@ def load_or_report(loader: refs.Loader, path: Path) -> tuple[bool, dict | None]:
         return True, load_manifest(loader, path)
     except yaml.YAMLError as e:
         sys.stderr.write(f"error: {path}: yaml parse error: {describe_error(e)}\n")
-    except (FileNotFoundError, ValueError) as e:
+    except (OSError, ValueError) as e:
         sys.stderr.write(f"error: {path}: {describe_error(e)}\n")
     return False, None
 
