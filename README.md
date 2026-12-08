@@ -229,6 +229,17 @@ references an unset variable, or a `$ref` km cannot read, fails, naming
 it, only when a command names that target, so `km publish local` needs
 none of the variables and files another target uses.
 
+A `producer:` entry is not part of its target's read: km reads it when
+its producer loads, in `km rotate`. A producer gets the first entry that
+names it across all targets, with `$VAR` expanded, each `$ref` followed
+and `./` paths resolved. So an unset variable, or a `$ref` into a project
+km cannot read, in a producer entry fails only that producer's rotation,
+with the `$ref` error of [References](#references); `km publish` and
+`km validate` of its target still run. `km validate <target>` prints a
+`warn:` line for a `$ref` of a producer entry into a project km cannot
+read, and reports every other `$ref` problem and an unset variable of
+the entry as an error.
+
 ### Instance credentials
 
 A few secrets exist per secret-manager instance and can never be shared

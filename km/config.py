@@ -41,7 +41,11 @@ file holds:
   A ``destinations`` entry may instead name a ``producer:``; it carries
   that producer's configuration (e.g. ``aws_iam``'s ``aws_profile``) and
   is not a destination. Producers read the first such entry across all
-  targets.
+  targets. A producer entry is read when its producer loads, not with its
+  target (F-178 D10): the load keeps it as written, and
+  :meth:`LoadedConfig.producer_config` expands its ``$VAR`` and follows
+  its ``$ref``. So an unset variable or a ``$ref`` km cannot read in a
+  producer entry fails only the producer's load, never its target.
 
 The old top-level ``publishers:`` and ``producers:`` sections are a load
 error: their contents moved onto destinations.
@@ -56,7 +60,8 @@ target expands and follows its references, and reads its mapping files,
 on its own: a target that references an unset variable, a ``$ref`` km
 cannot read, or a mapping file km cannot use, fails only when a command
 names it, so ``local`` still runs without the variables and files
-another target needs (F-55 D1).
+another target needs (F-55 D1). The target's producer entries are not
+part of that read (F-178 D10).
 """
 
 from __future__ import annotations
@@ -205,6 +210,32 @@ class Target:
     destinations: list[Destination]
 
 
+@dataclass(frozen=True)
+class ProducerEntry:
+    """A ``producer:`` entry of a target, kept until its producer loads
+    (F-178 D10)."""
+
+    name: str  # the producer it configures
+    target: str
+    pointer: str  # where the entry is in config.yaml
+    # The entry without its `producer:` key, as written; plain data when
+    # `followed` (`targets:` is a `$ref`, which the load follows whole).
+    written: dict[str, Any]
+    followed: bool = False
+
+    @property
+    def label(self) -> str:
+        """How km names the entry in a message."""
+        return f"target {self.target!r} producer {self.name!r}"
+
+    def unset(self) -> str | None:
+        """The message for the unset variables the entry references, or None."""
+        names = [] if self.followed else _undefined_env_vars(self.written)
+        if not names:
+            return None
+        return f"{self.label}: undefined env var(s): " + ", ".join(f"${n}" for n in names)
+
+
 @dataclass
 class LoadedConfig:
     """A project's ``config.yaml`` resolved into a typed structure."""
@@ -214,8 +245,8 @@ class LoadedConfig:
     directories: Directories
     environments: list[str] = field(default_factory=list)
     targets: dict[str, Target] = field(default_factory=dict)
-    # Producer configuration from ``producer:`` entries of the targets.
-    producers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Every `producer:` entry of every target, in config order, as written.
+    producer_entries: list[ProducerEntry] = field(default_factory=list)
     # Targets that reference unset variables or a ``$ref`` km cannot
     # read: name → what is wrong. Not parsed, and an error only when a
     # command names them.
@@ -244,6 +275,29 @@ class LoadedConfig:
             )
             raise SystemExit(2)
         return self.targets[name]
+
+    def producer_config(self, name: str) -> dict[str, Any]:
+        """The configuration of producer ``name``: the first ``producer:
+        <name>`` entry across all targets, with ``$VAR`` expanded, each
+        ``$ref`` followed and ``./`` paths resolved; ``{}`` when no entry
+        names it. Raises ``ValueError`` for an unset variable and
+        :class:`km.refs.RefError` for a ``$ref`` km cannot follow (a
+        :class:`km.refs.RefUnavailable` for a file of another project
+        that km cannot read, F-180 D2). Each message names the entry."""
+        entry = next((e for e in self.producer_entries if e.name == name), None)
+        if entry is None:
+            return {}
+        value = entry.written
+        if not entry.followed:
+            unset = entry.unset()
+            if unset:
+                raise ValueError(unset)
+            value = _expand_env_vars(value, f"config.{entry.pointer}")
+            try:
+                value = self.loader.file(self.path).resolve(value, entry.pointer)
+            except refs.RefError as e:
+                raise type(e)(f"{entry.label}: {e.message}") from None
+        return _resolve_relative_paths(value, self.project_dir)
 
     def select_envs(self, target: str, envs: list[str] | None) -> list[str]:
         """Resolve the env arguments for ``target``.
@@ -324,10 +378,12 @@ def load(config_path: str | Path) -> LoadedConfig:
         _fail(path, describe_error(e))
     project_dir = path.parent
 
-    raw_targets, unresolved, mapping_problems = _read_targets(raw.get("targets"), file)
+    raw_targets, producer_entries, unresolved, mapping_problems = _read_targets(
+        raw.get("targets"), file
+    )
     directories = _parse_directories(raw.get("directories"), path)
     environments = _parse_environments(raw.get("environments"), path)
-    targets, producers = _parse_targets(
+    targets = _parse_targets(
         raw_targets,
         environments,
         path,
@@ -341,7 +397,7 @@ def load(config_path: str | Path) -> LoadedConfig:
         directories=directories,
         environments=environments,
         targets=targets,
-        producers=producers,
+        producer_entries=producer_entries,
         unresolved=unresolved,
         mapping_problems=mapping_problems,
         loader=loader,
@@ -350,20 +406,23 @@ def load(config_path: str | Path) -> LoadedConfig:
 
 def _read_targets(
     raw: Any, file: refs.File
-) -> tuple[Any, dict[str, str], dict[str, dict[str, list[str]]]]:
-    """Expand each target's ``$VAR`` references, follow its ``$ref``
-    references, then read its mapping files (:func:`_read_mappings`), on
+) -> tuple[Any, list[ProducerEntry], dict[str, str], dict[str, dict[str, list[str]]]]:
+    """Take each target's producer entries out (:func:`_take_producers`),
+    then expand the target's ``$VAR`` references, follow its ``$ref``
+    references, and read its mapping files (:func:`_read_mappings`), on
     its own.
 
-    A target that references an unset variable, a ``$ref`` that does not
-    resolve, or a mapping file km cannot use is left out of the returned
-    mapping and listed, with what is wrong, in the second value. For a
-    target that failed on a mapping file, the third value holds the
-    ``$ref`` problems of its mapping files. When ``targets:`` itself is a
-    ``$ref``, the targets are read through it as written, and a failure
-    to follow it fails the load.
+    The second value holds the producer entries of every target, in
+    config order. A target that references an unset variable, a ``$ref``
+    that does not resolve, or a mapping file km cannot use is left out of
+    the returned mapping and listed, with what is wrong, in the third
+    value. For a target that failed on a mapping file, the fourth value
+    holds the ``$ref`` problems of its mapping files. When ``targets:``
+    itself is a ``$ref``, the targets are read through it as written, and
+    a failure to follow it fails the load.
     """
     out: Any
+    producers: list[ProducerEntry] = []
     unresolved: dict[str, str] = {}
     mapping_problems: dict[str, dict[str, list[str]]] = {}
     if refs.is_ref(raw):
@@ -371,11 +430,15 @@ def _read_targets(
             out = file.read("/targets")
         except refs.RefError as e:
             _fail(file.path, describe_error(e))
+        if isinstance(out, dict):
+            for tname in out:
+                out[tname] = _take_producers(tname, out[tname], producers, followed=True)
     elif not isinstance(raw, dict):
-        return raw, {}, {}
+        return raw, [], {}, {}
     else:
         out = {}
         for tname, body in raw.items():
+            body = _take_producers(tname, body, producers)
             names = _undefined_env_vars(body)
             if names:
                 unresolved[tname] = "undefined env var(s): " + ", ".join(f"${n}" for n in names)
@@ -394,7 +457,37 @@ def _read_targets(
                 unresolved[tname] = e.message
                 if e.problems:
                     mapping_problems[tname] = e.problems
-    return out, unresolved, mapping_problems
+    return out, producers, unresolved, mapping_problems
+
+
+def _take_producers(
+    tname: Any, body: Any, found: list[ProducerEntry], *, followed: bool = False
+) -> Any:
+    """``body`` (one target) with each ``producer:`` entry cut down to its
+    ``producer:`` and ``publisher:`` keys, for :func:`_parse_targets` to
+    check; each entry stays at its index, so the pointers of the other
+    destinations stay true. Each entry that names a producer goes into
+    ``found``, the rest of it as written (F-178 D10). ``followed`` says
+    that ``body`` is plain data already (``targets:`` is a ``$ref``)."""
+    if not isinstance(body, dict) or not isinstance(body.get("destinations"), list):
+        return body
+    entries = []
+    for i, entry in enumerate(body["destinations"]):
+        if isinstance(entry, dict) and "producer" in entry and not refs.is_ref(entry):
+            name = entry["producer"]
+            if isinstance(name, str) and name:
+                found.append(
+                    ProducerEntry(
+                        name=name,
+                        target=str(tname),
+                        pointer=refs.join_pointer(("targets", str(tname), "destinations", str(i))),
+                        written={k: v for k, v in entry.items() if k != "producer"},
+                        followed=followed,
+                    )
+                )
+            entry = {k: v for k, v in entry.items() if k in ("producer", "publisher")}
+        entries.append(entry)
+    return {**body, "destinations": entries}
 
 
 class _MappingError(Exception):
@@ -549,15 +642,14 @@ def _parse_targets(
     path: Path,
     project_dir: Path,
     slugs: set[str],
-) -> tuple[dict[str, Target], dict[str, dict[str, Any]]]:
+) -> dict[str, Target]:
     if raw is None:
-        return {}, {}
+        return {}
     if not isinstance(raw, dict):
         _fail(path, f"`targets:` must be a mapping of target name → {_TARGET_SHAPE}")
     if raw and not environments:
         _fail(path, "`targets:` needs `environments:` (the envs destinations may accept)")
     targets: dict[str, Target] = {}
-    producers: dict[str, dict[str, Any]] = {}
     for tname, body in raw.items():
         if not isinstance(tname, str) or not tname:
             _fail(path, f"target name must be a non-empty string (got {tname!r})")
@@ -605,10 +697,7 @@ def _parse_targets(
                 pname = entry.get("producer")
                 if "publisher" in entry or not isinstance(pname, str) or not pname:
                     _fail(path, f"{where}: a `producer:` entry names one producer and no publisher")
-                if pname not in producers:
-                    rest = {k: v for k, v in entry.items() if k != "producer"}
-                    producers[pname] = _resolve_relative_paths(rest, project_dir)
-                continue
+                continue  # LoadedConfig.producer_config reads it (F-178 D10)
             pub = entry.get("publisher")
             if not isinstance(pub, str) or not pub:
                 _fail(path, f"{where}.publisher is required (non-empty string)")
@@ -640,7 +729,7 @@ def _parse_targets(
                 )
             )
         targets[tname] = Target(name=tname, manifests=tuple(manifests), destinations=destinations)
-    return targets, producers
+    return targets
 
 
 def _resolve_relative_paths(entry: dict[str, Any], config_dir: Path) -> dict[str, Any]:

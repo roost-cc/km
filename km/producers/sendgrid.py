@@ -1,6 +1,6 @@
 """SendGrid producer — mint a fresh API key with the prior key's scopes.
 
-Config block (``cfg.producers.sendgrid``):
+Config block (``cfg.producer_config("sendgrid")``):
 
 - ``key_secret``: secret name in the manifest's ``secrets:`` block that
   holds the current API key (default ``"email_password"``).

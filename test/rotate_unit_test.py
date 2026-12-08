@@ -813,6 +813,55 @@ def test_remove_rejects_indirect_login_secret_reference(tmp_path: Path, capsys, 
     assert "cannot remove the secret named by" in capsys.readouterr().err
 
 
+def test_rotate_stops_before_produce_when_the_producer_entry_cannot_be_read(
+    tmp_path: Path, capsys
+) -> None:
+    """F-178 D10: `load_producer` reads the producer's entry; a `$ref` in
+    it into a project km cannot read exits with F-180's D2 error, and the
+    producer never runs."""
+    proj = _make_project(tmp_path)
+    (proj / "producers").mkdir()
+    (proj / "producers" / "minting.py").write_text(
+        "from pathlib import Path\n"
+        "from km.producers.contract import Producer, Secret\n"
+        "class Minting(Producer):\n"
+        "    def produce(self, entries, ctx):\n"
+        f"        Path({str(proj / 'produced')!r}).touch()\n"
+        "        return [Secret('token', 'NEW')]\n"
+    )
+    manifest = proj / "manifests" / "keys.yaml"
+    text = (
+        "service: keys\n"
+        "secrets:\n"
+        "  token: OLD\n"
+        "rotation:\n"
+        "  runbook: r.md\n"
+        "  groups:\n"
+        "    keys:\n"
+        "      max_age_days: 30\n"
+        "      producer: minting\n"
+        "      secrets:\n"
+        "        - name: token\n"
+    )
+    manifest.write_text(text)
+    _config_path(proj).write_text(
+        "schema: 2\nprojects:\n  'https://example.test/other/': ./absent\n"
+        "environments: [dev]\ntargets:\n  t:\n    manifests: [keys]\n    destinations:\n"
+        "      - producer: minting\n"
+        "        api_token: {$ref: 'https://example.test/other/admin.yaml#/secrets/api_token'}\n"
+    )
+    rc = _rotate.run(_make_args(slug="keys", config=str(_config_path(proj)), force="keys"))
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert not (proj / "produced").exists()
+    assert manifest.read_text() == text
+    assert (
+        "group 'keys': RefUnavailable: target 't' producer 'minting': cannot read "
+        "`config.yaml#/targets/t/destinations/0/api_token`"
+    ) in err
+    assert "put a checkout of that project at" in err
+
+
 def test_rotate_reads_a_ref_in_secrets_and_notes_as_plain_data(tmp_path: Path) -> None:
     """F-177 D3: the producer gets a `$ref` in `secrets:` or `notes:` as
     the plain data it names; the rotated secret is written as a value."""

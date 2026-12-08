@@ -12,7 +12,8 @@ Each module must define exactly one concrete subclass of the requested
 base class (:class:`km.producers.contract.Producer` or
 :class:`km.publishers.Publisher`). A publisher is instantiated with one
 destination's configuration (a ``targets.<target>`` entry); a producer
-with its ``producer:`` entry from the targets, or ``{}``. The
+with its ``producer:`` entry from the targets, read when it loads, or
+``{}``. The
 constructor is responsible for demarshalling its config.
 
 Resolved (name, base) pairs are cached for the duration of a process.
@@ -119,8 +120,11 @@ def publisher_class(name: str, project: Project, cfg: LoadedConfig) -> type[Publ
 
 
 def load_producer(name: str, project: Project, cfg: LoadedConfig) -> Producer:
+    """Construct producer ``name`` with its configuration, read now
+    (:meth:`LoadedConfig.producer_config`, F-178 D10). Raises what that
+    raises, before the producer exists."""
     cls = producer_class(name, project, cfg)
-    return cls(cfg.producers.get(name, {}))
+    return cls(cfg.producer_config(name))
 
 
 def load_publisher(
