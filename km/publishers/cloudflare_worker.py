@@ -42,16 +42,12 @@ a Worker secret no manifest maps for the env is ``store_only``.
 
 from __future__ import annotations
 
-import json as _json
 import sys
 from collections.abc import Collection, Mapping
 from typing import Any
-from urllib.parse import quote
 
-import httpx
-
+from km import cloudflare
 from km.errors import describe_error
-from km.http_auth import header_token
 from km.publishers import (
     CollectedEntry,
     CollectResult,
@@ -61,60 +57,30 @@ from km.publishers import (
     PublishResult,
 )
 
-API_BASE = "https://api.cloudflare.com/client/v4"
-_KNOWN_KEYS = frozenset({"account_id", "api_token"})
-_TOKEN_REF = '`api_token: { $ref: "manifests/<slug>.yaml#/secrets/<secret>" }`'
-
-
-def _is_segment(value: Any) -> bool:
-    """True when ``value`` can be one URL path segment: a non-empty
-    string other than ``.`` or ``..`` (:func:`_segment` encodes the rest)."""
-    return isinstance(value, str) and value not in ("", ".", "..")
-
-
-def _segment(value: str) -> str:
-    """``value`` percent-encoded as one URL path segment, so ``/``, ``?``
-    and ``#`` stay inside it."""
-    return quote(value, safe="")
+_WHO = "cloudflare_worker publisher"
 
 
 def _split_address(addr: Any) -> tuple[str, str] | None:
     """``(worker, VARIABLE)`` from ``<worker>/<VARIABLE>``; None unless
     ``addr`` is a string with exactly one ``/``, a Worker name that is a
-    path segment (:func:`_is_segment`) and a non-empty variable."""
+    path segment (:func:`km.cloudflare.is_segment`) and a non-empty variable."""
     if not isinstance(addr, str) or addr.count("/") != 1:
         return None
     worker, _, var = addr.partition("/")
-    return (worker, var) if _is_segment(worker) and var else None
+    return (worker, var) if cloudflare.is_segment(worker) and var else None
 
 
 def check_config(config: Mapping[str, Any]) -> None:
     """Raise :class:`ValueError` when ``config`` is not a valid destination
     configuration. ``km.config`` runs it at load, so a bad destination
     fails the load rather than the run. No message holds the token."""
-    unknown = sorted(str(k) for k in set(config) - _KNOWN_KEYS)
-    if unknown:
-        raise ValueError(
-            f"cloudflare_worker publisher: config.{', config.'.join(unknown)}: unknown key "
-            f"(known: {', '.join(sorted(_KNOWN_KEYS))})"
-        )
-    if not _is_segment(config.get("account_id")):
-        raise ValueError(
-            "cloudflare_worker publisher: config.account_id is required "
-            "(non-empty string, not `.` or `..`)"
-        )
-    token = config.get("api_token")
-    if not isinstance(token, str) or not token:
-        raise ValueError(
-            "cloudflare_worker publisher: config.api_token is required (a non-empty string, "
-            f"usually {_TOKEN_REF})"
-        )
+    cloudflare.check_config(config, _WHO)
     # A Cloudflare API token holds no `:`, and the retired reference
     # `<manifest slug>:<secret>` always holds one.
-    if ":" in token:
+    if ":" in config["api_token"]:
         raise ValueError(
-            "cloudflare_worker publisher: config.api_token holds a `:`; the "
-            f"`<manifest slug>:<secret>` form is retired: write {_TOKEN_REF}"
+            f"{_WHO}: config.api_token holds a `:`; the "
+            f"`<manifest slug>:<secret>` form is retired: write {cloudflare.TOKEN_REF}"
         )
 
 
@@ -172,26 +138,14 @@ class CloudflareWorkerPublisher(Publisher):
     def __init__(self, config: Mapping[str, Any]) -> None:
         super().__init__(config)
         check_config(config)
-        self._account_id: str | None = config["account_id"]
-        self._api_token: str | None = config["api_token"]
-        self._client: httpx.Client | None = None
+        self._account_id: str = config["account_id"]
+        self._api_token: str = config["api_token"]
+        self._client: cloudflare.Client | None = None
         self._collisions: dict[str, dict[str, str]] = {}
 
-    # --- HTTP ---
-
-    def _token(self) -> str:
-        """The API token; RuntimeError naming the key, never the token,
-        unless it is visible ASCII (the only text an HTTP header carries
-        unchanged)."""
-        return header_token(self._api_token, "cloudflare_worker publisher: config.api_token")
-
-    def _http(self) -> httpx.Client:
+    def _cf(self) -> cloudflare.Client:
         if self._client is None:
-            self._client = httpx.Client(
-                base_url=API_BASE,
-                headers={"Authorization": f"Bearer {self._token()}"},
-                timeout=30.0,
-            )
+            self._client = cloudflare.Client(self._account_id, self._api_token, _WHO)
         return self._client
 
     def close(self) -> None:
@@ -200,54 +154,15 @@ class CloudflareWorkerPublisher(Publisher):
             self._client = None
 
     def _call(self, method: str, worker: str, json: Mapping[str, Any] | None = None) -> Any:
-        """``result`` of one request on the Worker's secrets; RuntimeError
-        naming the method, the Worker, the status and Cloudflare's error
-        messages unless it succeeded. The message never holds the token or
-        the value sent, even when Cloudflare or the transport echoes them."""
-        path = f"/accounts/{_segment(self._account_id)}/workers/scripts/{_segment(worker)}/secrets"
-        try:
-            resp = self._http().request(method, path, json=json)
-        except UnicodeError:
-            # The exception's text holds the text it failed to encode.
-            raise RuntimeError(f"{method} {worker}: the request cannot be encoded") from None
-        except httpx.HTTPError as err:
-            raise RuntimeError(
-                self._redact(f"{method} {worker}: {describe_error(err)}", json)
-            ) from err
-        try:
-            body = resp.json()
-        except ValueError:
-            body = None
-        ok = isinstance(body, Mapping) and body.get("success") is True
-        if resp.is_success and ok:
-            return body.get("result")
-        errors = body.get("errors") if isinstance(body, Mapping) else None
-        messages = [
-            e["message"]
-            for e in (errors if isinstance(errors, list) else [])
-            if isinstance(e, Mapping) and isinstance(e.get("message"), str)
-        ]
-        detail = "; ".join(messages) or "no error message"
-        raise RuntimeError(
-            self._redact(f"{method} {worker}: HTTP {resp.status_code}: {detail}", json)
+        """``result`` of one request on the Worker's secrets; the value in
+        ``json`` never shows in an error (:meth:`km.cloudflare.Client.call`)."""
+        return self._cf().call(
+            method,
+            f"/workers/scripts/{cloudflare.segment(worker)}/secrets",
+            label=worker,
+            json=json,
+            secrets=((json or {}).get("text"),),
         )
-
-    def _redact(self, text: str, json: Mapping[str, Any] | None) -> str:
-        """``text`` with the token and the value in ``json`` replaced,
-        each as written and JSON-escaped, longest form first."""
-        forms = {
-            form
-            for secret in (self._api_token, (json or {}).get("text"))
-            if isinstance(secret, str) and secret
-            for form in (
-                secret,
-                _json.dumps(secret)[1:-1],
-                _json.dumps(secret, ensure_ascii=False)[1:-1],
-            )
-        }
-        for form in sorted(forms, key=len, reverse=True):
-            text = text.replace(form, "<redacted>")
-        return text
 
     # --- validate ---
 
@@ -322,7 +237,7 @@ class CloudflareWorkerPublisher(Publisher):
         pairs = _env_pairs(section, env)
         if not pairs:
             return PublishResult(written=0, skipped=0, failed=0)
-        self._token()  # a token km cannot send fails the dry run too
+        self._cf().check_token()  # a token km cannot send fails the dry run too
         ok = skipped = failed = 0
         for local_name, worker, var in pairs:
             if names is not None and local_name not in names:
