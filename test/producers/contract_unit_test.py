@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from km.producers.contract import ManifestEntry, Producer, ProducerContractError
+from km.producers.contract import ManifestEntry, Producer, ProducerContractError, group_entries
 
 
 def test_manifest_entry_is_frozen() -> None:
@@ -51,6 +51,40 @@ def test_group_problems_is_a_class_method_that_finds_none_by_default() -> None:
             return []
 
     assert Plain.group_problems({"producer": "plain", "anything": 1}) == []
+
+
+def test_check_finds_no_problem_by_default() -> None:
+    """F-207 A8: the base check reports nothing and reads neither argument."""
+
+    class Plain(Producer):
+        def produce(self, entries, ctx):
+            return []
+
+    assert Plain({}).check(None, None) == []  # type: ignore[arg-type]
+
+
+def test_group_entries_reads_names_and_mappings() -> None:
+    """F-207 D6: a string entry has no format, a mapping keeps its format,
+    and an entry with no string name is left out."""
+    group = {
+        "secrets": [
+            "plain",
+            {"name": "key", "format": "ed25519"},
+            {"name": "bare"},
+            {"format": "x"},
+            7,
+        ]
+    }
+    path = Path("/m.yaml")
+    assert group_entries(group, group_name="g", manifest_path=path) == [
+        ManifestEntry(name="plain", format=None, group_name="g", manifest_path=path),
+        ManifestEntry(name="key", format="ed25519", group_name="g", manifest_path=path),
+        ManifestEntry(name="bare", format=None, group_name="g", manifest_path=path),
+    ]
+
+
+def test_group_entries_of_a_group_with_no_secrets() -> None:
+    assert group_entries({}, group_name="g", manifest_path=Path("/m.yaml")) == []
 
 
 def test_only_the_cloudflare_producer_overrides_group_problems() -> None:

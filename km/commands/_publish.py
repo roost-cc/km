@@ -65,7 +65,7 @@ from km.config import load as load_config
 from km.errors import describe_error
 from km.loader import load_producer
 from km.manifest_io import load_manifest, write_secrets
-from km.producers.contract import ManifestEntry, ProduceContext, ProduceResult, Secret
+from km.producers.contract import ProduceContext, ProduceResult, Secret, group_entries
 from km.project import Project, load_project
 from km.publishers._discovery import (
     LoadedDestination,
@@ -206,14 +206,9 @@ def _mint(mint: _Mint, project: Project, cfg: LoadedConfig, *, dry_run: bool) ->
     """
     m = mint.manifest
     entries = [
-        ManifestEntry(
-            name=s["name"] if isinstance(s, dict) else s,
-            format=s.get("format") if isinstance(s, dict) else None,
-            group_name=mint.group,
-            manifest_path=m.path,
-        )
-        for s in mint.gdata.get("secrets") or []
-        if (s.get("name") if isinstance(s, dict) else s) in mint.names
+        e
+        for e in group_entries(mint.gdata, group_name=mint.group, manifest_path=m.path)
+        if e.name in mint.names
     ]
     try:
         producer = load_producer(mint.gdata["producer"], project, cfg)

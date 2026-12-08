@@ -37,11 +37,11 @@ from km.errors import describe_error
 from km.loader import load_producer
 from km.manifest_io import check_write_secrets, effective_login, load_manifest, write_secrets
 from km.producers.contract import (
-    ManifestEntry,
     ProduceContext,
     ProducerContractError,
     ProduceResult,
     Secret,
+    group_entries,
 )
 from km.project import Project, load_project
 from km.selection import rotation_groups
@@ -83,30 +83,6 @@ def _due_groups(parsed: dict, *, force: str | None = None) -> Iterator[tuple[str
             continue
         if (today - last_date).days >= max_age:
             yield (gname, gdata)
-
-
-def _build_entries(gdata: dict, *, gname: str, manifest_path: Path) -> list[ManifestEntry]:
-    out: list[ManifestEntry] = []
-    for s in gdata.get("secrets") or []:
-        if isinstance(s, dict) and isinstance(s.get("name"), str):
-            out.append(
-                ManifestEntry(
-                    name=s["name"],
-                    format=s.get("format"),
-                    group_name=gname,
-                    manifest_path=manifest_path,
-                )
-            )
-        elif isinstance(s, str):
-            out.append(
-                ManifestEntry(
-                    name=s,
-                    format=None,
-                    group_name=gname,
-                    manifest_path=manifest_path,
-                )
-            )
-    return out
 
 
 def _allowed(name: str, allowed: Iterable[str]) -> bool:
@@ -201,7 +177,7 @@ def _rotate_one_manifest(
             failed_n += 1
             continue
 
-        entries = _build_entries(gdata, gname=gname, manifest_path=manifest_path)
+        entries = group_entries(gdata, group_name=gname, manifest_path=manifest_path)
         current_secrets = {n: v for n, v in secrets_block.items() if isinstance(n, str)}
 
         ctx = ProduceContext(
