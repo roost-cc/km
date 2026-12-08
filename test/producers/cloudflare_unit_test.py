@@ -1,5 +1,5 @@
-"""Unit tests for km.producers.cloudflare (F-178 D6 to D8), with
-Cloudflare's API stubbed by pytest-httpx."""
+"""Unit tests for km.producers.cloudflare (F-178 D6 to D8, F-207 D1 to
+D3), with Cloudflare's API stubbed by pytest-httpx."""
 
 from __future__ import annotations
 
@@ -34,26 +34,33 @@ TOKENS = (ADMIN, OLD, NEW)
 BASE = "https://api.cloudflare.com/client/v4/accounts/acc"
 CONFIG = {"account_id": "acc", "api_token": ADMIN}
 
-OLD_TOKEN = {
-    "id": "old-id",
+# The paraph.cc Worker token's declaration (F-207 A3), and the body that
+# PERMISSION_GROUPS builds from it.
+WORKERS = {
     "name": "paraph workers",
-    "status": "active",
-    "issued_on": "2026-01-01T00:00:00Z",
-    "expires_on": "2027-01-01T00:00:00Z",
-    "not_before": "2026-01-01T00:00:00Z",
+    "policies": [{"kind": "account", "permissions": ["Workers Scripts Write"]}],
+}
+WORKERS_BODY = {
+    "name": "paraph workers",
     "policies": [
         {
-            "id": "policy-id",
             "effect": "allow",
-            "permission_groups": [
-                {"id": "pg-1", "name": "Workers Scripts Write", "meta": {"key": "k"}},
-                {"id": "pg-2", "name": "Account Settings Read"},
-            ],
+            "permission_groups": [{"id": "pg-ws"}],
             "resources": {"com.cloudflare.api.account.acc": "*"},
         }
     ],
-    "condition": {"request_ip": {"in": ["192.0.2.0/24"]}},
 }
+
+ACCOUNT_POLICY = {
+    "kind": "account",
+    "permissions": ["Cloudflare Tunnel Read", "Cloudflare Tunnel Write", "Email Sending Write"],
+}
+ZONE_POLICY = {
+    "kind": "zone",
+    "permissions": ["DNS Read", "DNS Write", "Cache Settings Read"],
+    "zones": ["roost.cc"],
+}
+DECLARATION = {"name": "Roost IoC Token", "policies": [ACCOUNT_POLICY, ZONE_POLICY]}
 
 
 @pytest.fixture(autouse=True)
@@ -72,10 +79,13 @@ def _entries(*names: str) -> list[ManifestEntry]:
     ]
 
 
-def _ctx(*, current: str | None = OLD, revoke_old: bool = False) -> ProduceContext:
+def _ctx(
+    *, current: str | None = OLD, revoke_old: bool = False, token: object = WORKERS
+) -> ProduceContext:
     return ProduceContext(
         manifest={},
         current_secrets={} if current is None else {"api_token": current},
+        group={"producer": "cloudflare", "token": token},
         revoke_old=revoke_old,
     )
 
@@ -94,16 +104,6 @@ def _verify(httpx_mock: HTTPXMock, **kw) -> None:
         method="GET",
         url=f"{BASE}/tokens/verify",
         match_headers={"Authorization": f"Bearer {OLD}"},
-        **kw,
-    )
-
-
-def _read(httpx_mock: HTTPXMock, **kw) -> None:
-    kw.setdefault("json", _ok(OLD_TOKEN))
-    httpx_mock.add_response(
-        method="GET",
-        url=f"{BASE}/tokens/old-id",
-        match_headers={"Authorization": f"Bearer {ADMIN}"},
         **kw,
     )
 
@@ -144,72 +144,207 @@ def _refused(ctx: ProduceContext | None = None, entries=None) -> str:
 # --- a rotation ---
 
 
-def test_rotation_copies_the_token_and_returns_the_new_value(httpx_mock: HTTPXMock) -> None:
-    _verify(httpx_mock)
-    _read(httpx_mock)
+def _calls(httpx_mock: HTTPXMock) -> list[str]:
+    """Each request as ``<method> <path and query>``, in order."""
+    prefix = "https://api.cloudflare.com/client/v4"
+    return [f"{r.method} {str(r.url).removeprefix(prefix)}" for r in httpx_mock.get_requests()]
+
+
+GROUPS_CALL = "GET /accounts/acc/tokens/permission_groups"
+VERIFY_CALL = "GET /accounts/acc/tokens/verify"
+CREATE_CALL = "POST /accounts/acc/tokens"
+DELETE_CALL = "DELETE /accounts/acc/tokens/old-id"
+
+
+@pytest.mark.parametrize("revoke_old", [False, True])
+@pytest.mark.parametrize("current", [None, ""])
+def test_a_first_token_is_created_from_the_declaration_with_no_verify(
+    httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str], current, revoke_old: bool
+) -> None:
+    _groups(httpx_mock)
     _create(httpx_mock)
-    out = Cloudflare(CONFIG).produce(_entries("api_token"), _ctx())
+    out = Cloudflare(CONFIG).produce(
+        _entries("api_token"), _ctx(current=current, revoke_old=revoke_old)
+    )
     assert out == [Secret(name="api_token", value=NEW)]
-    create = httpx_mock.get_request(method="POST")
-    assert json.loads(create.content) == {
-        "name": "paraph workers",
+    assert json.loads(httpx_mock.get_request(method="POST").content) == WORKERS_BODY
+    assert _calls(httpx_mock) == [GROUPS_CALL, CREATE_CALL]
+    assert capsys.readouterr().err == (
+        "cloudflare: GET /tokens/permission_groups -> ok\n"
+        "cloudflare: POST /tokens -> ok\n"
+        "cloudflare: created token new-id\n"
+    )
+
+
+@pytest.mark.parametrize("revoke_old", [False, True])
+def test_an_active_token_is_replaced_from_the_declaration_and_never_read(
+    httpx_mock: HTTPXMock, revoke_old: bool
+) -> None:
+    _groups(httpx_mock)
+    _verify(httpx_mock)
+    _create(httpx_mock)
+    if revoke_old:
+        _delete(httpx_mock)
+    out = Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(revoke_old=revoke_old))
+    assert out == [Secret(name="api_token", value=NEW)]
+    assert json.loads(httpx_mock.get_request(method="POST").content) == WORKERS_BODY
+    assert _calls(httpx_mock) == [
+        GROUPS_CALL,
+        VERIFY_CALL,
+        CREATE_CALL,
+        *([DELETE_CALL] if revoke_old else []),
+    ]
+
+
+def test_a_rotation_resolves_permission_and_zone_names(httpx_mock: HTTPXMock) -> None:
+    _groups(httpx_mock)
+    _zone(httpx_mock, "roost.cc", [{"id": "z-roost", "name": "roost.cc"}])
+    _verify(httpx_mock)
+    _create(httpx_mock)
+    Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(token=DECLARATION))
+    assert json.loads(httpx_mock.get_request(method="POST").content) == {
+        "name": "Roost IoC Token",
         "policies": [
             {
                 "effect": "allow",
-                "permission_groups": [{"id": "pg-1"}, {"id": "pg-2"}],
-                "resources": {"com.cloudflare.api.account.acc": "*"},
-            }
+                "permission_groups": [{"id": "pg-tr"}, {"id": "pg-tw"}, {"id": "pg-es"}],
+                "resources": {f"{ACCOUNT_SCOPE}.acc": "*"},
+            },
+            {
+                "effect": "allow",
+                "permission_groups": [{"id": "pg-dr"}, {"id": "pg-dw"}, {"id": "pg-cr"}],
+                "resources": {f"{ZONE_SCOPE}.z-roost": "*"},
+            },
         ],
-        "condition": {"request_ip": {"in": ["192.0.2.0/24"]}},
     }
-    assert [r.method for r in httpx_mock.get_requests()] == ["GET", "GET", "POST"]
-
-
-def test_a_token_without_a_condition_is_created_without_one(httpx_mock: HTTPXMock) -> None:
-    _verify(httpx_mock)
-    _read(httpx_mock, json=_ok({k: v for k, v in OLD_TOKEN.items() if k != "condition"}))
-    _create(httpx_mock)
-    Cloudflare(CONFIG).produce(_entries("api_token"), _ctx())
-    assert "condition" not in json.loads(httpx_mock.get_request(method="POST").content)
 
 
 def test_progress_lines_name_the_calls_and_the_token_ids(
     httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _groups(httpx_mock)
     _verify(httpx_mock)
-    _read(httpx_mock)
     _create(httpx_mock)
     _delete(httpx_mock)
     Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(revoke_old=True))
     err = capsys.readouterr().err
     assert err == (
+        "cloudflare: GET /tokens/permission_groups -> ok\n"
         "cloudflare: GET /tokens/verify -> ok\n"
-        "cloudflare: GET /tokens/old-id -> ok\n"
         "cloudflare: POST /tokens -> ok\n"
         "cloudflare: created token new-id to replace old-id\n"
         "cloudflare: DELETE /tokens/old-id -> ok\n"
     )
 
 
-# --- --revoke-old ---
+# --- a current token that verify does not accept (F-207 A4) ---
 
 
-def test_no_delete_without_revoke_old(httpx_mock: HTTPXMock) -> None:
-    _verify(httpx_mock)
-    _read(httpx_mock)
+@pytest.mark.parametrize("revoke_old", [False, True])
+@pytest.mark.parametrize(
+    ("verify", "why"),
+    [
+        (
+            {"status_code": 401, "json": _fail(f"Invalid API Token {OLD}")},
+            "ReplyError: GET /tokens/verify: HTTP 401: Invalid API Token <redacted>",
+        ),
+        (
+            {"status_code": 502, "text": "Bad Gateway"},
+            "ReplyError: GET /tokens/verify: HTTP 502: no error message",
+        ),
+        (
+            {"json": _ok({"id": "old-id", "status": "expired"})},
+            "GET /tokens/verify: status 'expired'",
+        ),
+        ({"json": _ok(None)}, "GET /tokens/verify: status None"),
+    ],
+    ids=["401", "5xx", "expired", "no-status"],
+)
+def test_a_token_verify_does_not_accept_is_replaced_with_a_warning_and_never_deleted(
+    httpx_mock: HTTPXMock,
+    capsys: pytest.CaptureFixture[str],
+    verify: dict,
+    why: str,
+    revoke_old: bool,
+) -> None:
+    _groups(httpx_mock)
+    _verify(httpx_mock, **verify)
     _create(httpx_mock)
-    Cloudflare(CONFIG).produce(_entries("api_token"), _ctx())
-    assert httpx_mock.get_request(method="DELETE") is None
-
-
-def test_revoke_old_deletes_the_old_token_after_the_create(httpx_mock: HTTPXMock) -> None:
-    _verify(httpx_mock)
-    _read(httpx_mock)
-    _create(httpx_mock)
-    _delete(httpx_mock)
-    out = Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(revoke_old=True))
+    out = Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(revoke_old=revoke_old))
     assert out == [Secret(name="api_token", value=NEW)]
-    assert [r.method for r in httpx_mock.get_requests()] == ["GET", "GET", "POST", "DELETE"]
+    assert _calls(httpx_mock) == [GROUPS_CALL, VERIFY_CALL, CREATE_CALL]
+    err = capsys.readouterr().err
+    assert (
+        "warn: cloudflare producer: the current token (secrets.api_token) is not an active "
+        f"token of account acc ({why}), so km does not delete it: if it still exists, delete "
+        "it in the Cloudflare dashboard\n"
+    ) in err
+    assert err.endswith("cloudflare: created token new-id\n")
+
+
+# --- refusals before POST /tokens ---
+
+
+def test_a_transport_error_on_verify_stops_before_the_create(httpx_mock: HTTPXMock) -> None:
+    _groups(httpx_mock)
+    httpx_mock.add_exception(
+        httpx.ConnectError(f"refused for {OLD} and {ADMIN}"), url=f"{BASE}/tokens/verify"
+    )
+    assert _refused(_ctx(revoke_old=True)) == (
+        "cloudflare producer: RuntimeError: GET /tokens/verify: ConnectError: "
+        "refused for <redacted> and <redacted>"
+    )
+    assert _calls(httpx_mock) == [GROUPS_CALL, VERIFY_CALL]
+
+
+@pytest.mark.parametrize(
+    ("token", "message"),
+    [
+        (
+            {"name": "t", "policies": [{"kind": "account", "permissions": ["Tunnels: Edit"]}]},
+            "cloudflare producer: permission 'Tunnels: Edit' is not a permission of kind "
+            "'account'; ",
+        ),
+        (
+            {"name": "t", "policies": [{"kind": "account", "permissions": ["DNS Write"]}]},
+            "cloudflare producer: permission 'DNS Write' is not a permission of kind 'account' "
+            "('DNS Write' is a permission of kind 'zone'); ",
+        ),
+        (
+            {"name": "t", "policies": [ZONE_POLICY]},
+            "cloudflare producer: zone 'roost.cc': GET /zones found 0 zones of that name",
+        ),
+    ],
+    ids=["unknown-permission", "other-kind", "no-zone"],
+)
+def test_a_name_that_does_not_resolve_stops_before_any_token_call(
+    httpx_mock: HTTPXMock, token: dict, message: str
+) -> None:
+    _groups(httpx_mock)
+    if token["policies"][0]["kind"] == "zone":
+        _zone(httpx_mock, "roost.cc", [])
+    assert _refused(_ctx(token=token, revoke_old=True)).startswith(message)
+    assert [c for c in _calls(httpx_mock) if "/tokens" in c] == [GROUPS_CALL]
+
+
+@pytest.mark.parametrize("current", [OLD, None])
+def test_a_malformed_declaration_makes_no_call(httpx_mock: HTTPXMock, current) -> None:
+    token = {"name": "", "policies": [{"kind": "zone", "permissions": ["DNS Write"]}]}
+    assert _refused(_ctx(current=current, token=token)) == (
+        "cloudflare producer: the rotation group's token declaration: "
+        "token.name: required (a non-empty string); "
+        "token.policies[0].zones: required for kind 'zone'"
+    )
+    assert httpx_mock.get_requests() == []
+
+
+def test_a_group_without_a_declaration_makes_no_call(httpx_mock: HTTPXMock) -> None:
+    ctx = ProduceContext(manifest={}, current_secrets={"api_token": OLD})
+    assert _refused(ctx) == (
+        "cloudflare producer: the rotation group's token declaration: "
+        "token: required (the token's name and policies)"
+    )
+    assert httpx_mock.get_requests() == []
 
 
 # Failures after which km has not seen what Cloudflare holds: an error
@@ -242,14 +377,15 @@ def _stub(add, httpx_mock: HTTPXMock, failure: str, echo: tuple[str, ...]) -> No
 def test_a_failed_delete_says_the_old_token_may_be_valid_and_still_returns_the_new_value(
     httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str], failure: str
 ) -> None:
+    _groups(httpx_mock)
     _verify(httpx_mock)
-    _read(httpx_mock)
     _create(httpx_mock)
     _stub(_delete, httpx_mock, failure, TOKENS)
     out = Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(revoke_old=True))
     assert out == [Secret(name="api_token", value=NEW)]
     err = capsys.readouterr().err
-    assert "error: cloudflare producer: RuntimeError: DELETE /tokens/old-id: " in err
+    error = "RuntimeError" if failure == "timeout" else "ReplyError"
+    assert f"error: cloudflare producer: {error}: DELETE /tokens/old-id: " in err
     assert err.endswith(
         "; the old token old-id may still be valid: look for it in the Cloudflare dashboard, "
         "and delete it if it is there\n"
@@ -257,82 +393,52 @@ def test_a_failed_delete_says_the_old_token_may_be_valid_and_still_returns_the_n
     assert "still valid:" not in err
 
 
-# --- refusals ---
-
-
-def test_a_failed_verify_names_the_call_and_the_fallback(httpx_mock: HTTPXMock) -> None:
-    _verify(httpx_mock, status_code=401, json=_fail(f"Invalid API Token {OLD}"))
-    text = _refused()
-    assert text.startswith(
-        "cloudflare producer: RuntimeError: GET /tokens/verify: HTTP 401: Invalid API Token <redacted>"
-    )
-    assert "`producer:` to `interactive`" in text
-    assert len(httpx_mock.get_requests()) == 1
-
-
-def test_a_token_that_is_not_active_is_refused(httpx_mock: HTTPXMock) -> None:
-    _verify(httpx_mock, json=_ok({"id": "old-id", "status": "disabled"}))
-    text = _refused()
-    assert text.startswith("cloudflare producer: token old-id is 'disabled', not 'active'")
-    assert "`producer:` to `interactive`" in text
-    assert len(httpx_mock.get_requests()) == 1
-
-
-@pytest.mark.parametrize("result", [None, {"status": "active"}, {"id": "..", "status": "active"}])
-def test_a_verify_reply_without_a_token_id_is_refused(httpx_mock: HTTPXMock, result) -> None:
+@pytest.mark.parametrize("result", [{"status": "active"}, {"id": "..", "status": "active"}])
+def test_an_active_verify_reply_without_a_token_id_is_refused(
+    httpx_mock: HTTPXMock, result
+) -> None:
+    _groups(httpx_mock)
     _verify(httpx_mock, json=_ok(result))
     assert _refused() == "cloudflare producer: GET /tokens/verify: the reply has no token id"
-    assert len(httpx_mock.get_requests()) == 1
-
-
-def test_a_failed_read_names_the_call(httpx_mock: HTTPXMock) -> None:
-    _verify(httpx_mock)
-    _read(httpx_mock, status_code=403, json=_fail("Unauthorized to access requested resource"))
-    assert _refused() == (
-        "cloudflare producer: RuntimeError: GET /tokens/old-id: HTTP 403: "
-        "Unauthorized to access requested resource"
-    )
-    assert httpx_mock.get_request(method="POST") is None
-
-
-def test_a_read_reply_that_is_not_a_token_is_refused(httpx_mock: HTTPXMock) -> None:
-    _verify(httpx_mock)
-    _read(httpx_mock, json=_ok({"id": "old-id", "name": "n", "policies": [{"effect": "allow"}]}))
-    assert "has no name, or a policy without" in _refused()
     assert httpx_mock.get_request(method="POST") is None
 
 
 _SINCE = re.compile(r"created at (\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC) or later")
 
 
-def _only_new(text: str, start: dt.datetime) -> str:
+def _only_new(text: str, start: dt.datetime, *, old: bool = True) -> str:
     """The advice on a token that the create may have made, as ``text``
     must hold it. Its time is the minute of the call: from ``start``, the
-    test's time before the call, to now."""
+    test's time before the call, to now. ``old``: the rotation has an old
+    token, which the advice names."""
     found = _SINCE.search(text)
     assert found, text
     at = dt.datetime.strptime(found[1], "%Y-%m-%d %H:%M UTC").replace(tzinfo=dt.UTC)
     assert start.replace(second=0, microsecond=0) <= at <= dt.datetime.now(dt.UTC)
     return (
         f"delete only a token named 'paraph workers' that was created at {found[1]} or later, "
-        "which this attempt may have made; keep every older token named 'paraph workers', "
-        "token old-id included: a consumer may still use them"
+        "which this attempt may have made; keep every older token named 'paraph workers'"
+        f"{', token old-id included' if old else ''}: a consumer may still use them"
     )
 
 
+@pytest.mark.parametrize("current", [OLD, None], ids=["replace", "first"])
 @pytest.mark.parametrize("failure", list(_UNSEEN))
 def test_a_failed_create_names_the_call_and_says_to_look_before_a_retry(
-    httpx_mock: HTTPXMock, failure: str
+    httpx_mock: HTTPXMock, failure: str, current
 ) -> None:
-    _verify(httpx_mock)
-    _read(httpx_mock)
-    _stub(_create, httpx_mock, failure, (ADMIN, OLD))
+    _groups(httpx_mock)
+    if current:
+        _verify(httpx_mock)
+    # With no current token, km knows only the admin token to redact.
+    _stub(_create, httpx_mock, failure, (ADMIN, OLD) if current else (ADMIN,))
     start = dt.datetime.now(dt.UTC)
-    text = _refused(_ctx(revoke_old=True))
-    assert text.startswith("cloudflare producer: RuntimeError: POST /tokens: ")
+    text = _refused(_ctx(current=current, revoke_old=True))
+    error = "RuntimeError" if failure == "timeout" else "ReplyError"
+    assert text.startswith(f"cloudflare producer: {error}: POST /tokens: ")
     assert text.endswith(
         "; Cloudflare may have created the new token: before a retry, look in the "
-        f"Cloudflare dashboard, and {_only_new(text, start)}"
+        f"Cloudflare dashboard, and {_only_new(text, start, old=bool(current))}"
     )
     assert httpx_mock.get_request(method="DELETE") is None
 
@@ -350,11 +456,11 @@ def test_a_failed_create_after_an_earlier_rotation_does_not_say_to_delete_the_ol
     httpx_mock: HTTPXMock, create: dict
 ) -> None:
     """An earlier rotation without --revoke-old kept the token it
-    replaced, under the same name (D3). So a token of that name that is
-    not the current one may be live: the advice allows a delete only of a
+    replaced, under the same name. So a token of that name that is not
+    the current one may be live: the advice allows a delete only of a
     token created at the call or later, and says to keep every older one."""
+    _groups(httpx_mock)
     _verify(httpx_mock)
-    _read(httpx_mock)
     _create(httpx_mock, **create)
     start = dt.datetime.now(dt.UTC)
     text = _refused()
@@ -364,8 +470,8 @@ def test_a_failed_create_after_an_earlier_rotation_does_not_say_to_delete_the_ol
 
 
 def test_a_create_reply_without_a_value_names_the_new_token(httpx_mock: HTTPXMock) -> None:
+    _groups(httpx_mock)
     _verify(httpx_mock)
-    _read(httpx_mock)
     _create(httpx_mock, json=_ok({"id": "new-id"}))
     assert "delete the new token new-id" in _refused(_ctx(revoke_old=True))
     assert httpx_mock.get_request(method="DELETE") is None
@@ -374,8 +480,8 @@ def test_a_create_reply_without_a_value_names_the_new_token(httpx_mock: HTTPXMoc
 def test_a_create_reply_without_an_id_still_returns_the_new_value(
     httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _groups(httpx_mock)
     _verify(httpx_mock)
-    _read(httpx_mock)
     _create(httpx_mock, json=_ok({"value": NEW}))
     out = Cloudflare(CONFIG).produce(_entries("api_token"), _ctx())
     assert out == [Secret(name="api_token", value=NEW)]
@@ -385,8 +491,8 @@ def test_a_create_reply_without_an_id_still_returns_the_new_value(
 def test_a_create_reply_without_a_value_or_an_id_names_the_token_by_name(
     httpx_mock: HTTPXMock,
 ) -> None:
+    _groups(httpx_mock)
     _verify(httpx_mock)
-    _read(httpx_mock)
     _create(httpx_mock, json=_ok(None))
     start = dt.datetime.now(dt.UTC)
     text = _refused()
@@ -399,13 +505,6 @@ def test_a_create_reply_without_a_value_or_an_id_names_the_token_by_name(
 @pytest.mark.parametrize("names", [(), ("api_token", "other")])
 def test_a_group_of_other_than_one_secret_is_refused(names: tuple[str, ...]) -> None:
     assert "exactly one secret" in _refused(entries=_entries(*names))
-
-
-@pytest.mark.parametrize("current", [None, ""])
-def test_no_current_value_is_refused(current: str | None) -> None:
-    text = _refused(_ctx(current=current))
-    assert text.startswith("cloudflare producer: secrets.api_token has no current token")
-    assert "Cloudflare dashboard" in text
 
 
 def test_a_current_token_km_cannot_send_names_its_key(httpx_mock: HTTPXMock) -> None:
@@ -432,17 +531,6 @@ def test_a_bad_configuration_fails_the_construction(config: dict, message: str) 
 
 
 # ---------- the token declaration (F-207 D1) ----------
-
-ACCOUNT_POLICY = {
-    "kind": "account",
-    "permissions": ["Cloudflare Tunnel Read", "Cloudflare Tunnel Write", "Email Sending Write"],
-}
-ZONE_POLICY = {
-    "kind": "zone",
-    "permissions": ["DNS Read", "DNS Write", "Cache Settings Read"],
-    "zones": ["roost.cc"],
-}
-DECLARATION = {"name": "Roost IoC Token", "policies": [ACCOUNT_POLICY, ZONE_POLICY]}
 
 
 def test_a_declaration_parses_to_its_dataclasses() -> None:
@@ -724,6 +812,6 @@ def test_token_body_failed_call_names_it(httpx_mock: HTTPXMock) -> None:
     with pytest.raises(ProducerContractError) as ei:
         _build({"name": "t", "policies": [ACCOUNT_POLICY]})
     assert str(ei.value) == (
-        "cloudflare producer: RuntimeError: GET /tokens/permission_groups: HTTP 403: "
+        "cloudflare producer: ReplyError: GET /tokens/permission_groups: HTTP 403: "
         "denied for <redacted> and <redacted>"
     )
