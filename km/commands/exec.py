@@ -40,7 +40,8 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         help="set the variable NAME to the manifest's secret SECRET (repeatable)",
     )
     # PARSER (``A...``), not "+": argparse removes a "--" from inside a
-    # "+" positional's arguments, but not from a PARSER positional's.
+    # "+" positional's arguments, but from a PARSER positional's at most
+    # the leading "--", and only on some releases (see _Command).
     # The command's own "--" and options (for example `--env`) then reach
     # it unchanged, with or without the separator. _Command removes km's
     # leading "--".
