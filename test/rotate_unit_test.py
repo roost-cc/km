@@ -863,6 +863,66 @@ def test_rotate_stops_before_produce_when_the_producer_entry_cannot_be_read(
     assert "put a checkout of that project at" in err
 
 
+_GROUP = "max_age_days: 30, producer: {producer}, secrets: [token]"
+
+
+@pytest.mark.parametrize("producer", ["minting", "cloudflare"])
+@pytest.mark.parametrize("slug", ["keys", None], ids=["single", "batch"])
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "secrets:\n  token: {$ref: '../holder.yaml#/secrets/token'}\n"
+        f"rotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
+        "secrets: {$ref: '../holder.yaml#/secrets'}\n"
+        f"rotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
+        f"secrets:\n  token: OLD\nshared: {{{_GROUP}}}\n"
+        "rotation:\n  groups:\n    keys: {$ref: '#/shared'}\n",
+        f"secrets:\n  token: OLD\nshared:\n  keys: {{{_GROUP}}}\n"
+        "rotation:\n  groups: {$ref: '#/shared'}\n",
+        f"secrets:\n  token: OLD\nshared:\n  groups:\n    keys: {{{_GROUP}}}\n"
+        "rotation: {$ref: '#/shared'}\n",
+        "secrets:\n  token: OLD\n"
+        f"rotation:\n  groups:\n    keys: {{{_GROUP}, last_rotated: {{$ref: '../holder.yaml#/date'}}}}\n",
+    ],
+    ids=["secret", "secrets", "group", "groups", "rotation", "last-rotated"],
+)
+def test_rotate_refuses_before_any_call_when_the_manifest_cannot_be_written(
+    tmp_path: Path, capsys, httpx_mock: HTTPXMock, manifest, slug, producer
+) -> None:
+    """F-178: when a `$ref` sits at or above a node that the write sets
+    (a secret of the group, or its `last_rotated`), `km rotate` reports
+    it and runs no producer: no Cloudflare call, and the manifest stays
+    as it was."""
+    proj = _make_project(tmp_path)
+    (proj / "producers").mkdir()
+    (proj / "producers" / "minting.py").write_text(
+        "from pathlib import Path\n"
+        "from km.producers.contract import Producer, Secret\n"
+        "class Minting(Producer):\n"
+        "    def produce(self, entries, ctx):\n"
+        f"        Path({str(proj / 'produced')!r}).touch()\n"
+        "        return [Secret('token', 'NEW')]\n"
+    )
+    (proj / "holder.yaml").write_text("secrets:\n  token: OLD\ndate: '2020-01-01'\n")
+    (proj / "manifests" / "admin.yaml").write_text("service: cf\nsecrets:\n  api_token: ADMIN\n")
+    path = proj / "manifests" / "keys.yaml"
+    text = "service: keys\n" + manifest.replace("{producer}", producer)
+    path.write_text(text)
+    _config_path(proj).write_text(
+        "schema: 2\nenvironments: [dev]\ntargets:\n  t:\n    manifests: [keys]\n"
+        "    destinations:\n      - producer: cloudflare\n        account_id: acc\n"
+        "        api_token: {$ref: 'manifests/admin.yaml#/secrets/api_token'}\n"
+    )
+    rc = _rotate.run(_make_args(slug=slug, config=str(_config_path(proj)), force="keys"))
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert httpx_mock.get_requests() == []
+    assert not (proj / "produced").exists()
+    assert path.read_text() == text
+    assert "group 'keys': cannot write the new values: RefError: cannot write" in err
+    assert "km never writes through one" in err
+
+
 def test_rotate_with_the_cloudflare_producer_writes_the_new_token_with_no_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, httpx_mock: HTTPXMock
 ) -> None:

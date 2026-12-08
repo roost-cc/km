@@ -256,11 +256,9 @@ def write_secrets(
     remove = set(remove)
     if last_rotated is _LAST_ROTATED_DEFAULT:
         last_rotated = dt.date.today().isoformat()
-    changes: dict[str, Any] = {
-        refs.join_pointer(("secrets", n)): v for n, v in name_to_value.items()
-    }
-    changes |= {refs.join_pointer(("secrets", n)): refs.DELETE for n in remove}
-    changes[refs.join_pointer(("rotation", "groups", group_name, "last_rotated"))] = last_rotated
+    changes: dict[str, Any] = {_secret_pointer(n): v for n, v in name_to_value.items()}
+    changes |= {_secret_pointer(n): refs.DELETE for n in remove}
+    changes[_last_rotated_pointer(group_name)] = last_rotated
 
     file = loader.file(manifest_path)
 
@@ -279,6 +277,27 @@ def write_secrets(
                 file.write(changes, check=check)
                 return
         dirs |= found
+
+
+def check_write_secrets(
+    loader: refs.Loader, manifest_path: Path, group_name: str, names: Iterable[str]
+) -> None:
+    """Raise :class:`km.refs.RefError` when :func:`write_secrets` would
+    refuse now to set each secret of ``names`` and the group's
+    ``last_rotated``: a ``$ref`` is at one of those nodes or on its path.
+    `km rotate` runs it before a producer, which may make a change that
+    km cannot undo, such as a new Cloudflare token (F-178)."""
+    file = loader.file(manifest_path)
+    for pointer in [*map(_secret_pointer, names), _last_rotated_pointer(group_name)]:
+        file.check_write(pointer)
+
+
+def _secret_pointer(name: str) -> str:
+    return refs.join_pointer(("secrets", name))
+
+
+def _last_rotated_pointer(group_name: str) -> str:
+    return refs.join_pointer(("rotation", "groups", group_name, "last_rotated"))
 
 
 def _login_dirs(file: refs.File) -> set[Path]:

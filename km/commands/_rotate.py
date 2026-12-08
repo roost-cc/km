@@ -37,7 +37,7 @@ from km.config import load as load_config
 from km.config import resolve_config_path
 from km.errors import describe_error
 from km.loader import load_producer
-from km.manifest_io import effective_login, load_manifest, write_secrets
+from km.manifest_io import check_write_secrets, effective_login, load_manifest, write_secrets
 from km.producers.contract import (
     ManifestEntry,
     ProduceContext,
@@ -228,6 +228,21 @@ def _rotate_one_manifest(
             failed_n += 1
             continue
         allowed_names = {e.name for e in entries} | set(declared_output_names)
+
+        # A producer may make a change km cannot undo (a new credential,
+        # a deleted one), so a write the manifest would refuse stops the
+        # group before any producer runs.
+        try:
+            check_write_secrets(
+                cfg.loader, manifest_path, gname, sorted(n for n in allowed_names if "*" not in n)
+            )
+        except refs.RefError as err:
+            sys.stderr.write(
+                f"error: {manifest_path}: group {gname!r}: cannot write the new values: "
+                f"{describe_error(err)}\n"
+            )
+            failed_n += 1
+            continue
 
         sys.stdout.write(
             f"rotating {manifest_path.name} group={gname!r} "
