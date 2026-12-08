@@ -1,0 +1,90 @@
+"""`km exec` implementation.
+
+Runs a command with secrets of ``<project>/<directories.manifests>/<slug>.yaml``
+in its environment (S-1876). Each ``--env NAME=<secret>`` sets the
+variable ``NAME`` to the value of ``secrets.<secret>``; the command gets
+the rest of km's environment too. km replaces itself with the command
+(:func:`os.execvpe`), so the command's exit code, signals and output are
+its own. km writes nothing when the command starts, puts no secret in an
+argument, and no message names a value.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from collections.abc import Callable
+from typing import NoReturn
+
+from km.commands._manifests import load_or_report, manifest_secrets, resolve_slug
+from km.config import load as load_config
+from km.config import resolve_config_path
+from km.errors import describe_error
+from km.project import load_project
+
+# A POSIX environment variable name.
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# env(1)'s exit codes when the command cannot run: not found, and found
+# but not started.
+_NOT_FOUND = 127
+_CANNOT_RUN = 126
+
+
+def _error(msg: str) -> None:
+    sys.stderr.write(f"error: {msg}\n")
+
+
+def _variables(flags: list[str]) -> dict[str, str] | None:
+    """``--env`` flags as variable name → secret name, or None after
+    printing the error for the first bad flag."""
+    out: dict[str, str] = {}
+    for flag in flags:
+        name, sep, secret = flag.partition("=")
+        if not sep or not secret:
+            return _error(f"--env {flag!r}: expected NAME=<secret>")
+        if not _NAME.fullmatch(name):
+            return _error(f"--env {flag!r}: {name!r} is not a variable name")
+        if name in out:
+            return _error(f"--env sets {name!r} twice")
+        out[name] = secret
+    return out
+
+
+def run(
+    args: argparse.Namespace,
+    *,
+    execvpe: Callable[[str, list[str], dict[str, str]], NoReturn] = os.execvpe,
+) -> int:
+    variables = _variables(args.env)
+    if variables is None:
+        return 2
+
+    cfg = load_config(resolve_config_path(args.config))
+    project = load_project(cfg.project_dir)
+    path = resolve_slug(project, cfg, args.slug)
+    loaded, parsed = load_or_report(cfg.loader, path)
+    if not loaded:
+        return 2
+    secrets = manifest_secrets(parsed or {})
+
+    problems = []
+    for secret in dict.fromkeys(variables.values()):
+        if secret not in secrets:
+            have = ", ".join(sorted(secrets)) or "(none)"
+            problems.append(f"{path}: no secret {secret!r} in `secrets:` (have: {have})")
+        elif secrets[secret] == "":
+            problems.append(f"{path}: secret {secret!r} is empty")
+    for p in problems:
+        _error(p)
+    if problems:
+        return 2
+
+    env = {**os.environ, **{name: secrets[s] for name, s in variables.items()}}
+    try:
+        execvpe(args.command[0], args.command, env)
+    except OSError as e:
+        _error(f"cannot run {args.command[0]!r}: {describe_error(e)}")
+        return _NOT_FOUND if isinstance(e, FileNotFoundError) else _CANNOT_RUN
