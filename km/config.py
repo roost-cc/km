@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -432,26 +433,30 @@ def _read_targets(
             _fail(file.path, describe_error(e))
         if isinstance(out, dict):
             for tname in out:
-                out[tname] = _take_producers(tname, out[tname], producers, followed=True)
+                out[tname], found = _take_producers(tname, out[tname], file, ())
+                producers.extend(found)
     elif not isinstance(raw, dict):
         return raw, [], {}, {}
     else:
         out = {}
         for tname, body in raw.items():
-            body = _take_producers(tname, body, producers)
+            body, found = _take_producers(tname, body, file)
             names = _undefined_env_vars(body)
             if names:
                 unresolved[tname] = "undefined env var(s): " + ", ".join(f"${n}" for n in names)
+                producers.extend(found)
                 continue
             expanded = _expand_env_vars(body, f"config.targets.{tname}")
             try:
                 resolved = file.resolve(expanded, refs.join_pointer(("targets", str(tname))))
             except refs.RefError as e:
                 unresolved[tname] = describe_error(e)
+                producers.extend(found)
                 continue
             # A producer entry reached through a `$ref` (a whole entry,
             # `destinations:` or the target) is plain data now.
-            out[tname] = _take_producers(tname, resolved, producers, followed=True)
+            out[tname], found = _take_producers(tname, resolved, file, found)
+            producers.extend(found)
     if isinstance(out, dict):
         for tname in list(out):
             try:
@@ -465,36 +470,54 @@ def _read_targets(
 
 
 def _take_producers(
-    tname: Any, body: Any, found: list[ProducerEntry], *, followed: bool = False
-) -> Any:
+    tname: Any, body: Any, file: refs.File, written: Sequence[ProducerEntry] | None = None
+) -> tuple[Any, list[ProducerEntry]]:
     """``body`` (one target) with each ``producer:`` entry cut down to its
     ``producer:`` and ``publisher:`` keys, for :func:`_parse_targets` to
-    check; each entry stays at its index, so the pointers of the other
-    destinations stay true. Each entry that names a producer goes into
-    ``found``, the rest of it as written (F-178 D10), unless ``found``
-    holds its pointer already. ``followed`` says that ``body`` is plain
-    data already (a ``$ref`` that the load followed)."""
+    check, and the target's producer entries in config order. Each entry
+    stays at its index, so the pointers of the other destinations stay
+    true.
+
+    With ``written`` None, ``body`` is the target as written: an entry
+    keeps the rest of it as written (F-178 D10), and only its
+    ``producer:`` value is expanded and followed, to name the producer
+    (:func:`_producer_name`). Otherwise ``body`` is plain data (a
+    ``$ref`` that the load followed), and ``written`` holds the entries
+    of the target as written: each keeps its place, and each other entry
+    is plain data."""
+    earlier = {e.pointer: e for e in written or ()}
     if not isinstance(body, dict) or not isinstance(body.get("destinations"), list):
-        return body
-    taken = {e.pointer for e in found}
+        return body, list(earlier.values())
+    found: list[ProducerEntry] = []
     entries = []
     for i, entry in enumerate(body["destinations"]):
         if isinstance(entry, dict) and "producer" in entry and not refs.is_ref(entry):
-            name = entry["producer"]
             pointer = refs.join_pointer(("targets", str(tname), "destinations", str(i)))
-            if isinstance(name, str) and name and pointer not in taken:
-                found.append(
-                    ProducerEntry(
-                        name=name,
-                        target=str(tname),
-                        pointer=pointer,
-                        written={k: v for k, v in entry.items() if k != "producer"},
-                        followed=followed,
-                    )
-                )
+            rest = {k: v for k, v in entry.items() if k != "producer"}
+            if pointer in earlier:
+                found.append(earlier[pointer])
+            elif written is None:
+                name = _producer_name(entry["producer"], file, f"{pointer}/producer")
+                if name:
+                    found.append(ProducerEntry(name, str(tname), pointer, rest))
+            elif isinstance(entry["producer"], str) and entry["producer"]:
+                found.append(ProducerEntry(entry["producer"], str(tname), pointer, rest, True))
             entry = {k: v for k, v in entry.items() if k in ("producer", "publisher")}
         entries.append(entry)
-    return {**body, "destinations": entries}
+    return {**body, "destinations": entries}, found
+
+
+def _producer_name(value: Any, file: refs.File, pointer: str) -> str | None:
+    """The producer that the ``producer:`` value ``value``, as written at
+    ``pointer``, names: ``$VAR`` expanded and ``$ref`` followed. None when
+    km cannot read it; the target's own read then reports why."""
+    if _undefined_env_vars(value):
+        return None
+    try:
+        name = file.resolve(_expand_env_vars(value), pointer)
+    except refs.RefError:
+        return None
+    return name if isinstance(name, str) and name else None
 
 
 class _MappingError(Exception):
