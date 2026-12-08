@@ -12,8 +12,13 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+import yaml
+
+from km import refs
 from km.config import Destination, LoadedConfig
+from km.errors import describe_error
 from km.manifest import manifest_files
+from km.manifest_io import load_manifest
 from km.project import Project
 from km.publishers import ManifestRef
 
@@ -33,6 +38,19 @@ def resolve_slug(project: Project, cfg: LoadedConfig, slug: str) -> Path:
         sys.stderr.write(f"error: no manifest {slug!r} (have: {have})\n")
         raise SystemExit(2)
     return by_slug[slug]
+
+
+def load_or_report(loader: refs.Loader, path: Path) -> tuple[bool, dict | None]:
+    """``(True, load_manifest(loader, path))``; on a read or parse error,
+    print the error and give ``(False, None)``. The error names the
+    file and :func:`km.errors.describe_error` of the error, never a value."""
+    try:
+        return True, load_manifest(loader, path)
+    except yaml.YAMLError as e:
+        sys.stderr.write(f"error: {path}: yaml parse error: {describe_error(e)}\n")
+    except (FileNotFoundError, ValueError) as e:
+        sys.stderr.write(f"error: {path}: {describe_error(e)}\n")
+    return False, None
 
 
 def manifest_secrets(parsed: Mapping[str, Any]) -> dict[str, str]:
@@ -66,6 +84,7 @@ def located(file: str, where: str, messages: Iterable[str]) -> list[str]:
 
 
 __all__ = [
+    "load_or_report",
     "located",
     "manifest_refs",
     "manifest_secrets",
