@@ -115,7 +115,9 @@ class ProduceContext:
     revoke_old: bool = False
     # The manifest's effective login (km.manifest_io.effective_login): its
     # ``login:`` as plain data, every ``$ref`` followed, with a ``password``
-    # only when the block states one. None when it has no ``login:``.
+    # only when the block states one. None when it has no ``login:``, and
+    # in `km validate` also when its ``login:`` has a ``$ref`` that km
+    # cannot read.
     login: Mapping[str, Any] | None = None
 
 

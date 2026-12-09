@@ -862,9 +862,10 @@ target in a valid state? Three gates run in order:
    accepts), and no destination holds a secret no manifest declares.
    The same gate calls each rotation group's producer's `check`, which
    compares what the vendor holds with what the group declares (F-207
-   A8). Each line it returns is a `producer_problems` row. km does not
-   build a producer whose `check` is not overridden, so its producer
-   entry is not read.
+   A8). Each line it returns is a `producer_problems` row. This gate
+   does not build a producer whose `check` is not overridden, so it
+   does not read that producer's entry. The schema gate still checks
+   every producer entry of the target.
 
 The system is valid iff all three pass. Schema errors short-circuit
 their file (a malformed manifest can't sensibly be checked for

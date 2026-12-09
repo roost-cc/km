@@ -583,7 +583,8 @@ def _check_producers(
     (``revoke_old`` false).
 
     A producer whose class does not override ``check`` is not built, so
-    its configuration cannot fail the gate. If the manifest's ``login:``
+    its configuration cannot fail the publication gate (the schema gate
+    checks the target's producer entries). If the manifest's ``login:``
     has a ``$ref`` km cannot read, the context's ``login`` is None and the
     check still runs: the schema gate has warned about the ``$ref``.
 
