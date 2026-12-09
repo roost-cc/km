@@ -8,7 +8,8 @@ to no target). Three gates, run in order:
    resolves, none is a mapping key and none is at a secret of a rotation
    group (F-177 D3, D10); required keys present; producer names resolve
    via the loader, and each producer's ``group_problems`` finds no problem
-   in its rotation group's own keys (F-207 A8); every destination's publisher loads; in each
+   in its rotation group's own keys (F-207 A8), except in a group that
+   holds a ``$ref`` km cannot read; every destination's publisher loads; in each
    destination's mapping file every slug names a manifest, and the
    publisher's ``validate()`` passes for the section of each manifest the
    target lists (F-181 D3, D6); a ``$ref`` of a manifest into a file of
@@ -40,8 +41,8 @@ to no target). Three gates, run in order:
    ``check`` (F-207 A8, D5), which compares what the vendor holds with
    what the group declares. Its lines go in ``producer_problems``; a
    producer that fails to load or a ``check`` that raises is a reach
-   error, and a ``$ref`` km cannot read in its producer entry is a
-   ``warn:`` line that skips the check. A group whose check did not run
+   error, and a ``$ref`` km cannot read in its producer entry or in the
+   group is a ``warn:`` line that skips the check. A group whose check did not run
    for one of these reasons goes in ``producers_unchecked``, so the
    ``producers`` section does not say ``ok``. km builds no producer whose
    class does not override ``check``.
@@ -60,7 +61,7 @@ import argparse
 import datetime as dt
 import json
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -240,6 +241,20 @@ def _warn_unavailable(problems: list[refs.Problem], loc: str) -> tuple[list[str]
     return skip, errors
 
 
+def _unread_groups(skip: Iterable[str]) -> set[str]:
+    """The rotation groups that hold a pointer of ``skip``: a node that km
+    left out because its ``$ref`` is into a project km cannot read
+    (:func:`_warn_unavailable`). A producer's ``group_problems`` and
+    ``check`` would read such a group as one without that node, so km
+    calls neither for it."""
+    out: set[str] = set()
+    for pointer in skip:
+        parts = refs.split_pointer(pointer)
+        if len(parts) > 3 and parts[:2] == ("rotation", "groups"):
+            out.add(parts[2])
+    return out
+
+
 def _producer_entry_errors(cfg: LoadedConfig, target: str) -> list[str]:
     """The errors of the producer entries of ``target`` in ``config.yaml``
     (F-178 D10). km reads an entry when its producer loads, so it is not
@@ -339,6 +354,7 @@ def _validate_file(
         groups = groups_raw
 
     grouped_names: set[str] = set()
+    unread = _unread_groups(skip)
     for gname, g in groups.items():
         if not isinstance(g, dict) or not g:
             errors.append(f"{loc}: group '{gname}' is not a non-empty mapping")
@@ -357,7 +373,8 @@ def _validate_file(
                 )
             else:
                 # The producer's own keys of the group (F-207 A8, D5).
-                errors.extend(f"{loc}: group {gname!r}: {e}" for e in cls.group_problems(g))
+                if gname not in unread:
+                    errors.extend(f"{loc}: group {gname!r}: {e}" for e in cls.group_problems(g))
         max_age = g.get("max_age_days")
         if not isinstance(max_age, int) or isinstance(max_age, bool) or max_age < 0:
             errors.append(f"{loc}: group '{gname}': max_age_days must be a non-negative int")
@@ -384,7 +401,9 @@ def _validate_file(
             errors.append(f"{loc}: group '{gname}': secrets must be a list")
             continue
         if not gsecrets:
-            errors.append(f"{loc}: group '{gname}': secrets list must not be empty")
+            # A `secrets:` that km left out (a `$ref` km cannot read) is not empty.
+            if refs.join_pointer(("rotation", "groups", str(gname), "secrets")) not in skip:
+                errors.append(f"{loc}: group '{gname}': secrets list must not be empty")
             continue
         for s in gsecrets:
             sname = s.get("name") if isinstance(s, dict) else s
@@ -592,7 +611,8 @@ def _check_producers(
     to load or a ``check`` that raises is a reach error, as a publisher's
     ``collect()`` is. A :class:`km.refs.RefUnavailable` from loading the
     producer is a ``warn:`` line naming the group, and its check is
-    skipped (F-180 D2, F-178 D10). ``unchecked`` names each group whose
+    skipped (F-180 D2, F-178 D10). So is a group that holds a ``$ref``
+    km cannot read (:func:`_unread_groups`). ``unchecked`` names each group whose
     check did not run for one of these reasons.
     """
     problems: list[ProducerProblemRow] = []
@@ -601,10 +621,15 @@ def _check_producers(
     for slug, (fp, parsed) in parsed_per_file.items():
         rel = fp.relative_to(project.dir).as_posix()
         current_secrets = manifest_secrets(parsed)
+        unread = _unread_groups(p.pointer for p in cfg.loader.file(fp).problems() if p.unavailable)
         for gname, gdata in rotation_groups(parsed).items():
             where = f"{rel}: group {gname!r}: producer {gdata['producer']!r}"
             try:
                 if producer_class(gdata["producer"], project, cfg).check is Producer.check:
+                    continue
+                if gname in unread:
+                    _warn(f"{where}: check skipped: the group has a `$ref` km cannot read")
+                    unchecked.append(UncheckedRow(slug, gname))
                     continue
                 producer = load_producer(gdata["producer"], project, cfg)
                 found = producer.check(

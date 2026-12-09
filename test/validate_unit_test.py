@@ -1583,7 +1583,8 @@ def _validate_declared(
 ) -> tuple[int, str]:
     """`km validate local` (by default with `--schema-only`) of a target
     that lists manifest ``ioc`` and has a `cloudflare` producer entry; its
-    rc and stdout."""
+    rc, and its stderr followed by its stdout. ``projects:`` maps
+    :data:`_OTHER` to ``$KM_TEST_OTHER``."""
     import argparse
 
     from km.commands import _validate
@@ -1591,7 +1592,8 @@ def _validate_declared(
     proj, _cfg_ = _project(tmp_path)
     _manifests(proj, ioc=manifest)
     (proj.dir / "config.yaml").write_text(
-        "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [ioc]\n"
+        f"schema: 2\nprojects:\n  '{_OTHER}': $KM_TEST_OTHER\n"
+        "environments: [dev]\ntargets:\n  local:\n    manifests: [ioc]\n"
         "    destinations:\n      - publisher: template_file\n"
         "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
         f"        root: {tmp_path / 'out'}\n"
@@ -1608,7 +1610,8 @@ def _validate_declared(
             verbose=False,
         )
     )
-    return rc, capsys.readouterr().out
+    captured = capsys.readouterr()
+    return rc, captured.err + captured.out
 
 
 def test_validate_reports_a_cloudflare_token_that_differs_from_its_declaration(
@@ -1709,6 +1712,70 @@ def test_validate_reports_non_list_secrets_of_a_cloudflare_group_without_a_crash
     assert rc == 1, out
     assert "  manifests/ioc.yaml: group 'ioc': secrets must be a list\n" in out
     assert "must declare exactly one secret" not in out
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize(
+    ("node", "change"),
+    [
+        ("token", ("      token:\n", "      token: {$ref: '{other}t.yaml#/t'}\n      unused:\n")),
+        ("token/name", ("name: Roost IoC Token", "name: {$ref: '{other}t.yaml#/n'}")),
+        (
+            "token/policies",
+            (
+                "        policies:\n",
+                "        policies: {$ref: '{other}t.yaml#/p'}\n        unused:\n",
+            ),
+        ),
+        (
+            "token/policies/0/permissions",
+            ("[Cloudflare Tunnel Read, Cloudflare Tunnel Write]", "{$ref: '{other}t.yaml#/a'}"),
+        ),
+        ("token/policies/1/zones", ("[roost.cc]", "{$ref: '{other}t.yaml#/z'}")),
+        (
+            "secrets",
+            (
+                "      secrets:\n        - name: api_token\n",
+                "      secrets: {$ref: '{other}t.yaml#/s'}\n",
+            ),
+        ),
+    ],
+    ids=lambda v: v if isinstance(v, str) else "",
+)
+@pytest.mark.parametrize("schema_only", [True, False], ids=["schema-only", "full"])
+def test_validate_warns_for_an_unreadable_ref_in_a_token_declaration(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    httpx_mock,
+    node: str,
+    change: tuple[str, str],
+    schema_only: bool,
+) -> None:
+    """F-180 D2, F-207 D5: a `$ref` in a `cloudflare` group into a project
+    km cannot read is a `warn:` line. The schema gate does not report the
+    left-out node as missing, and the publication gate lists the group as
+    not checked and makes no Cloudflare call."""
+    import datetime as dt
+
+    monkeypatch.delenv("KM_TEST_OTHER", raising=False)
+    old, new = change
+    manifest = _DECLARED.replace(old, new.replace("{other}", _OTHER))
+    assert manifest != _DECLARED
+    manifest = manifest.replace("last_rotated: null", f"last_rotated: {dt.date.today()}")
+    rc, out = _validate_declared(tmp_path, monkeypatch, capsys, manifest, schema_only=schema_only)
+    assert rc == 0, out
+    assert "schema       ok" in out
+    assert (
+        f"warn: manifests/ioc.yaml: RefUnavailable: cannot read `manifests/ioc.yaml#/rotation/groups/ioc/{node}`"
+        in out
+    )
+    if not schema_only:
+        assert (
+            "warn: manifests/ioc.yaml: group 'ioc': producer 'cloudflare': check skipped: "
+            "the group has a `$ref` km cannot read"
+        ) in out
+        assert "producers    1 not checked\n  ioc :: group 'ioc'\n" in out
     assert httpx_mock.get_requests() == []
 
 

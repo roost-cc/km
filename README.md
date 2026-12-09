@@ -890,7 +890,9 @@ no store-only (the rendered file is the store).
 A producer that fails to load, or a `check` that raises, is a reach
 error (exit `2`), as a publisher's read is. If the producer's entry in
 `config.yaml` has a `$ref` into a project km cannot read, km prints a
-`warn:` line that names the group and skips its check. In each of these
+`warn:` line that names the group and skips its check. So does a `$ref`
+of the rotation group into such a project: the schema gate then does
+not check the group's producer keys either. In each of these
 cases, the `producers` section lists the group as not checked
 (`producers_unchecked` in `--json`), and does not say `ok`.
 
