@@ -1,6 +1,6 @@
-# One console or vendor login. No target lists it: `km login`, `km mfa` and
-# the `interactive` producer read it, and another manifest names it with
-# `login: { $$ref: "<this file>#/login" }`.
+# One console or vendor login. No target lists it: `km login`, `km mfa`,
+# `km key` and the `interactive` producer read it, and another manifest names
+# it with `login: { $$ref: "<this file>#/login" }`.
 #
 # A login gives exactly one of `url` (the page the browser opens) and
 # `command` (the program `km login` starts, such as `aws sso login`).
@@ -14,6 +14,7 @@ login:
   # id: login@example.com
   password: { $$ref: '#/secrets/password' }
   # mfa: <base32 TOTP secret>
+  # passkey: `km key` writes it when it registers a security key.
 
 # Optional: anything else about the account (backup codes, SSO settings,
 # hints). km never reads it.

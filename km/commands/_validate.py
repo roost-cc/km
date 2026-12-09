@@ -964,7 +964,7 @@ def run(args: argparse.Namespace) -> int:
                 result.schema_errors[ld.destination.mapping.file] = [*reported, *new]
         parsed_per_file = {s: (files[s], d) for s, d in by_slug.items() if s not in bad}
         # A manifest no target lists (a login-only one) is still read by
-        # `km login`, `km mfa` and a `$ref` to its `login:`: its `login:`
+        # `km login`, `km mfa`, `km key` and a `$ref` to its `login:`: its `login:`
         # and `notes:` are checked whichever target is validated, and so
         # is a `publishers:` key (F-181 D6). Only they are read: a `$ref`
         # elsewhere in it is for another target.
