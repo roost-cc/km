@@ -299,36 +299,21 @@ def _as_written(value: Any) -> Any:
 
 def _set(container: Any, key: Any, value: Any) -> None:
     """Set ``container[key]`` to ``value``. A new mapping key is written as
-    :func:`_as_written` writes it. A key already in the mapping keeps its
-    place and its quotes, except as :func:`_requote` changes it."""
-    if isinstance(container, list):
-        container[key] = value
-        return
-    container[_as_written(key)] = value
-    _requote(container, key)
+    :func:`_as_written` writes it; a key already in the mapping keeps its
+    place and its quotes."""
+    container[key if isinstance(container, list) else _as_written(key)] = value
 
 
-def _requote(container: Any, key: Any) -> None:
-    """Single-quote ``key`` in its place in ``container`` when the file
-    has it plain and km's reader would misread it, such as ``yes``. Any
-    other key is left as written: a quoted one, one that only a merge key
-    (``<<:``) brings, and one of a mapping that km built, whose keys
-    :func:`_as_written` already quoted."""
+def _misread_key(container: Any, key: Any) -> Any:
+    """The key of ``container`` equal to ``key`` when the file has it plain
+    and km's reader would misread it, such as ``on``; None otherwise. A
+    key that a merge key (``<<:``) brings counts too."""
     if not isinstance(container, CommentedMap):
-        return
-    own = [k for k, _ in container.non_merged_items()]
-    if key not in own:
-        return
-    place = own.index(key)
-    stored = own[place]
-    written = _as_written(stored)
-    if type(stored) is not str or written is stored:
-        return
-    # ruamel counts the merge key among the places of the source YAML.
-    merge_place = getattr(container.merge, "merge_pos", -1)
-    if 0 <= merge_place <= place:
-        place += 1
-    container.insert(place, written, container[stored])
+        return None
+    for stored in container:
+        if stored == key and type(stored) is str and _as_written(stored) is not stored:
+            return stored
+    return None
 
 
 class Loader:
@@ -761,6 +746,13 @@ class File:
         mapping does not have; a list index must name an item."""
         part = parts[-1]
         if isinstance(container, Mapping):
+            misread = _misread_key(container, part)
+            if misread is not None:
+                self._fail(
+                    pointer,
+                    f"the key `{misread}` of `{join_pointer(parts[:-1])}` is plain, and km reads"
+                    f" it as another type; quote it (`'{misread}':`) in the file",
+                )
             return part, container.get(part)
         if not isinstance(container, list):
             self._fail(pointer, f"`{join_pointer(parts[:-1])}` is not a mapping or list")
@@ -787,8 +779,6 @@ class File:
                     return None
                 child = CommentedMap()
                 _set(node, key, child)
-            elif create:
-                _requote(node, key)
             node = child
         self._refuse_ref(node, parts[:-1], pointer)
         return node
