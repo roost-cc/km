@@ -578,9 +578,10 @@ class File:
 
     def check_write(self, pointer: str, written: Any = _UNREAD) -> None:
         """Raise :class:`RefError` when :meth:`write` would refuse to set
-        ``pointer`` now: a ``$ref`` is at the node or on its path.
-        ``written`` is as in :meth:`read_each`. Without it, the file is
-        loaded as :meth:`write` loads it (:meth:`_for_write`), so a load
+        ``pointer`` now: a ``$ref`` is at the node or on its path, or a
+        key on it is plain and km's reader would misread it, such as
+        ``on`` (F-220 D2). ``written`` is as in :meth:`read_each`. Without
+        it, the file is loaded as :meth:`write` loads it (:meth:`_for_write`), so a load
         that the write refuses, such as a duplicate key, raises its YAML
         error here too. A file of another project is refused as in
         :meth:`write`."""
@@ -695,7 +696,11 @@ class File:
 
         A write never follows a ``$ref``: when one is at a changed node or
         on its path, nothing is written and the :class:`RefError` names
-        it. A later read of this object sees the new values.
+        it. A write never changes a key already in the file: when a key
+        at a changed node or on its path is plain and km's reader would
+        misread it, such as ``on``, nothing is written and the
+        :class:`RefError` says to quote it (F-220 D2). A later read of
+        this object sees the new values.
 
         A file of another project (a foreign loader's) is never written,
         whatever path led to it (F-180 D6.5)."""
