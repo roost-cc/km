@@ -175,7 +175,33 @@ _LOGIN_ERRORS = [
     ),
     ("login: {$ref: 'no-login.yaml#/login'}\n", "has no `login`"),
     ("notes: [HUNTER2]\n", "`notes:` must be a mapping"),
+    ("login: {url: u, passkey: HUNTER2}\n", "`login.passkey` must be a mapping of rp_id"),
+    (
+        "login: {url: u, passkey: {rp_id: HUNTER2, credential_id: HUNTER2, user_handle: HUNTER2}}\n",
+        "`login.passkey` is missing private_key",
+    ),
+    (
+        "login: {url: u, passkey: {rp_id: a, credential_id: b, user_handle: c, private_key: d,"
+        " hint: HUNTER2}}\n",
+        "`login.passkey` has unknown key(s) hint",
+    ),
+    (
+        "login: {url: u, passkey: {rp_id: [HUNTER2], credential_id: b, user_handle: c,"
+        " private_key: d}}\n",
+        "`login.passkey.rp_id` must be a non-empty string",
+    ),
 ]
+
+
+def test_a_login_with_a_passkey_is_valid(tmp_path: Path) -> None:
+    proj, cfg = _project(tmp_path)
+    p = _write(
+        proj,
+        "npm.yaml",
+        "service: npm\nlogin:\n  url: u\n  passkey:\n    rp_id: www.npmjs.com\n"
+        "    credential_id: Y3JlZA\n    user_handle: dXNlcg\n    private_key: PEM\n",
+    )
+    assert _errs(p, proj, cfg) == []
 
 
 @pytest.mark.parametrize(("block", "message"), _LOGIN_ERRORS)

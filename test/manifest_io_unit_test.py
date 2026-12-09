@@ -493,8 +493,61 @@ def test_a_null_command_is_absent(tmp_path: Path) -> None:
 def test_an_empty_login_names_every_key(tmp_path: Path) -> None:
     file = _manifest_file(tmp_path, "login: {}\n")
     assert login_errors(file) == [
-        "`login: {}` is empty; give it `command`, `id`, `mfa`, `password` or `url`"
+        "`login: {}` is empty; give it `command`, `id`, `mfa`, `passkey`, `password` or `url`"
     ]
+
+
+_PASSKEY = "{rp_id: example.com, credential_id: Y3JlZA, user_handle: dXNlcg, private_key: PEM}"
+_PASSKEY_KEYS = "rp_id, credential_id, user_handle, private_key"
+
+
+def test_a_passkey_is_a_mapping_of_four_strings(tmp_path: Path) -> None:
+    file = _manifest_file(tmp_path, f"login: {{url: u, passkey: {_PASSKEY}}}\n")
+    assert login_errors(file) == []
+    assert effective_login(file) == {"url": "u", "passkey": yaml.safe_load(_PASSKEY)}
+
+
+def test_a_null_passkey_is_absent(tmp_path: Path) -> None:
+    file = _manifest_file(tmp_path, "login: {url: u, passkey: ~}\n")
+    assert login_errors(file) == []
+    assert effective_login(file) == {"url": "u"}
+
+
+@pytest.mark.parametrize(
+    ("passkey", "message"),
+    [
+        ("HUNTER2", f"`login.passkey` must be a mapping of {_PASSKEY_KEYS}"),
+        ("[HUNTER2]", f"`login.passkey` must be a mapping of {_PASSKEY_KEYS}"),
+        (
+            "{rp_id: HUNTER2, credential_id: HUNTER2, private_key: HUNTER2}",
+            "`login.passkey` is missing user_handle",
+        ),
+        (
+            _PASSKEY[:-1] + ", counter: HUNTER2}",
+            f"`login.passkey` has unknown key(s) counter (allowed: {_PASSKEY_KEYS})",
+        ),
+        (
+            _PASSKEY.replace("PEM", "[HUNTER2]"),
+            "`login.passkey.private_key` must be a non-empty string",
+        ),
+        (_PASSKEY.replace("PEM", "42"), "`login.passkey.private_key` must be a non-empty string"),
+        (_PASSKEY.replace("PEM", "' '"), "`login.passkey.private_key` must be a non-empty string"),
+        (
+            "{$ref: '#/secrets/k'}",
+            f"`login.passkey` must be a mapping of {_PASSKEY_KEYS} (read through `$ref: #/secrets/k`)",
+        ),
+    ],
+)
+def test_passkey_rejections_name_keys_never_values(
+    tmp_path: Path, passkey: str, message: str
+) -> None:
+    file = _manifest_file(
+        tmp_path, f"login: {{url: u, passkey: {passkey}}}\nsecrets: {{k: HUNTER2}}\n"
+    )
+    errors = login_errors(file)
+    assert errors == [message]
+    with pytest.raises(ValueError, match=re.escape(message)):
+        effective_login(file)
 
 
 def test_rejections_never_name_values(tmp_path: Path) -> None:
