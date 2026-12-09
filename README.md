@@ -189,6 +189,11 @@ approves. km has no built-in value: `km key` fails without it, unless
 `--timeout SECONDS` gives one for the run. No other command reads it.
 `km init` writes `timeout_seconds: 120`.
 
+Leave out a key to take its default. A present null fails the load with
+exit 2: a key with nothing under it, such as `directories:` with every
+line commented out, or a `~` value. This holds for `directories:`, each
+`directories.<key>`, `environments:`, `targets:`, `key:` and `projects:`.
+
 Every destination carries its whole configuration: there are no shared
 defaults to inherit. Destinations run in the order listed (the files
 that let a store start come before the store). Each publisher maps an
