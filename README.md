@@ -250,9 +250,9 @@ none of the variables and files another target uses.
 A `producer:` entry is not part of its target's read: km reads it when
 its producer loads: in `km rotate`, in `km publish` when it mints a
 missing secret, and in `km validate` when it calls a producer's `check`
-(only for a producer that overrides `check`). A producer gets the first entry that names it across all
-targets, with `$VAR` expanded, each `$ref` followed and `./` paths
-resolved. So an unset variable, or a `$ref` into a project km cannot
+(only for a producer that overrides `check`). A producer gets the first
+entry that names it across all targets, with `$VAR` expanded, each
+`$ref` followed and `./` paths resolved. So an unset variable, or a `$ref` into a project km cannot
 read, in a producer entry written in `config.yaml` fails only that
 producer's load, with the `$ref` error of [References](#references); the
 rest of `km publish` and `km validate` of its target still run. This
@@ -894,8 +894,8 @@ cases, the `producers` section lists the group as not checked
 (`producers_unchecked` in `--json`), and does not say `ok`.
 
 Pass `--json` for machine-readable output (`{schema, freshness,
-publication, producer_problems, producers_unchecked, valid}`, with `publication.store_only`
-rows); `--verbose` adds the `manifest=… store=…`
+publication, producer_problems, producers_unchecked, valid}`, with
+`publication.store_only` rows); `--verbose` adds the `manifest=… store=…`
 value pair on `differs` rows; `--schema-only` skips freshness,
 publication and the producer checks, and builds no producer (useful in pre-commit hooks where we don't want network
 calls). There is no offline mode: a remote destination is always read
