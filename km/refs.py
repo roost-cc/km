@@ -75,7 +75,8 @@ GIT_CRYPT_HEADER = b"\0GITCRYPT\0"
 
 
 class RefError(ValueError):
-    """A reference km cannot follow, or a write that would replace one."""
+    """A reference km cannot follow, or a write that would replace one or
+    reach a plain key that km reads as another type."""
 
     @property
     def message(self) -> str:
@@ -734,7 +735,8 @@ class File:
             )
 
     def _refuse_refs(self, data: Any, parts: tuple[str, ...], pointer: str) -> None:
-        """Refuse a ``$ref`` at the node at ``parts`` of ``data`` or on its path."""
+        """Refuse a ``$ref``, or a plain key that km reads as another type,
+        at the node at ``parts`` of ``data`` or on its path."""
         container = self._container(data, parts, pointer, create=False)
         if container is not None:
             _, node = self._lookup(container, parts, pointer)
@@ -774,7 +776,8 @@ class File:
 
     def _container(self, data: Any, parts: tuple[str, ...], pointer: str, *, create: bool) -> Any:
         """The mapping or list that holds the node at ``parts``. Refuses a
-        ``$ref`` on the way. A missing or empty node on the way becomes a
+        ``$ref``, or a plain key that km reads as another type, on the way.
+        A missing or empty node on the way becomes a
         mapping when ``create`` is true, and gives None otherwise."""
         if not parts:
             self._fail(pointer, "a write names a node, not the whole file")

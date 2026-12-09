@@ -293,8 +293,9 @@ class InfisicalPublisher(Publisher):
         return {(self._file.path, self._pointer(k)) for k in _ENSURED}
 
     def destination_problems(self) -> list[str]:
-        """A ``$ref`` at or above a key the publisher writes under the
-        credentials node (F-177 D3): km would refuse to write it."""
+        """A ``$ref``, or a plain key that km reads as another type, at or
+        above a key the publisher writes under the credentials node (F-177
+        D3): km would refuse to write it."""
         out: list[str] = []
         for key in _RECORDED:
             try:

@@ -330,8 +330,9 @@ After each ensure, publish reads the run's manifests again. A value
 that ensure recorded is published, in the same run, to each destination
 listed before the infisical one (the rendered client file comes before
 the store it reads from). km writes every key under the node, and a
-write never follows a `$ref`, so `km validate` reports a `$ref` at or
-above a key under the node (F-177 D3). Each infisical destination names
+write never follows a `$ref`, so `km validate` reports a `$ref`, or a
+plain key that km reads as another type, at or above a key under the
+node (F-177 D3). Each infisical destination names
 its own node, so one target may publish to two instances.
 
 The target values file (`targets/<target>.yaml`) and the infisical
@@ -753,6 +754,11 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
 - km writes a file as written and never through a reference. When a
   `$ref` is at or above a node that km would change, km writes nothing
   and the error names the reference.
+
+- km never changes a key that is already in a file. When a key at or
+  above a node that km would change is plain and km reads it as another
+  type (for example `on:`, which km reads as `true`), km writes nothing,
+  and the error names the key and says to quote it.
 
 km stops with an error that names the reference, and never prints a
 value read through one, for: a cycle (the message lists the chain of
