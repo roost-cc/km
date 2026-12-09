@@ -285,16 +285,32 @@ def _as_written(value: Any) -> Any:
     """``value`` with each string that km's reader (PyYAML's
     ``SafeLoader``, a YAML 1.1 reader) would not read back as a string,
     such as ``yes``, ``off`` or ``12:30``, single-quoted. The writer
-    (ruamel, YAML 1.2) leaves those plain. Mappings and lists are walked;
-    their keys are left as they are."""
+    (ruamel, YAML 1.2) leaves those plain. Mappings and lists are walked,
+    and a mapping's keys are strings too."""
     if isinstance(value, str):
         tag = yaml.SafeLoader("").resolve(yaml.ScalarNode, value, (True, False))
         return SingleQuotedScalarString(value) if tag != "tag:yaml.org,2002:str" else value
     if isinstance(value, Mapping):
-        return {k: _as_written(v) for k, v in value.items()}
+        return CommentedMap((_as_written(k), _as_written(v)) for k, v in value.items())
     if isinstance(value, list):
         return [_as_written(v) for v in value]
     return value
+
+
+def _set(container: Any, key: Any, value: Any) -> None:
+    """Set ``container[key]`` to ``value``. A mapping key is written as
+    :func:`_as_written` writes it; a key already in the mapping keeps its
+    place."""
+    if isinstance(container, list):
+        container[key] = value
+        return
+    written = _as_written(key)
+    if written is not key and key in container:
+        place = list(container).index(key)
+        del container[key]
+        container.insert(place, written, value)
+    else:
+        container[written] = value
 
 
 class Loader:
@@ -751,7 +767,8 @@ class File:
             if child is None:
                 if not create:
                     return None
-                child = node[key] = CommentedMap()
+                child = CommentedMap()
+                _set(node, key, child)
             node = child
         self._refuse_ref(node, parts[:-1], pointer)
         return node
@@ -762,7 +779,7 @@ class File:
             return
         key, _ = self._lookup(container, parts, pointer)
         if value is not DELETE:
-            container[key] = _as_written(value)
+            _set(container, key, _as_written(value))
         elif isinstance(container, list):
             del container[key]
         else:

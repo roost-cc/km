@@ -386,6 +386,50 @@ def test_a_written_string_reads_back_as_the_same_string(tmp_path: Path, value: s
     assert data["kept"] is True
 
 
+def _write_key_in_value(loader: Loader, key: str) -> None:
+    loader.file("m.yaml").write({"/secrets": {key: "V"}})
+
+
+def _write_new_leaf_key(loader: Loader, key: str) -> None:
+    loader.file("m.yaml").write({f"/secrets/{key}": "V"})
+
+
+def _write_new_path_key(loader: Loader, key: str) -> None:
+    loader.file("m.yaml").write({f"/new/{key}/x": "V"})
+
+
+def _write_existing_plain_key(loader: Loader, key: str) -> None:
+    # A key written plain before the fix is rewritten quoted, in its place.
+    (loader.root / "m.yaml").write_text(f"secrets:\n  first: 1\n  {key}: old\n  last: 2\n")
+    loader.file("m.yaml").write({f"/secrets/{key}": "V"})
+
+
+def _write_through_write_secrets(loader: Loader, key: str) -> None:
+    write_secrets(loader, loader.root / "m.yaml", "g", {key: "V"})
+
+
+_KEY_WRITES = {
+    "key in a written mapping": (_write_key_in_value, "/secrets/{key}"),
+    "new leaf key": (_write_new_leaf_key, "/secrets/{key}"),
+    "new key on the path": (_write_new_path_key, "/new/{key}/x"),
+    "existing plain key": (_write_existing_plain_key, "/secrets/{key}"),
+    "write_secrets": (_write_through_write_secrets, "/secrets/{key}"),
+}
+
+
+@pytest.mark.parametrize("key", _AMBIGUOUS)
+@pytest.mark.parametrize("how", list(_KEY_WRITES))
+def test_written_string_keys_remain_addressable(tmp_path: Path, how: str, key: str) -> None:
+    loader = _files(tmp_path, {"m.yaml": "secrets: {}\nrotation: {groups: {g: {}}}\n"})
+    write, pointer = _KEY_WRITES[how]
+    write(loader, key)
+    assert Loader(tmp_path).file("m.yaml").read(pointer.format(key=key)) == "V"
+    data = yaml.safe_load((tmp_path / "m.yaml").read_text())
+    assert all(isinstance(k, str) for k in data["secrets"])
+    if how == "existing plain key":
+        assert list(data["secrets"]) == ["first", key, "last"]
+
+
 def test_a_read_after_a_write_sees_the_new_value(tmp_path: Path) -> None:
     loader = _files(tmp_path, {"m.yaml": _MANIFEST})
     f = loader.file("m.yaml")
