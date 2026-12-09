@@ -472,6 +472,16 @@ _LEAVES_AS_WRITTEN = {
         lambda f: f.check_write("/secrets/yes/x", f.written()),
         "secrets:\n  'yes': {x: old}\n",
     ),
+    "anchored single-quoted key": (
+        "secrets:\n  &k 'on': old\n",
+        lambda f: f.write({"/secrets/on": "V"}),
+        "secrets:\n  &k 'on': V\n",
+    ),
+    "anchored double-quoted key on the path": (
+        'secrets:\n  &k "on": {x: old}\n',
+        lambda f: f.write({"/secrets/on/x": "V"}),
+        'secrets:\n  &k "on": {x: V}\n',
+    ),
     "a write that a check refuses": (
         "secrets:\n  'yes': {x: old}\n",
         lambda f: f.write({"/secrets/yes/x": "V"}, check=_refuse),
@@ -502,15 +512,39 @@ _MISREAD_KEYS = {
         "secrets:\n  on: old\n",
         lambda f: check_write_secrets(f.loader, f.path, "g", ["on"]),
     ),
+    # ruamel loads an anchored plain key as a PlainScalarString, not a str.
+    "set of an anchored key": ("secrets:\n  &k on: old\n", lambda f: f.write({"/secrets/on": "V"})),
+    "set of an anchored 12:30 key": (
+        "secrets:\n  &k 12:30: old\n",
+        lambda f: f.write({"/secrets/12:30": "V"}),
+        "12:30",
+    ),
+    "set under an anchored key": (
+        "secrets:\n  &k on: {x: old}\n",
+        lambda f: f.write({"/secrets/on/x": "V"}),
+    ),
+    "set of an alias key of an anchored plain value": (
+        "x: &k on\nsecrets:\n  *k : old\n",
+        lambda f: f.write({"/secrets/on": "V"}),
+    ),
+    "anchored key in a block that a merge key reuses": (
+        "base: &b\n  &k on: old\nsecrets:\n  <<: *b\n",
+        lambda f: f.write({"/secrets/on": "V"}),
+    ),
+    "check before a rotation of an anchored key": (
+        "secrets:\n  &k on: old\n",
+        lambda f: check_write_secrets(f.loader, f.path, "g", ["on"]),
+    ),
 }
 
 
 @pytest.mark.parametrize("case", list(_MISREAD_KEYS))
 def test_a_plain_misread_key_is_refused(tmp_path: Path, case: str) -> None:
-    before, call = _MISREAD_KEYS[case]
+    before, call, *named = _MISREAD_KEYS[case]
+    key = re.escape(named[0] if named else "on")
     loader = _files(tmp_path, {"m.yaml": before})
     with pytest.raises(
-        RefError, match=r"the key `on` of `/secrets` is plain.*quote it \(`'on':`\)"
+        RefError, match=rf"the key `{key}` of `/secrets` is plain.*quote it \(`'{key}':`\)"
     ):
         call(loader.file("m.yaml"))
     assert (tmp_path / "m.yaml").read_text() == before

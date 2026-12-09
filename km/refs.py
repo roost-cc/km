@@ -49,7 +49,7 @@ import yaml
 from jsonpointer import JsonPointer, JsonPointerException
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
-from ruamel.yaml.scalarstring import SingleQuotedScalarString
+from ruamel.yaml.scalarstring import PlainScalarString, SingleQuotedScalarString
 
 from km import fileio
 from km.errors import describe_error, load_yaml
@@ -307,11 +307,14 @@ def _set(container: Any, key: Any, value: Any) -> None:
 def _misread_key(container: Any, key: Any) -> Any:
     """The key of ``container`` equal to ``key`` when the file has it plain
     and km's reader would misread it, such as ``on``; None otherwise. A
-    key that a merge key (``<<:``) brings counts too."""
+    key that a merge key (``<<:``) brings counts too. ruamel loads a plain
+    key as a ``str``, or as a ``PlainScalarString`` when it has an anchor
+    (``&k on:``) or is an alias of one."""
     if not isinstance(container, CommentedMap):
         return None
     for stored in container:
-        if stored == key and type(stored) is str and _as_written(stored) is not stored:
+        plain = type(stored) in (str, PlainScalarString)
+        if stored == key and plain and _as_written(stored) is not stored:
             return stored
     return None
 
