@@ -18,6 +18,7 @@ import select
 import time
 from collections.abc import Iterator
 
+from fido2.hid.base import FIDO_USAGE, FIDO_USAGE_PAGE
 from hidtools.uhid import UHIDDevice
 from hidtools.util import BusType
 
@@ -32,8 +33,8 @@ _PRODUCT_ID = 0x0001
 # The FIDO report descriptor: 64-byte input and output reports, no report id.
 _REPORT_DESCRIPTOR = bytes(
     [
-        0x06, 0xD0, 0xF1,  # Usage Page (FIDO Alliance, 0xF1D0)
-        0x09, 0x01,  # Usage (CTAPHID)
+        0x06, *FIDO_USAGE_PAGE.to_bytes(2, "little"),  # Usage Page (FIDO Alliance, 0xF1D0)
+        0x09, FIDO_USAGE,  # Usage (CTAPHID)
         0xA1, 0x01,  # Collection (Application)
         0x09, 0x20,  #   Usage (Input Report Data)
         0x15, 0x00,  #   Logical Minimum (0)
