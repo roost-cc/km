@@ -47,6 +47,7 @@ _MC_OPTIONS, _MC_PIN_AUTH = 7, 8
 _GA_RP_ID, _GA_CLIENT_DATA_HASH, _GA_ALLOW, _GA_OPTIONS, _GA_PIN_AUTH = 1, 2, 3, 5, 6
 
 _CREDENTIAL_ID_BYTES = 32
+_CLIENT_DATA_HASH_BYTES = 32
 
 
 class PasskeyError(ValueError):
@@ -188,7 +189,7 @@ class SecurityKey:
             )
 
     def _register(self, params: dict) -> Response:
-        _required(params, _MC_CLIENT_DATA_HASH, bytes)  # attestation `none` signs nothing
+        _client_data_hash(params, _MC_CLIENT_DATA_HASH)  # attestation `none` signs nothing
         rp_id = _required(_param(params, _MC_RP, dict), "id", str)
         user_handle = _required(_param(params, _MC_USER, dict), "id", bytes)
         algorithms = _param(params, _MC_PARAMS, list)
@@ -235,7 +236,7 @@ class SecurityKey:
 
     def _sign(self, params: dict) -> Response:
         rp_id = _required(params, _GA_RP_ID, str)
-        client_data_hash = _required(params, _GA_CLIENT_DATA_HASH, bytes)
+        client_data_hash = _client_data_hash(params, _GA_CLIENT_DATA_HASH)
         allow = _optional(params, _GA_ALLOW, list)
         options = _optional(params, _GA_OPTIONS, dict)
         probe = options.get("up") is False
@@ -296,12 +297,20 @@ def _param(params: dict, key: Any, kind: type) -> Any:
 
 
 def _required(params: dict, key: Any, kind: type) -> Any:
-    """A parameter that names something (a site, a user, a client data
-    hash) and so must not be empty: an empty site or user would make a
-    passkey that ``login.passkey``'s schema refuses."""
+    """A parameter that names something (a site, a user) and so must not
+    be empty: an empty site or user would make a passkey that
+    ``login.passkey``'s schema refuses."""
     value = _param(params, key, kind)
     if not (value.strip() if isinstance(value, str) else value):
         raise _BadRequest(ERR.INVALID_PARAMETER)
+    return value
+
+
+def _client_data_hash(params: dict, key: int) -> bytes:
+    """The ``clientDataHash`` parameter: a SHA-256, so exactly 32 bytes."""
+    value = _param(params, key, bytes)
+    if len(value) != _CLIENT_DATA_HASH_BYTES:
+        raise _BadRequest(ERR.INVALID_LENGTH)
     return value
 
 

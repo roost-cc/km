@@ -136,18 +136,14 @@ _GA_BODY = {1: SITE, 2: CLIENT_DATA_HASH}
         (Ctap2.CMD.MAKE_CREDENTIAL, {**_MC_BODY, 2: {"id": "  "}}),
         (Ctap2.CMD.MAKE_CREDENTIAL, {**_MC_BODY, 3: {"id": b""}}),
         (Ctap2.CMD.MAKE_CREDENTIAL, {**_MC_BODY, 2: {"id": ""}, 3: {"id": b""}}),
-        (Ctap2.CMD.MAKE_CREDENTIAL, {**_MC_BODY, 1: b""}),
         (Ctap2.CMD.GET_ASSERTION, {**_GA_BODY, 1: ""}),
-        (Ctap2.CMD.GET_ASSERTION, {**_GA_BODY, 2: b""}),
     ],
     ids=[
         "register: empty rp.id",
         "register: blank rp.id",
         "register: empty user.id",
         "register: both empty",
-        "register: empty clientDataHash",
         "sign: empty rpId",
-        "sign: empty clientDataHash",
     ],
 )
 def test_register_rejects_empty_identity_without_store(cmd: int, body: dict) -> None:
@@ -159,6 +155,29 @@ def test_register_rejects_empty_identity_without_store(cmd: int, body: dict) -> 
     assert response == bytes([ERR.INVALID_PARAMETER])
     assert result == Result(False, "the browser's request is malformed (INVALID_PARAMETER)")
     assert operator.asked == [] and operator.stored == []
+
+
+@pytest.mark.parametrize(
+    ("cmd", "body", "key"),
+    [(Ctap2.CMD.MAKE_CREDENTIAL, _MC_BODY, 1), (Ctap2.CMD.GET_ASSERTION, _GA_BODY, 2)],
+    ids=["register", "sign"],
+)
+@pytest.mark.parametrize("length", [0, 1, 31, 33, 64])
+def test_client_data_hash_requires_32_bytes_for_both_commands(
+    cmd: int, body: dict, key: int, length: int
+) -> None:
+    operator = _Operator()
+    passkey = _passkey()
+    security_key = SecurityKey(
+        passkey, confirm=operator.confirm, store=operator.store, check_store=operator.check_store
+    )
+    response, result = security_key.handle(bytes([cmd]) + cbor.encode({**body, key: b"h" * length}))
+    assert response == bytes([ERR.INVALID_LENGTH])
+    assert result == Result(False, "the browser's request is malformed (INVALID_LENGTH)")
+    assert operator.asked == [] and operator.stored == []
+    # The same request with a 32-byte hash succeeds: only the length is wrong.
+    response, result = security_key.handle(bytes([cmd]) + cbor.encode({**body, key: b"h" * 32}))
+    assert response[0] == 0 and result is not None and result.ok
 
 
 def test_register_replaces_the_stored_passkey_and_names_its_site() -> None:
