@@ -23,6 +23,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "pytest-cov>=6",
     "pytest-httpx>=0.30",
     "ruff>=0.6",
 ]
@@ -58,3 +59,8 @@ pythonpath = ["."]
 markers = [
     "integration: integration tests (may hit network / subprocess; env-gated)",
 ]
+
+[tool.coverage.run]
+source = ["km"]
+# sys.monitoring (Python 3.12+) halves the unit tier's time with coverage on.
+core = "sysmon"
