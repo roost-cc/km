@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import struct
+import time
 
 import _ctap_pair as pair
 import pytest
@@ -32,9 +33,14 @@ class _Raw:
         self.framer = ctaphid.Framer(pair.DeviceTransport(self.pipe))
 
     def send(self, *packets: bytes) -> ctaphid.Request | None:
+        """Queue ``packets``; read them until one gives the caller a request
+        (``receive(0)`` reads one packet a call)."""
         for packet in packets:
             self.pipe.to_device.put(packet.ljust(ctaphid.PACKET_SIZE, b"\0"))
-        return self.framer.receive(0)
+        request = None
+        while request is None and not self.pipe.to_device.empty():
+            request = self.framer.receive(0)
+        return request
 
     def replies(self) -> list[tuple[int, int, bytes]]:
         """Each reply as ``(cid, cmd, payload)``; continuation packets joined."""
@@ -264,6 +270,58 @@ def test_framer_rejects_unallocated_channel_and_invalid_init_length(
     assert raw.replies() == [(reply_cid or cid, CTAPHID.ERROR, bytes([error]))]
     # A rejected broadcast INIT gives out no channel.
     assert _UNALLOCATED not in raw.framer._channels and len(raw.framer._channels) == 1
+
+
+class _Stream:
+    """A host that does not stop: it sends ``first``, then ``repeat`` every
+    millisecond, 1000 times (so a framer that ignores its deadline fails
+    the test instead of hanging it)."""
+
+    def __init__(self, first: list[bytes], repeat: bytes) -> None:
+        self._first = [p.ljust(ctaphid.PACKET_SIZE, b"\0") for p in first]
+        self._repeat = repeat.ljust(ctaphid.PACKET_SIZE, b"\0")
+        self.reads = 0
+
+    def read_packet(self, timeout: float) -> bytes | None:
+        self.reads += 1
+        if self._first:
+            return self._first.pop(0)
+        if self.reads > 1000:
+            return None
+        time.sleep(0.001)
+        return self._repeat
+
+    def write_packet(self, packet: bytes) -> None:
+        pass
+
+
+_NEW_CHANNEL = _init_packet(ctaphid.BROADCAST, CTAPHID.INIT, 8, b"n" * 8)
+
+
+@pytest.mark.parametrize(
+    ("first", "repeat"),
+    [
+        ([_NEW_CHANNEL], _init_packet(1, CTAPHID.PING, 1, b"x")),
+        ([], _NEW_CHANNEL),
+        ([_NEW_CHANNEL], _init_packet(1, CTAPHID.INIT, 8, b"n" * 8)),
+        ([_NEW_CHANNEL, _NEW_CHANNEL, _init_packet(1, CTAPHID.CBOR, 1, b"\4")],
+         _init_packet(2, CTAPHID.CBOR, 1, b"\4")),
+        ([_NEW_CHANNEL], _cont_packet(1, 0, b"x")),
+        ([], _init_packet(_UNALLOCATED, CTAPHID.PING, 1, b"x")),
+    ],
+    ids=["PING", "broadcast INIT", "channel INIT", "busy channel", "stray continuation",
+         "unallocated channel"],
+)  # fmt: skip
+def test_ping_stream_cannot_extend_receive_deadline(first: list[bytes], repeat: bytes) -> None:
+    stream = _Stream(first, repeat)
+    framer = ctaphid.Framer(stream)
+    for _ in first:
+        framer.receive(0)  # one packet a call
+    stream.reads = 0
+    started = time.monotonic()
+    assert framer.receive(0.02) is None
+    assert time.monotonic() - started < 0.5
+    assert stream.reads < 100
 
 
 def test_keepalive_is_one_packet_with_the_status() -> None:

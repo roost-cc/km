@@ -80,7 +80,9 @@ class Framer:
     def receive(self, timeout: float) -> Request | None:
         """Read packets until a whole ``CBOR`` request or a ``CANCEL`` of the
         request in progress arrives, or until ``timeout`` seconds pass (None).
-        A message still in parts stays for the next call."""
+        Packets that the framer answers itself (``PING``, ``INIT``, errors)
+        do not extend the wait. A message still in parts stays for the next
+        call."""
         deadline = time.monotonic() + timeout
         while True:
             packet = self._transport.read_packet(max(0.0, deadline - time.monotonic()))
@@ -89,6 +91,8 @@ class Framer:
             request = self._packet(packet[:PACKET_SIZE].ljust(PACKET_SIZE, b"\0"))
             if request is not None:
                 return request
+            if time.monotonic() >= deadline:
+                return None
 
     def send(self, cid: int, cmd: int, data: bytes) -> None:
         """Send ``data`` as command ``cmd`` on channel ``cid``, split into
