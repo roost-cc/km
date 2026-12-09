@@ -37,7 +37,7 @@
     "e2e": {
       "skip": "km has no end-to-end tests"
     },
-    "coverage": { "changed_lines": 70, "floor": 0, "exclude": [".venv/**"] },
+    "coverage": { "changed_lines": 70, "floor": 88, "exclude": [".venv/**"] },
     "vulns": { "fail_on": "high" }
   }
 }
