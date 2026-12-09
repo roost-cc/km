@@ -461,7 +461,8 @@ def test_a_present_null_section_fails_the_load(tmp_path, capsys, body, message) 
 )
 def test_unknown_directory_null_rule(tmp_path, body) -> None:
     """The null rule covers the five known `directories.<key>` and the
-    known top-level keys; km ignores a key it does not know, null or not."""
+    known top-level keys, not a key that km does not know: `unknown: ~`
+    loads as `unknown: x` does."""
     cfg = _load(tmp_path, body)
     assert cfg.directories == Directories()
 

@@ -194,8 +194,8 @@ exit 2: a key with nothing under it, such as `directories:` with every
 line commented out, or a `~` value. This holds for `directories:`, the
 five `directories.<key>` that km knows (`manifests`, `producers`,
 `publishers`, `runbooks` and `templates`), `environments:`, `targets:`,
-`key:` and `projects:`. km ignores a key that it does not know, under
-`directories:` or at the top level, null or not.
+`key:` and `projects:`. The rule does not cover a key that km does not
+know, under `directories:` or at the top level.
 
 Every destination carries its whole configuration: there are no shared
 defaults to inherit. Destinations run in the order listed (the files

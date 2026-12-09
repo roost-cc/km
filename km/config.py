@@ -18,8 +18,8 @@ file holds:
 - ``directories:`` — project-relative paths to ``manifests``,
   ``producers``, ``publishers``, ``runbooks`` and ``templates`` (any
   omitted key inherits the conventional name; a present null, for the
-  block or one of these five keys, fails the load; any other key is
-  ignored). ``accounts``, ``files``
+  block or one of these five keys, fails the load; the rule does not
+  cover another key). ``accounts``, ``files``
   and ``targets`` are retired and fail the load.
 - ``environments:`` — the application's deployment environments
   (``dev``, ``test``, …), declared once.
@@ -61,7 +61,7 @@ file holds:
 Each of these top-level keys that is present must hold its value: a
 present null ``directories:``, ``environments:``, ``targets:``, ``key:``
 or ``projects:`` fails the load, and only an absent key takes its
-default. A top-level key that km does not know is ignored, null or not.
+default. The rule does not cover a top-level key that km does not know.
 
 The old top-level ``publishers:`` and ``producers:`` sections are a load
 error: their contents moved onto destinations.
