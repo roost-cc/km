@@ -584,7 +584,8 @@ class File:
         """Raise :class:`RefError` when :meth:`write` would refuse to set
         ``pointer`` now: a ``$ref`` is at the node or on its path, or a
         key on it is plain and km's reader would misread it, such as
-        ``on`` (F-220 D2). ``written`` is as in :meth:`read_each`. Without
+        ``on`` (F-220 D2). ``written`` is as in :meth:`read_each`. With it,
+        km sees no quote style, so only a ``$ref`` is refused. Without
         it, the file is loaded as :meth:`write` loads it (:meth:`_for_write`), so a load
         that the write refuses, such as a duplicate key, raises its YAML
         error here too. A file of another project is refused as in
