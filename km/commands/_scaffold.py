@@ -24,14 +24,10 @@ from km import fileio, refs
 from km.config import DEFAULT_DIRECTORIES, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
+from km.errors import report_error as _error
 from km.manifest import slug_path
 
 TEMPLATES = files("km") / "templates"
-
-
-def _error(msg: str) -> int:
-    sys.stderr.write(f"error: {msg}\n")
-    return 1
 
 
 def _scalar(text: str) -> str:

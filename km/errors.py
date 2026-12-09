@@ -15,6 +15,7 @@ turns such an error into a :class:`YAMLLoadError` that holds no text.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -85,4 +86,12 @@ def _one_line(text: str) -> str:
     return " ".join(line.strip() for line in str(text).splitlines() if line.strip())
 
 
-__all__ = ["YAMLLoadError", "describe_error", "load_yaml"]
+def report_error(msg: str) -> int:
+    """Write ``error: <msg>`` to stderr and return 1, a command's exit
+    status for it. ``msg`` is already safe to print: build any part of it
+    from an exception with :func:`describe_error`."""
+    sys.stderr.write(f"error: {msg}\n")
+    return 1
+
+
+__all__ = ["YAMLLoadError", "describe_error", "load_yaml", "report_error"]

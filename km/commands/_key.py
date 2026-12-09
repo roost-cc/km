@@ -27,6 +27,7 @@ from km import ctaphid, login_menu, logins
 from km.config import load as load_config
 from km.config import resolve_config_path
 from km.errors import describe_error
+from km.errors import report_error as _error
 from km.manifest import manifest_path
 from km.project import resolve_project
 from km.security_key import Answer, Passkey, PasskeyError, SecurityKey
@@ -78,11 +79,6 @@ class TerminalKeys:
         if not select.select([self._fd], [], [], 0)[0]:
             return None
         return login_menu.read_key(self._fd)
-
-
-def _error(msg: str) -> int:
-    sys.stderr.write(f"error: {msg}\n")
-    return 1
 
 
 def _say(line: str, end: str = "\n") -> None:

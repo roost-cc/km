@@ -18,7 +18,7 @@ from _malformed_yaml import SHAPES as _SHAPES
 
 import km
 from km import config, logins, manifest_io, refs
-from km.errors import YAMLLoadError, describe_error, load_yaml
+from km.errors import YAMLLoadError, describe_error, load_yaml, report_error
 from km.publishers import postgresql, yaml_file
 
 _LOADERS = {"pyyaml": yaml.safe_load, "ruamel": lambda text: ruamel.yaml.YAML().load(text)}
@@ -342,3 +342,8 @@ def test_the_guard_flags_a_caught_name_turned_into_text(expr):
 @pytest.mark.parametrize("expr", _ALLOWED.values(), ids=_ALLOWED.keys())
 def test_the_guard_allows_describe_error_and_attributes(expr):
     assert _offending_lines(_handler(expr)) == []
+
+
+def test_report_error_writes_one_error_line_and_returns_one(capsys):
+    assert report_error("no login 'x'") == 1
+    assert capsys.readouterr().err == "error: no login 'x'\n"
