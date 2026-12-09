@@ -31,6 +31,11 @@ directories:
 # The application's deployment environments, declared once.
 environments: [dev, test]
 
+# `km key`: how many seconds the security key waits for a request that the
+# operator approves (a positive integer). `km key --timeout` overrides it.
+key:
+  timeout_seconds: 120
+
 # Targets: each lists the manifests it publishes (`manifests:`, by slug: the
 # path of manifests/<slug>.yaml without `.yaml`, such as `infisical/local`
 # for manifests/infisical/local.yaml; required, non-empty, every slug must

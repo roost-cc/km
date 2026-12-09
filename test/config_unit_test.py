@@ -419,6 +419,44 @@ def test_a_config_of_only_its_schema_has_no_targets(tmp_path) -> None:
     assert cfg.environments == [] and cfg.targets == {} and cfg.producer_entries == []
 
 
+# ---------- key: (S-1146) ----------
+
+
+@pytest.mark.parametrize("body", ["", "key:\n", "key: {}\n", "key: {timeout_seconds: ~}\n"])
+def test_an_absent_key_timeout_is_none(tmp_path, body) -> None:
+    assert _load(tmp_path, body).key_timeout_seconds is None
+
+
+def test_key_timeout_seconds_loads(tmp_path) -> None:
+    assert _load(tmp_path, "key:\n  timeout_seconds: 120\n").key_timeout_seconds == 120
+
+
+_TIMEOUT = "`key.timeout_seconds` must be a positive integer (seconds)"
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("key: {timeout_seconds: 0}\n", _TIMEOUT),
+        ("key: {timeout_seconds: -1}\n", _TIMEOUT),
+        ("key: {timeout_seconds: '120'}\n", _TIMEOUT),
+        ("key: {timeout_seconds: 1.5}\n", _TIMEOUT),
+        ("key: {timeout_seconds: true}\n", _TIMEOUT),
+        ("key: {timeout_seconds: [120]}\n", _TIMEOUT),
+        ("key: [120]\n", "`key:` must be a mapping with `timeout_seconds`"),
+        (
+            "key: {timeout_seconds: 120, retries: 2}\n",
+            "`key:` has unknown key(s) retries (allowed: timeout_seconds)",
+        ),
+    ],
+)
+def test_a_wrong_key_block_fails_the_load(tmp_path, capsys, body, message) -> None:
+    with pytest.raises(SystemExit) as e:
+        _load(tmp_path, body)
+    assert e.value.code == 2
+    assert capsys.readouterr().err == f"config {tmp_path / 'config.yaml'}: {message}\n"
+
+
 # ---------- projects: (F-180 D1, D6.2) ----------
 
 
