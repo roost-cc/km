@@ -1741,26 +1741,63 @@ class Checking(Producer):
 """
 
 
-def _checked_manifest() -> str:
+def _checked_manifest(login: str = "{url: https://x.test, id: me}", plain: str = "") -> str:
+    """The manifest ``checked``. With ``plain``, it also has a group
+    ``plain`` whose ``producer:`` value and further lines are ``plain``."""
     import datetime as dt
 
+    today = dt.date.today().isoformat()
+    groups = (
+        f"    plain:\n      max_age_days: 30\n      last_rotated: {today}\n"
+        f"      producer: {plain}      secrets: [plain]\n"
+        if plain
+        else ""
+    )
     return (
-        "service: checked\nlogin: {url: https://x.test, id: me}\n"
-        "secrets:\n  token: TTT\n  other: OOO\n"
+        f"service: checked\nlogin: {login}\n"
+        f"secrets:\n  token: TTT\n  other: OOO\n{'  plain: PPP\n' if plain else ''}"
         "rotation:\n  runbook: r.md\n  groups:\n"
         f"    keys:\n      max_age_days: 30\n      last_rotated: {dt.date.today().isoformat()}\n"
         "      producer: checking\n      secrets:\n        - name: token\n          format: hex\n"
         "    kept:\n      max_age_days: 0\n      producer: static\n      secrets: [other]\n"
+        f"{groups}"
     )
 
 
+# A project producer with no `check` of its own; its constructor records
+# that it was built.
+_PLAIN = """\
+import json
+from km.producers.contract import Producer
+
+
+class Plain(Producer):
+    def __init__(self, config):
+        with open(config["record"], "a") as f:
+            f.write(json.dumps({"built": "plain"}) + "\\n")
+
+    def produce(self, entries, ctx):
+        return []
+"""
+
+
 def _validate_checked(
-    tmp_path: Path, monkeypatch, entry: str, *, schema_only: bool = False, as_json: bool = False
+    tmp_path: Path,
+    monkeypatch,
+    entry: str,
+    *,
+    schema_only: bool = False,
+    as_json: bool = False,
+    manifest: str | None = None,
+    staging: str = "",
 ) -> tuple[int, list[dict]]:
-    """`km validate local` of a target that lists manifest ``checked``,
-    whose group ``keys`` has the producer ``checking`` (:data:`_CHECKING`)
-    with the producer entry lines ``entry``. Returns the rc and the
-    producer's records."""
+    """`km validate local` of a target that lists manifest ``checked``
+    (``manifest``, by default :func:`_checked_manifest`), whose group
+    ``keys`` has the producer ``checking`` (:data:`_CHECKING`) with the
+    producer entry lines ``entry``. ``staging`` holds the producer entry
+    lines of a second target, ``staging``, which ``local`` does not read.
+    Returns the rc and the producer's records (``{record}`` in ``staging``
+    names the record file)."""
     import argparse
     import json
 
@@ -1768,17 +1805,25 @@ def _validate_checked(
 
     monkeypatch.delenv("KM_TEST_OTHER", raising=False)
     proj, _cfg_ = _project(tmp_path)
-    _manifests(proj, checked=_checked_manifest())
+    _manifests(proj, checked=manifest if manifest is not None else _checked_manifest())
     (proj.dir / "producers").mkdir()
     (proj.dir / "producers" / "checking.py").write_text(_CHECKING)
+    (proj.dir / "producers" / "plain.py").write_text(_PLAIN)
     record = tmp_path / "record.jsonl"
-    (proj.dir / "config.yaml").write_text(
-        f"schema: 2\nprojects:\n  '{_OTHER}': $KM_TEST_OTHER\nenvironments: [dev]\n"
-        "targets:\n  local:\n    manifests: [checked]\n"
+    destinations = (
         "    destinations:\n      - publisher: template_file\n"
         "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
         f"        root: {tmp_path / 'out'}\n"
-        f"      - producer: checking\n        record: {record}\n{entry}"
+    )
+    others = (
+        f"  staging:\n    manifests: [checked]\n{destinations}{staging.format(record=record)}"
+        if staging
+        else ""
+    )
+    (proj.dir / "config.yaml").write_text(
+        f"schema: 2\nprojects:\n  '{_OTHER}': $KM_TEST_OTHER\nenvironments: [dev]\n"
+        f"targets:\n  local:\n    manifests: [checked]\n{destinations}"
+        f"      - producer: checking\n        record: {record}\n{entry}{others}"
     )
     monkeypatch.chdir(proj.dir)
     rc = _validate.run(
@@ -1893,6 +1938,72 @@ def test_validate_warns_and_skips_the_check_of_an_unreadable_producer_entry(
         "warn: manifests/checked.yaml: group 'keys': producer 'checking': check skipped: "
         "RefUnavailable: "
     ) in err
+    assert "producers    ok" in out
+
+
+def test_validate_runs_the_check_when_the_login_ref_is_unreadable(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """F-207 D4, D5: a `login:` with a `$ref` km cannot read does not skip
+    the check. The schema gate warns about the `$ref`, and `check` gets
+    the context with `login` None."""
+    manifest = _checked_manifest(login=f"{{$ref: '{_LOGIN_REF}'}}")
+    rc, records = _validate_checked(
+        tmp_path, monkeypatch, "        mode: problem\n", manifest=manifest
+    )
+    out, err = capsys.readouterr()
+    assert rc == 1, out + err
+    assert [r["login"] for r in records if "login" in r] == [None]
+    assert "producers    1 problem(s)\n" in out
+    assert "producer checks skipped" not in err
+
+
+@pytest.mark.parametrize(
+    ("plain", "staging"),
+    [
+        pytest.param(
+            "plain\n",
+            "      - producer: plain\n        record: {record}\n",
+            id="project-producer-built-by-no-check",
+        ),
+        pytest.param(
+            "plain\n",
+            "      - producer: plain\n        record: {record}\n        x: $KM_TEST_UNSET\n",
+            id="project-producer-unset-variable",
+        ),
+        pytest.param(
+            "plain\n",
+            f"      - producer: plain\n        record: {{record}}\n"
+            f"        x: {{{{$ref: '{_OTHER}admin.yaml#/t'}}}}\n",
+            id="project-producer-unreadable-ref",
+        ),
+        pytest.param(
+            "aws_iam\n      iam_user: u\n",
+            "      - producer: aws_iam\n        aws_profile: $KM_TEST_UNSET\n",
+            id="aws-iam-unset-variable",
+        ),
+    ],
+)
+def test_validate_builds_no_producer_that_has_no_check(
+    tmp_path: Path, monkeypatch, capsys, plain: str, staging: str
+) -> None:
+    """F-207 D5: km builds no producer whose class does not override
+    `check`. So its producer entry, here in another target, is not read:
+    an unset variable or a `$ref` km cannot read in it is no reach error
+    and no `warn:` line, and the check of the other groups still runs."""
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    rc, records = _validate_checked(
+        tmp_path,
+        monkeypatch,
+        "        mode: none\n",
+        manifest=_checked_manifest(plain=plain),
+        staging=staging,
+    )
+    out, err = capsys.readouterr()
+    assert rc == 0, out + err
+    assert {"built": "plain"} not in records
+    assert [r["service"] for r in records if "service" in r] == ["checked"]
+    assert "warn:" not in err
     assert "producers    ok" in out
 
 

@@ -41,7 +41,8 @@ to no target). Three gates, run in order:
    what the group declares. Its lines go in ``producer_problems``; a
    producer that fails to load or a ``check`` that raises is a reach
    error, and a ``$ref`` km cannot read in its producer entry is a
-   ``warn:`` line that skips the check.
+   ``warn:`` line that skips the check. km builds no producer whose
+   class does not override ``check``.
 
 The system is **valid** iff all three pass; a ``store_only`` row fails
 it like a ``missing`` one, since nothing is created in a store by hand
@@ -77,7 +78,7 @@ from km.config import load as load_config
 from km.errors import describe_error
 from km.loader import load_producer, producer_class
 from km.manifest_io import effective_login, load_manifest, login_errors, publishers_error
-from km.producers.contract import ProduceContext, group_entries
+from km.producers.contract import ProduceContext, Producer, group_entries
 from km.project import Project, load_project
 from km.publishers._discovery import (
     LoadedDestination,
@@ -567,6 +568,11 @@ def _check_producers(
     with the entries and context `km rotate` gives ``produce``
     (``revoke_old`` false).
 
+    A producer whose class does not override ``check`` is not built, so
+    its configuration cannot fail the gate. If the manifest's ``login:``
+    has a ``$ref`` km cannot read, the context's ``login`` is None and the
+    check still runs: the schema gate has warned about the ``$ref``.
+
     Returns ``(problems, reach_errors)``. A producer that fails to load or
     a ``check`` that raises is a reach error, as a publisher's
     ``collect()`` is. A :class:`km.refs.RefUnavailable` from loading the
@@ -576,21 +582,13 @@ def _check_producers(
     problems: list[ProducerProblemRow] = []
     reach_errors: list[str] = []
     for slug, (fp, parsed) in parsed_per_file.items():
-        groups = rotation_groups(parsed)
-        if not groups:
-            continue
         rel = fp.relative_to(project.dir).as_posix()
-        try:
-            login = effective_login(cfg.loader.file(fp))
-        except ValueError as err:
-            # The schema gate passed this manifest, so its `login:` has a
-            # `$ref` km cannot read, and the schema gate warned about it.
-            _warn(f"{rel}: producer checks skipped: {describe_error(err)}")
-            continue
         current_secrets = manifest_secrets(parsed)
-        for gname, gdata in groups.items():
+        for gname, gdata in rotation_groups(parsed).items():
             where = f"{rel}: group {gname!r}: producer {gdata['producer']!r}"
             try:
+                if producer_class(gdata["producer"], project, cfg).check is Producer.check:
+                    continue
                 producer = load_producer(gdata["producer"], project, cfg)
                 found = producer.check(
                     group_entries(gdata, group_name=gname, manifest_path=fp),
@@ -599,7 +597,7 @@ def _check_producers(
                         current_secrets=current_secrets,
                         group=gdata,
                         revoke_old=False,
-                        login=login,
+                        login=_readable_login(cfg, fp),
                     ),
                 )
             except refs.RefUnavailable as err:
@@ -610,6 +608,17 @@ def _check_producers(
                 continue
             problems.extend(ProducerProblemRow(slug, gname, p) for p in found)
     return problems, reach_errors
+
+
+def _readable_login(cfg: LoadedConfig, fp: Path) -> Mapping[str, Any] | None:
+    """The effective login of the manifest at ``fp``, or None when km
+    cannot read it. The schema gate passed the manifest, so a login km
+    cannot read has a ``$ref`` into a project km cannot read, and the
+    schema gate printed its ``warn:`` line."""
+    try:
+        return effective_login(cfg.loader.file(fp))
+    except ValueError:
+        return None
 
 
 # ---------- rendering ----------
