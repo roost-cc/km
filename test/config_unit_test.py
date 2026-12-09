@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from km.config import Destination, MappingFile, load
+from km.config import Destination, Directories, MappingFile, load
 from km.refs import RefError, RefUnavailable
 
 SCHEMA = "schema: 2\n"
@@ -448,6 +448,22 @@ def test_a_present_null_section_fails_the_load(tmp_path, capsys, body, message) 
         _load(tmp_path, body)
     assert e.value.code == 2
     assert capsys.readouterr().err == f"config {tmp_path / 'config.yaml'}: {message}\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "directories: {unknown: ~}\n",
+        "directories: {unknown: x}\n",
+        "unknown: ~\n",
+        "unknown: x\n",
+    ],
+)
+def test_unknown_directory_null_rule(tmp_path, body) -> None:
+    """The null rule covers the five known `directories.<key>` and the
+    known top-level keys; km ignores a key it does not know, null or not."""
+    cfg = _load(tmp_path, body)
+    assert cfg.directories == Directories()
 
 
 def test_an_absent_directory_key_takes_its_conventional_name(tmp_path) -> None:
