@@ -15,8 +15,11 @@ import _ctap_pair as pair
 import pytest
 import yaml
 from cryptography.hazmat.primitives.asymmetric import ec
+from fido2 import cbor
 from fido2.cose import ES256
 from fido2.ctap import CtapError
+from fido2.ctap2 import Ctap2
+from fido2.hid import CTAPHID
 
 from km import cli
 from km.commands import _key
@@ -237,6 +240,26 @@ def test_a_browser_cancel_ends_the_wait(config: LoadedConfig, capsys) -> None:
     assert run.status == [1]
     assert capsys.readouterr().err.endswith(
         "approve? [space/y] cancel\nsite: the browser cancelled the request\n"
+    )
+
+
+@pytest.mark.parametrize("cmd", [Ctap2.CMD.MAKE_CREDENTIAL, Ctap2.CMD.GET_ASSERTION])
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [(cbor.encode({}), ERR.MISSING_PARAMETER), (b"\xff", ERR.INVALID_CBOR)],
+    ids=["missing parameters", "invalid CBOR"],
+)
+def test_malformed_one_shot_request_exits_after_ctap_error(
+    config: LoadedConfig, capsys, cmd: int, body: bytes, code: int
+) -> None:
+    _manifest(config, _with_passkey(_passkey()))
+    keys = _Keys()
+    with _Run(_args(), keys) as run:
+        response = pair.client(run.pipe).call(CTAPHID.CBOR, bytes([cmd]) + body)
+    assert response == bytes([code])
+    assert run.status == [1] and keys.questions == 0
+    assert capsys.readouterr().err.endswith(
+        f"site: the browser's request is malformed ({ERR(code).name})\n"
     )
 
 

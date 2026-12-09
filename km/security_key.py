@@ -136,7 +136,7 @@ class Result:
 
 
 class _BadRequest(Exception):
-    def __init__(self, code: int) -> None:
+    def __init__(self, code: CtapError.ERR) -> None:
         super().__init__(code)
         self.code = code
 
@@ -168,7 +168,8 @@ class SecurityKey:
     def handle(self, request: bytes) -> Response:
         """The CTAP2 response to ``request`` (a command byte, then CBOR), and
         a :class:`Result` when it was the one request: a ``makeCredential``
-        or a ``getAssertion`` that is not an ``up: false`` probe."""
+        or a ``getAssertion`` that is not an ``up: false`` probe. A malformed
+        ``makeCredential`` or ``getAssertion`` is the one request too."""
         if not request:
             return _error(ERR.INVALID_LENGTH), None
         cmd = request[0]
@@ -182,7 +183,9 @@ class SecurityKey:
                 return self._register(params)
             return self._sign(params)
         except _BadRequest as bad:
-            return _error(bad.code), None
+            return _error(bad.code), Result(
+                False, f"the browser's request is malformed ({bad.code.name})"
+            )
 
     def _register(self, params: dict) -> Response:
         _required(params, _MC_CLIENT_DATA_HASH, bytes)  # attestation `none` signs nothing

@@ -154,8 +154,9 @@ def test_register_rejects_empty_identity_without_store(cmd: int, body: dict) -> 
     key = SecurityKey(
         _passkey(), confirm=operator.confirm, store=operator.store, check_store=operator.check_store
     )
-    response, _ = key.handle(bytes([cmd]) + cbor.encode(body))
+    response, result = key.handle(bytes([cmd]) + cbor.encode(body))
     assert response == bytes([ERR.INVALID_PARAMETER])
+    assert result == Result(False, "the browser's request is malformed (INVALID_PARAMETER)")
     assert operator.asked == [] and operator.stored == []
 
 
@@ -326,24 +327,29 @@ def test_other_commands_get_invalid_command_and_do_not_count() -> None:
     assert results[-1] is None
 
 
-def test_a_request_without_a_required_parameter_is_refused() -> None:
+@pytest.mark.parametrize("cmd", [Ctap2.CMD.MAKE_CREDENTIAL, Ctap2.CMD.GET_ASSERTION])
+def test_a_request_without_a_required_parameter_is_refused_and_counts(cmd: int) -> None:
     with _client(None, _Operator()) as (client, results), pytest.raises(CtapError) as err:
-        client.send_cbor(Ctap2.CMD.GET_ASSERTION, {1: SITE})
+        client.send_cbor(cmd, {1: SITE} if cmd == Ctap2.CMD.GET_ASSERTION else {2: {"id": SITE}})
     assert err.value.code == ERR.MISSING_PARAMETER
-    assert results[-1] is None
+    assert results[-1] == Result(False, "the browser's request is malformed (MISSING_PARAMETER)")
 
 
+@pytest.mark.parametrize("cmd", [Ctap2.CMD.MAKE_CREDENTIAL, Ctap2.CMD.GET_ASSERTION])
 @pytest.mark.parametrize(
     "body",
     [b"\xff\xff", b"\xa2\x01", b"\x82\x01\x02", b"\x81" * 5000 + b"\x00"],
     ids=["garbage", "truncated", "not a map", "nested past the recursion limit"],
 )
-def test_a_body_that_is_not_a_cbor_map_gets_invalid_cbor(body: bytes) -> None:
+def test_a_body_that_is_not_a_cbor_map_gets_invalid_cbor_and_counts(cmd: int, body: bytes) -> None:
     operator = _Operator()
     key = SecurityKey(
         None, confirm=operator.confirm, store=operator.store, check_store=operator.check_store
     )
-    assert key.handle(bytes([Ctap2.CMD.GET_ASSERTION]) + body) == (bytes([ERR.INVALID_CBOR]), None)
+    assert key.handle(bytes([cmd]) + body) == (
+        bytes([ERR.INVALID_CBOR]),
+        Result(False, "the browser's request is malformed (INVALID_CBOR)"),
+    )
 
 
 def test_passkey_round_trips_through_its_login_mapping() -> None:
