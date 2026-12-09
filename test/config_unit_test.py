@@ -422,9 +422,31 @@ def test_a_config_of_only_its_schema_has_no_targets(tmp_path) -> None:
 # ---------- key: (S-1146) ----------
 
 
-@pytest.mark.parametrize("body", ["", "key:\n", "key: {}\n", "key: {timeout_seconds: ~}\n"])
+@pytest.mark.parametrize("body", ["", "key: {}\n"])
 def test_an_absent_key_timeout_is_none(tmp_path, body) -> None:
     assert _load(tmp_path, body).key_timeout_seconds is None
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("key:\n", "`key:` must be a mapping with `timeout_seconds`"),
+        ("key: ~\n", "`key:` must be a mapping with `timeout_seconds`"),
+        (
+            "key: {timeout_seconds: ~}\n",
+            "`key.timeout_seconds` must be a positive integer (seconds)",
+        ),
+        (
+            "key:\n  timeout_seconds:\n",
+            "`key.timeout_seconds` must be a positive integer (seconds)",
+        ),
+    ],
+)
+def test_key_config_rejects_explicit_nulls(tmp_path, capsys, body, message) -> None:
+    with pytest.raises(SystemExit) as e:
+        _load(tmp_path, body)
+    assert e.value.code == 2
+    assert capsys.readouterr().err == f"config {tmp_path / 'config.yaml'}: {message}\n"
 
 
 def test_key_timeout_seconds_loads(tmp_path) -> None:

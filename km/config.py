@@ -395,7 +395,7 @@ def load(config_path: str | Path) -> LoadedConfig:
     )
     directories = _parse_directories(raw.get("directories"), path)
     environments = _parse_environments(raw.get("environments"), path)
-    key_timeout_seconds = _parse_key(raw.get("key"), path)
+    key_timeout_seconds = _parse_key(raw, path)
     targets = _parse_targets(
         raw_targets,
         environments,
@@ -679,18 +679,20 @@ def _parse_environments(raw: Any, path: Path) -> list[str]:
     return list(raw)
 
 
-def _parse_key(raw: Any, path: Path) -> int | None:
-    """``key.timeout_seconds``, or None when ``key:`` or the key is absent."""
-    if raw is None:
+def _parse_key(config: dict, path: Path) -> int | None:
+    """``key.timeout_seconds`` of the config mapping ``config``, or None
+    when ``key:`` or the key is absent. A present null is an error."""
+    if "key" not in config:
         return None
+    raw = config["key"]
     if not isinstance(raw, dict):
         _fail(path, "`key:` must be a mapping with `timeout_seconds`")
     unknown = sorted(str(k) for k in raw if k != "timeout_seconds")
     if unknown:
         _fail(path, f"`key:` has unknown key(s) {', '.join(unknown)} (allowed: timeout_seconds)")
-    seconds = raw.get("timeout_seconds")
-    if seconds is None:
+    if "timeout_seconds" not in raw:
         return None
+    seconds = raw["timeout_seconds"]
     if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
         _fail(path, "`key.timeout_seconds` must be a positive integer (seconds)")
     return seconds
