@@ -200,6 +200,12 @@ def join_pointer(parts: Iterable[str]) -> str:
     return JsonPointer.from_parts(parts).path
 
 
+def split_pointer(pointer: str) -> tuple[str, ...]:
+    """The parts of the JSON Pointer ``pointer``, each unescaped: the
+    reverse of :func:`join_pointer`."""
+    return tuple(JsonPointer(pointer).parts)
+
+
 def is_ref(value: Any) -> bool:
     """True when ``value`` is a reference: a mapping with a ``$ref`` key."""
     return isinstance(value, Mapping) and REF in value

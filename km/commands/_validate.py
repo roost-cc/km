@@ -7,7 +7,9 @@ to no target). Three gates, run in order:
 1. **Schema**: every listed manifest parses; every ``$ref`` in it
    resolves, none is a mapping key and none is at a secret of a rotation
    group (F-177 D3, D10); required keys present; producer names resolve
-   via the loader; every destination's publisher loads; in each
+   via the loader, and each producer's ``group_problems`` finds no problem
+   in its rotation group's own keys (F-207 A8), except in a group that
+   holds a ``$ref`` km cannot read; every destination's publisher loads; in each
    destination's mapping file every slug names a manifest, and the
    publisher's ``validate()`` passes for the section of each manifest the
    target lists (F-181 D3, D6); a ``$ref`` of a manifest into a file of
@@ -35,6 +37,15 @@ to no target). Three gates, run in order:
    typically what you see right after ``km rotate`` and before
    ``km publish``), and ``store_only`` (the destination holds a secret
    no manifest declares — the mirror of ``missing``).
+   The publication gate also calls each rotation group's producer's
+   ``check`` (F-207 A8, D5), which compares what the vendor holds with
+   what the group declares. Its lines go in ``producer_problems``; a
+   producer that fails to load or a ``check`` that raises is a reach
+   error, and a ``$ref`` km cannot read in its producer entry or in the
+   group is a ``warn:`` line that skips the check. A group whose check did not run
+   for one of these reasons goes in ``producers_unchecked``, so the
+   ``producers`` section does not say ``ok``. km builds no producer whose
+   class does not override ``check``.
 
 The system is **valid** iff all three pass; a ``store_only`` row fails
 it like a ``missing`` one, since nothing is created in a store by hand
@@ -50,7 +61,7 @@ import argparse
 import datetime as dt
 import json
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -68,14 +79,16 @@ from km.commands._manifests import (
 from km.config import RETIRED_DIRECTORIES, LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
-from km.loader import producer_class
-from km.manifest_io import load_manifest, login_errors, publishers_error
+from km.loader import load_producer, producer_class
+from km.manifest_io import effective_login, load_manifest, login_errors, publishers_error
+from km.producers.contract import ProduceContext, Producer, group_entries
 from km.project import Project, load_project
 from km.publishers._discovery import (
     LoadedDestination,
     build_destinations,
     close_all,
 )
+from km.selection import rotation_groups
 
 
 def _warn(msg: str) -> None:
@@ -128,6 +141,26 @@ class StoreOnlyRow:
 
 
 @dataclass
+class ProducerProblemRow:
+    """A difference that a producer's ``check`` found between what the
+    vendor holds and what a rotation group declares (F-207 A8, D5)."""
+
+    slug: str  # the manifest's slug
+    group_name: str
+    problem: str
+
+
+@dataclass
+class UncheckedRow:
+    """A rotation group whose producer's ``check`` did not run: the
+    producer failed to load or its ``check`` raised (a reach error), or
+    km skipped the check with a ``warn:`` line."""
+
+    slug: str  # the manifest's slug
+    group_name: str
+
+
+@dataclass
 class ValidateResult:
     project_name: str
     project_dir: Path
@@ -140,7 +173,11 @@ class ValidateResult:
     missing: list[MissingRow] = field(default_factory=list)
     differs: list[DiffersRow] = field(default_factory=list)
     store_only: list[StoreOnlyRow] = field(default_factory=list)
-    publication_errors: list[str] = field(default_factory=list)  # publisher reach failures
+    # publisher and producer reach failures
+    publication_errors: list[str] = field(default_factory=list)
+    producer_problems: list[ProducerProblemRow] = field(default_factory=list)
+    # groups whose check did not run; a reach error or a `warn:` line says why
+    producers_unchecked: list[UncheckedRow] = field(default_factory=list)
 
     @property
     def valid(self) -> bool:
@@ -151,6 +188,7 @@ class ValidateResult:
             and not self.differs
             and not self.store_only
             and not self.publication_errors
+            and not self.producer_problems
         )
 
 
@@ -201,6 +239,20 @@ def _warn_unavailable(problems: list[refs.Problem], loc: str) -> tuple[list[str]
         else:
             errors.append(p.message)
     return skip, errors
+
+
+def _unread_groups(skip: Iterable[str]) -> set[str]:
+    """The rotation groups that hold a pointer of ``skip``: a node that km
+    left out because its ``$ref`` is into a project km cannot read
+    (:func:`_warn_unavailable`). A producer's ``group_problems`` and
+    ``check`` would read such a group as one without that node, so km
+    calls neither for it."""
+    out: set[str] = set()
+    for pointer in skip:
+        parts = refs.split_pointer(pointer)
+        if len(parts) > 3 and parts[:2] == ("rotation", "groups"):
+            out.add(parts[2])
+    return out
 
 
 def _producer_entry_errors(cfg: LoadedConfig, target: str) -> list[str]:
@@ -302,6 +354,7 @@ def _validate_file(
         groups = groups_raw
 
     grouped_names: set[str] = set()
+    unread = _unread_groups(skip)
     for gname, g in groups.items():
         if not isinstance(g, dict) or not g:
             errors.append(f"{loc}: group '{gname}' is not a non-empty mapping")
@@ -313,11 +366,15 @@ def _validate_file(
             errors.append(f"{loc}: group {gname!r}: `producer:` must be a string")
         else:
             try:
-                producer_class(producer, project, cfg)
+                cls = producer_class(producer, project, cfg)
             except Exception as err:  # noqa: BLE001
                 errors.append(
                     f"{loc}: group {gname!r}: producer {producer!r}: {describe_error(err)}"
                 )
+            else:
+                # The producer's own keys of the group (F-207 A8, D5).
+                if gname not in unread:
+                    errors.extend(f"{loc}: group {gname!r}: {e}" for e in cls.group_problems(g))
         max_age = g.get("max_age_days")
         if not isinstance(max_age, int) or isinstance(max_age, bool) or max_age < 0:
             errors.append(f"{loc}: group '{gname}': max_age_days must be a non-negative int")
@@ -344,7 +401,9 @@ def _validate_file(
             errors.append(f"{loc}: group '{gname}': secrets must be a list")
             continue
         if not gsecrets:
-            errors.append(f"{loc}: group '{gname}': secrets list must not be empty")
+            # A `secrets:` that km left out (a `$ref` km cannot read) is not empty.
+            if refs.join_pointer(("rotation", "groups", str(gname), "secrets")) not in skip:
+                errors.append(f"{loc}: group '{gname}': secrets list must not be empty")
             continue
         for s in gsecrets:
             sname = s.get("name") if isinstance(s, dict) else s
@@ -533,6 +592,79 @@ def _check_publication(
     return missing, differs, store_only, reach_errors
 
 
+def _check_producers(
+    parsed_per_file: dict[str, tuple[Path, dict]],
+    project: Project,
+    cfg: LoadedConfig,
+) -> tuple[list[ProducerProblemRow], list[str]]:
+    """Call each rotation group's producer's ``check`` (F-207 A8, D5),
+    with the entries and context `km rotate` gives ``produce``
+    (``revoke_old`` false).
+
+    A producer whose class does not override ``check`` is not built, so
+    its configuration cannot fail the publication gate (the schema gate
+    checks the target's producer entries). If the manifest's ``login:``
+    has a ``$ref`` km cannot read, the context's ``login`` is None and the
+    check still runs: the schema gate has warned about the ``$ref``.
+
+    Returns ``(problems, reach_errors, unchecked)``. A producer that fails
+    to load or a ``check`` that raises is a reach error, as a publisher's
+    ``collect()`` is. A :class:`km.refs.RefUnavailable` from loading the
+    producer is a ``warn:`` line naming the group, and its check is
+    skipped (F-180 D2, F-178 D10). So is a group that holds a ``$ref``
+    km cannot read (:func:`_unread_groups`). ``unchecked`` names each group whose
+    check did not run for one of these reasons.
+    """
+    problems: list[ProducerProblemRow] = []
+    reach_errors: list[str] = []
+    unchecked: list[UncheckedRow] = []
+    for slug, (fp, parsed) in parsed_per_file.items():
+        rel = fp.relative_to(project.dir).as_posix()
+        current_secrets = manifest_secrets(parsed)
+        unread = _unread_groups(p.pointer for p in cfg.loader.file(fp).problems() if p.unavailable)
+        for gname, gdata in rotation_groups(parsed).items():
+            where = f"{rel}: group {gname!r}: producer {gdata['producer']!r}"
+            try:
+                if producer_class(gdata["producer"], project, cfg).check is Producer.check:
+                    continue
+                if gname in unread:
+                    _warn(f"{where}: check skipped: the group has a `$ref` km cannot read")
+                    unchecked.append(UncheckedRow(slug, gname))
+                    continue
+                producer = load_producer(gdata["producer"], project, cfg)
+                found = producer.check(
+                    group_entries(gdata, group_name=gname, manifest_path=fp),
+                    ProduceContext(
+                        manifest=parsed,
+                        current_secrets=current_secrets,
+                        group=gdata,
+                        revoke_old=False,
+                        login=_readable_login(cfg, fp),
+                    ),
+                )
+            except refs.RefUnavailable as err:
+                _warn(f"{where}: check skipped: {describe_error(err)}")
+                unchecked.append(UncheckedRow(slug, gname))
+                continue
+            except Exception as err:  # noqa: BLE001
+                reach_errors.append(f"{where}: check failed — {describe_error(err)}")
+                unchecked.append(UncheckedRow(slug, gname))
+                continue
+            problems.extend(ProducerProblemRow(slug, gname, p) for p in found)
+    return problems, reach_errors, unchecked
+
+
+def _readable_login(cfg: LoadedConfig, fp: Path) -> Mapping[str, Any] | None:
+    """The effective login of the manifest at ``fp``, or None when km
+    cannot read it. The schema gate passed the manifest, so a login km
+    cannot read has a ``$ref`` into a project km cannot read, and the
+    schema gate printed its ``warn:`` line."""
+    try:
+        return effective_login(cfg.loader.file(fp))
+    except ValueError:
+        return None
+
+
 # ---------- rendering ----------
 
 
@@ -609,6 +741,20 @@ def _render_human(result: ValidateResult, *, verbose: bool) -> str:
         lines.append("publication  ok")
     lines.append("")
 
+    # producer checks (F-207 A8, D5)
+    if result.producer_problems or result.producers_unchecked:
+        if result.producer_problems:
+            lines.append(f"producers    {len(result.producer_problems)} problem(s)")
+            for p in result.producer_problems:
+                lines.append(f"  {p.slug} :: group {p.group_name!r}: {p.problem}")
+        if result.producers_unchecked:
+            lines.append(f"producers    {len(result.producers_unchecked)} not checked")
+            for u in result.producers_unchecked:
+                lines.append(f"  {u.slug} :: group {u.group_name!r}")
+    else:
+        lines.append("producers    ok")
+    lines.append("")
+
     if result.valid:
         lines.append(f"valid: {result.files_checked} manifest(s) checked")
     else:
@@ -619,6 +765,7 @@ def _render_human(result: ValidateResult, *, verbose: bool) -> str:
             + len(result.differs)
             + len(result.store_only)
             + len(result.publication_errors)
+            + len(result.producer_problems)
         )
         lines.append(f"invalid: {n_issues} issue(s)")
 
@@ -691,6 +838,13 @@ def _render_json(result: ValidateResult) -> str:
             ],
             "reach_errors": list(result.publication_errors),
         },
+        "producer_problems": [
+            {"manifest": p.slug, "group": p.group_name, "problem": p.problem}
+            for p in result.producer_problems
+        ],
+        "producers_unchecked": [
+            {"manifest": u.slug, "group": u.group_name} for u in result.producers_unchecked
+        ],
     }
     return json.dumps(payload, indent=2, default=str)
 
@@ -849,6 +1003,11 @@ def run(args: argparse.Namespace) -> int:
             result.differs.extend(differs)
             result.store_only.extend(store_only)
             result.publication_errors.extend(reach)
+
+            problems, reach, unchecked = _check_producers(parsed_per_file, project, cfg)
+            result.producer_problems.extend(problems)
+            result.publication_errors.extend(reach)
+            result.producers_unchecked.extend(unchecked)
     finally:
         close_all(loaded)
     return _report(result, args)

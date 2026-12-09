@@ -14,6 +14,14 @@ key).
         anything or touching external systems. Used by orchestration to
         preview rotations before deciding to actually run them.
 
+    group_problems(group) -> list[str]   (class method)
+        Problems of the producer's own keys in the rotation group, with
+        no external call. Default: none.
+
+    check(entries, ctx) -> list[str]
+        Differences between what the vendor holds and what the group
+        declares. Default: none, and no call.
+
     produce(entries, ctx) -> ProduceResult | list[Secret]
         Mint fresh value(s) for ``entries``. May call external systems
         (e.g. AWS, Twilio, an operator at the keyboard). Returns either
@@ -64,6 +72,31 @@ class ManifestEntry:
     manifest_path: Path
 
 
+def group_secrets(group: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    """``(name, format)`` of each secret in rotation group ``group``'s
+    ``secrets:`` list. An entry is a name, or a mapping with a ``name``
+    and an optional ``format``; any other entry is left out (`km
+    validate`'s schema gate reports it)."""
+    out: list[tuple[str, Any]] = []
+    for s in group.get("secrets") or []:
+        if isinstance(s, Mapping) and isinstance(s.get("name"), str):
+            out.append((s["name"], s.get("format")))
+        elif isinstance(s, str):
+            out.append((s, None))
+    return out
+
+
+def group_entries(
+    group: Mapping[str, Any], *, group_name: str, manifest_path: Path
+) -> list[ManifestEntry]:
+    """The :class:`ManifestEntry` of each secret of :func:`group_secrets`
+    (F-207 D6)."""
+    return [
+        ManifestEntry(name=name, format=fmt, group_name=group_name, manifest_path=manifest_path)
+        for name, fmt in group_secrets(group)
+    ]
+
+
 @dataclass(frozen=True)
 class Secret:
     """A produced secret: a name plus its freshly-minted value."""
@@ -82,7 +115,9 @@ class ProduceContext:
     revoke_old: bool = False
     # The manifest's effective login (km.manifest_io.effective_login): its
     # ``login:`` as plain data, every ``$ref`` followed, with a ``password``
-    # only when the block states one. None when it has no ``login:``.
+    # only when the block states one. None when it has no ``login:``, and
+    # in `km validate` also when its ``login:`` has a ``$ref`` that km
+    # cannot read.
     login: Mapping[str, Any] | None = None
 
 
@@ -138,6 +173,29 @@ class Producer(ABC):
         Pure: must not call external systems or have side effects.
         """
         return [e.name for e in entries]
+
+    @classmethod
+    def group_problems(cls, group: Mapping[str, Any]) -> list[str]:
+        """The problems of the producer's own keys in rotation group
+        ``group`` (F-207 A8), one line each, naming the key path.
+
+        Default: none. `km validate`'s schema gate calls it for each group
+        of each listed manifest, before it builds any producer, so it is a
+        class method: it reads no producer configuration and calls no
+        external system.
+        """
+        return []
+
+    def check(self, entries: list[ManifestEntry], ctx: ProduceContext) -> list[str]:
+        """The differences between what the vendor holds for ``entries``
+        and what the rotation group declares (F-207 A8), one line each.
+
+        Default: none, and no call. `km validate`'s publication gate calls
+        it for each group of each listed manifest; ``--schema-only`` skips
+        it. A call that fails raises, and `km validate` reports it as a
+        reach error.
+        """
+        return []
 
     @abstractmethod
     def produce(

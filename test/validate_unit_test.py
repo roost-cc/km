@@ -1562,6 +1562,223 @@ def test_validate_reports_producer_entry_problems_of_an_unresolved_target(
     assert ("warn:" in err) is line.startswith("warn: ")
 
 
+_DECLARED = (
+    "service: cloudflare\nsecrets:\n  api_token: cf-token-TTT\nrotation:\n  runbook: r.md\n"
+    "  groups:\n    ioc:\n      max_age_days: 365\n      last_rotated: null\n"
+    "      producer: cloudflare\n"
+    "      token:\n"
+    "        name: Roost IoC Token\n"
+    "        policies:\n"
+    "          - kind: account\n"
+    "            permissions: [Cloudflare Tunnel Read, Cloudflare Tunnel Write]\n"
+    "          - kind: zone\n"
+    "            permissions: [DNS Read, DNS Write]\n"
+    "            zones: [roost.cc]\n"
+    "      secrets:\n        - name: api_token\n"
+)
+
+
+def _validate_declared(
+    tmp_path: Path, monkeypatch, capsys, manifest: str, *, schema_only: bool = True
+) -> tuple[int, str]:
+    """`km validate local` (by default with `--schema-only`) of a target
+    that lists manifest ``ioc`` and has a `cloudflare` producer entry; its
+    rc, and its stderr followed by its stdout. ``projects:`` maps
+    :data:`_OTHER` to ``$KM_TEST_OTHER``."""
+    import argparse
+
+    from km.commands import _validate
+
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, ioc=manifest)
+    (proj.dir / "config.yaml").write_text(
+        f"schema: 2\nprojects:\n  '{_OTHER}': $KM_TEST_OTHER\n"
+        "environments: [dev]\ntargets:\n  local:\n    manifests: [ioc]\n"
+        "    destinations:\n      - publisher: template_file\n"
+        "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
+        f"        root: {tmp_path / 'out'}\n"
+        "      - producer: cloudflare\n        account_id: acc\n        api_token: cf-admin-AAA\n"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            schema_only=schema_only,
+            json=False,
+            verbose=False,
+        )
+    )
+    captured = capsys.readouterr()
+    return rc, captured.err + captured.out
+
+
+def test_validate_reports_a_cloudflare_token_that_differs_from_its_declaration(
+    tmp_path: Path, monkeypatch, capsys, httpx_mock
+) -> None:
+    """F-207 D4, D5: the publication gate's check of a `cloudflare` group
+    reads the token and reports its difference under `producer_problems`."""
+    api = "https://api.cloudflare.com/client/v4"
+    account, zone = "com.cloudflare.api.account", "com.cloudflare.api.account.zone"
+    groups = [
+        {"id": "pg-tr", "name": "Cloudflare Tunnel Read", "scopes": [account]},
+        {"id": "pg-tw", "name": "Cloudflare Tunnel Write", "scopes": [account]},
+        {"id": "pg-dr", "name": "DNS Read", "scopes": [zone]},
+        {"id": "pg-dw", "name": "DNS Write", "scopes": [zone]},
+    ]
+    held = {
+        "id": "tok-1",
+        "name": "Roost IoC Token",
+        "policies": [
+            {
+                "effect": "allow",
+                "permission_groups": [{"id": "pg-tr"}, {"id": "pg-tw"}],
+                "resources": {f"{account}.acc": "*"},
+            },
+            {
+                "effect": "allow",
+                "permission_groups": [{"id": "pg-dr"}],
+                "resources": {f"{zone}.z-roost": "*"},
+            },
+        ],
+    }
+    for url, result in [
+        (f"{api}/accounts/acc/tokens/permission_groups", groups),
+        (f"{api}/zones?name=roost.cc&account.id=acc", [{"id": "z-roost"}]),
+        (f"{api}/accounts/acc/tokens/verify", {"id": "tok-1", "status": "active"}),
+        (f"{api}/accounts/acc/tokens/tok-1", held),
+    ]:
+        httpx_mock.add_response(method="GET", url=url, json={"success": True, "result": result})
+    rc, out = _validate_declared(tmp_path, monkeypatch, capsys, _DECLARED, schema_only=False)
+    assert rc == 1, out
+    assert (
+        "producers    2 problem(s)\n"
+        "  ioc :: group 'ioc': declared policy the token lacks: allow DNS Read, DNS Write on "
+        "zone roost.cc\n"
+        "  ioc :: group 'ioc': token policy not declared: allow DNS Read on zone roost.cc\n"
+    ) in out
+    assert "cf-token-TTT" not in out
+    assert "cf-admin-AAA" not in out
+
+
+def test_validate_accepts_a_token_declaration_with_no_http_call(
+    tmp_path: Path, monkeypatch, capsys, httpx_mock
+) -> None:
+    """F-207 D1, D5: a valid declaration is no schema error, and
+    `--schema-only` makes no Cloudflare call."""
+    rc, out = _validate_declared(tmp_path, monkeypatch, capsys, _DECLARED)
+    assert rc == 0, out
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize(
+    ("change", "line"),
+    [
+        (("      token:\n", "      tokens:\n"), "group 'ioc': token: required"),
+        (
+            ("            zones: [roost.cc]\n", ""),
+            "group 'ioc': token.policies[1].zones: required for kind 'zone'",
+        ),
+        (
+            ("        - name: api_token\n", "        - name: api_token\n        - name: other\n"),
+            "group 'ioc': secrets: must declare exactly one secret (the token); got 2",
+        ),
+    ],
+)
+def test_validate_reports_a_bad_token_declaration_as_a_schema_error(
+    tmp_path: Path, monkeypatch, capsys, httpx_mock, change: tuple[str, str], line: str
+) -> None:
+    """F-207 A8, D5: the schema gate reports each problem of the cloudflare
+    producer's `group_problems`, with the manifest and the group."""
+    rc, out = _validate_declared(tmp_path, monkeypatch, capsys, _DECLARED.replace(*change))
+    assert rc == 1, out
+    assert f"  manifests/ioc.yaml: {line}" in out
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize("value", ["5", "true", "1.5", "api_token", "{api_token: x}"], ids=str)
+@pytest.mark.parametrize("schema_only", [True, False], ids=["schema-only", "full"])
+def test_validate_reports_non_list_secrets_of_a_cloudflare_group_without_a_crash(
+    tmp_path: Path, monkeypatch, capsys, httpx_mock, value: str, schema_only: bool
+) -> None:
+    """F-207 A8: for a `secrets:` that is not a list, the schema gate
+    reports only that it must be a list: no crash, and no count of
+    secrets."""
+    manifest = _DECLARED.replace(
+        "      secrets:\n        - name: api_token\n", f"      secrets: {value}\n"
+    )
+    rc, out = _validate_declared(tmp_path, monkeypatch, capsys, manifest, schema_only=schema_only)
+    assert rc == 1, out
+    assert "  manifests/ioc.yaml: group 'ioc': secrets must be a list\n" in out
+    assert "must declare exactly one secret" not in out
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize(
+    ("node", "change"),
+    [
+        ("token", ("      token:\n", "      token: {$ref: '{other}t.yaml#/t'}\n      unused:\n")),
+        ("token/name", ("name: Roost IoC Token", "name: {$ref: '{other}t.yaml#/n'}")),
+        (
+            "token/policies",
+            (
+                "        policies:\n",
+                "        policies: {$ref: '{other}t.yaml#/p'}\n        unused:\n",
+            ),
+        ),
+        (
+            "token/policies/0/permissions",
+            ("[Cloudflare Tunnel Read, Cloudflare Tunnel Write]", "{$ref: '{other}t.yaml#/a'}"),
+        ),
+        ("token/policies/1/zones", ("[roost.cc]", "{$ref: '{other}t.yaml#/z'}")),
+        (
+            "secrets",
+            (
+                "      secrets:\n        - name: api_token\n",
+                "      secrets: {$ref: '{other}t.yaml#/s'}\n",
+            ),
+        ),
+    ],
+    ids=lambda v: v if isinstance(v, str) else "",
+)
+@pytest.mark.parametrize("schema_only", [True, False], ids=["schema-only", "full"])
+def test_validate_warns_for_an_unreadable_ref_in_a_token_declaration(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    httpx_mock,
+    node: str,
+    change: tuple[str, str],
+    schema_only: bool,
+) -> None:
+    """F-180 D2, F-207 D5: a `$ref` in a `cloudflare` group into a project
+    km cannot read is a `warn:` line. The schema gate does not report the
+    left-out node as missing, and the publication gate lists the group as
+    not checked and makes no Cloudflare call."""
+    import datetime as dt
+
+    monkeypatch.delenv("KM_TEST_OTHER", raising=False)
+    old, new = change
+    manifest = _DECLARED.replace(old, new.replace("{other}", _OTHER))
+    assert manifest != _DECLARED
+    manifest = manifest.replace("last_rotated: null", f"last_rotated: {dt.date.today()}")
+    rc, out = _validate_declared(tmp_path, monkeypatch, capsys, manifest, schema_only=schema_only)
+    assert rc == 0, out
+    assert "schema       ok" in out
+    assert (
+        f"warn: manifests/ioc.yaml: RefUnavailable: cannot read `manifests/ioc.yaml#/rotation/groups/ioc/{node}`"
+        in out
+    )
+    if not schema_only:
+        assert (
+            "warn: manifests/ioc.yaml: group 'ioc': producer 'cloudflare': check skipped: "
+            "the group has a `$ref` km cannot read"
+        ) in out
+        assert "producers    1 not checked\n  ioc :: group 'ioc'\n" in out
+    assert httpx_mock.get_requests() == []
+
+
 def test_validate_fails_a_target_whose_ref_it_cannot_read(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -1574,3 +1791,350 @@ def test_validate_fails_a_target_whose_ref_it_cannot_read(
     assert "warn:" not in err
     assert "config.yaml: RefUnavailable: cannot read `config.yaml#/targets/local/" in out
     assert "needs undefined env var(s): $KM_TEST_OTHER" in out
+
+
+# --- The producer check of the publication gate (F-207 A8, D5) ---
+
+# A project producer whose `check` records each call in the file
+# `record:` names, and whose `mode:` says what it returns. Its constructor
+# records that it was built.
+_CHECKING = """\
+import json
+from km.producers.contract import Producer
+
+
+class Checking(Producer):
+    def __init__(self, config):
+        self.config = dict(config)
+        self._record({"built": True})
+
+    def _record(self, data):
+        with open(self.config["record"], "a") as f:
+            f.write(json.dumps(data) + "\\n")
+
+    def produce(self, entries, ctx):
+        return []
+
+    def check(self, entries, ctx):
+        self._record({
+            "entries": [[e.name, e.format, e.group_name, str(e.manifest_path)] for e in entries],
+            "service": ctx.manifest["service"],
+            "current_secrets": dict(ctx.current_secrets),
+            "group": ctx.group["producer"],
+            "revoke_old": ctx.revoke_old,
+            "login": ctx.login,
+        })
+        if self.config["mode"] == "raise":
+            raise RuntimeError("the vendor did not answer")
+        return ["the token's grants differ"] if self.config["mode"] == "problem" else []
+"""
+
+
+def _checked_manifest(login: str = "{url: https://x.test, id: me}", plain: str = "") -> str:
+    """The manifest ``checked``. With ``plain``, it also has a group
+    ``plain`` whose ``producer:`` value and further lines are ``plain``."""
+    import datetime as dt
+
+    today = dt.date.today().isoformat()
+    groups = (
+        f"    plain:\n      max_age_days: 30\n      last_rotated: {today}\n"
+        f"      producer: {plain}      secrets: [plain]\n"
+        if plain
+        else ""
+    )
+    return (
+        f"service: checked\nlogin: {login}\n"
+        f"secrets:\n  token: TTT\n  other: OOO\n{'  plain: PPP\n' if plain else ''}"
+        "rotation:\n  runbook: r.md\n  groups:\n"
+        f"    keys:\n      max_age_days: 30\n      last_rotated: {dt.date.today().isoformat()}\n"
+        "      producer: checking\n      secrets:\n        - name: token\n          format: hex\n"
+        "    kept:\n      max_age_days: 0\n      producer: static\n      secrets: [other]\n"
+        f"{groups}"
+    )
+
+
+# A project producer with no `check` of its own; its constructor records
+# that it was built.
+_PLAIN = """\
+import json
+from km.producers.contract import Producer
+
+
+class Plain(Producer):
+    def __init__(self, config):
+        with open(config["record"], "a") as f:
+            f.write(json.dumps({"built": "plain"}) + "\\n")
+
+    def produce(self, entries, ctx):
+        return []
+"""
+
+
+def _validate_checked(
+    tmp_path: Path,
+    monkeypatch,
+    entry: str,
+    *,
+    schema_only: bool = False,
+    as_json: bool = False,
+    manifest: str | None = None,
+    staging: str = "",
+) -> tuple[int, list[dict]]:
+    """`km validate local` of a target that lists manifest ``checked``
+    (``manifest``, by default :func:`_checked_manifest`), whose group
+    ``keys`` has the producer ``checking`` (:data:`_CHECKING`) with the
+    producer entry lines ``entry``. ``staging`` holds the producer entry
+    lines of a second target, ``staging``, which ``local`` does not read.
+    Returns the rc and the producer's records (``{record}`` in ``staging``
+    names the record file)."""
+    import argparse
+    import json
+
+    from km.commands import _validate
+
+    monkeypatch.delenv("KM_TEST_OTHER", raising=False)
+    proj, _cfg_ = _project(tmp_path)
+    _manifests(proj, checked=manifest if manifest is not None else _checked_manifest())
+    (proj.dir / "producers").mkdir()
+    (proj.dir / "producers" / "checking.py").write_text(_CHECKING)
+    (proj.dir / "producers" / "plain.py").write_text(_PLAIN)
+    record = tmp_path / "record.jsonl"
+    destinations = (
+        "    destinations:\n      - publisher: template_file\n"
+        "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
+        f"        root: {tmp_path / 'out'}\n"
+    )
+    others = (
+        f"  staging:\n    manifests: [checked]\n{destinations}{staging.format(record=record)}"
+        if staging
+        else ""
+    )
+    (proj.dir / "config.yaml").write_text(
+        f"schema: 2\nprojects:\n  '{_OTHER}': $KM_TEST_OTHER\nenvironments: [dev]\n"
+        f"targets:\n  local:\n    manifests: [checked]\n{destinations}"
+        f"      - producer: checking\n        record: {record}\n{entry}{others}"
+    )
+    monkeypatch.chdir(proj.dir)
+    rc = _validate.run(
+        argparse.Namespace(
+            config=str(proj.dir / "config.yaml"),
+            target="local",
+            envs=[],
+            schema_only=schema_only,
+            json=as_json,
+            verbose=False,
+        )
+    )
+    lines = record.read_text().splitlines() if record.exists() else []
+    return rc, [json.loads(line) for line in lines]
+
+
+def test_validate_calls_each_groups_check_with_the_rotate_context(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """F-207 D5: the publication gate builds each group's producer and
+    calls `check` with the group's entries and the context `km rotate`
+    gives `produce`, with `revoke_old` false. A check with no problem
+    leaves the target valid."""
+    rc, records = _validate_checked(tmp_path, monkeypatch, "        mode: none\n")
+    out, err = capsys.readouterr()
+    assert rc == 0, out + err
+    assert "producers    ok" in out
+    manifest = str(tmp_path / "proj" / "manifests" / "checked.yaml")
+    assert records == [
+        {"built": True},
+        {
+            "entries": [["token", "hex", "keys", manifest]],
+            "service": "checked",
+            "current_secrets": {"token": "TTT", "other": "OOO"},
+            "group": "checking",
+            "revoke_old": False,
+            "login": {"url": "https://x.test", "id": "me"},
+        },
+    ]
+
+
+def test_validate_reports_a_check_problem_under_producer_problems(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """F-207 D5: a line from `check` names the manifest and the group, and
+    makes the result invalid (exit 1)."""
+    rc, _ = _validate_checked(tmp_path, monkeypatch, "        mode: problem\n")
+    out, err = capsys.readouterr()
+    assert rc == 1, out + err
+    assert (
+        "producers    1 problem(s)\n  checked :: group 'keys': the token's grants differ\n" in out
+    )
+    assert "invalid: 1 issue(s)" in out
+
+
+def test_validate_reports_a_check_problem_in_json(tmp_path: Path, monkeypatch, capsys) -> None:
+    import json
+
+    rc, _ = _validate_checked(tmp_path, monkeypatch, "        mode: problem\n", as_json=True)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["valid"] is False
+    assert payload["producer_problems"] == [
+        {"manifest": "checked", "group": "keys", "problem": "the token's grants differ"}
+    ]
+
+
+def test_validate_reports_a_check_that_raises_as_a_reach_error(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """F-207 A8: a check that fails is a reach error (exit 2), as a
+    publisher's `collect()` is."""
+    rc, _ = _validate_checked(tmp_path, monkeypatch, "        mode: raise\n")
+    out, err = capsys.readouterr()
+    assert rc == 2, out + err
+    assert (
+        "  manifests/checked.yaml: group 'keys': producer 'checking': check failed — "
+        "RuntimeError: the vendor did not answer"
+    ) in out
+
+
+def test_validate_reports_a_producer_that_fails_to_load_as_a_reach_error(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """An unset variable in the producer entry is a schema error, and a
+    reach error of the check, which never runs."""
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    rc, records = _validate_checked(
+        tmp_path, monkeypatch, "        mode: none\n        account: $KM_TEST_UNSET\n"
+    )
+    out, err = capsys.readouterr()
+    assert rc == 2, out + err
+    assert records == []
+    assert (
+        "  manifests/checked.yaml: group 'keys': producer 'checking': check failed — "
+        "ValueError: target 'local' producer 'checking': undefined env var(s): $KM_TEST_UNSET"
+    ) in out
+
+
+def test_validate_warns_and_skips_the_check_of_an_unreadable_producer_entry(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """F-180 D2, F-207 D4: a `$ref` of the producer entry into a project km
+    cannot read is a `warn:` line naming the group, and the check is
+    skipped."""
+    entry = f"        mode: problem\n        api_token: {{$ref: '{_OTHER}admin.yaml#/t'}}\n"
+    rc, records = _validate_checked(tmp_path, monkeypatch, entry)
+    out, err = capsys.readouterr()
+    assert rc == 0, out + err
+    assert records == []
+    assert (
+        "warn: manifests/checked.yaml: group 'keys': producer 'checking': check skipped: "
+        "RefUnavailable: "
+    ) in err
+    assert "producers    1 not checked\n  checked :: group 'keys'\n" in out
+    assert "producers    ok" not in out
+
+
+@pytest.mark.parametrize(
+    ("entry", "rc"),
+    [
+        pytest.param("        mode: raise\n", 2, id="check-raises"),
+        pytest.param("        mode: none\n        account: $KM_TEST_UNSET\n", 2, id="load-fails"),
+        pytest.param(
+            f"        mode: problem\n        api_token: {{$ref: '{_OTHER}admin.yaml#/t'}}\n",
+            0,
+            id="ref-unavailable-skip",
+        ),
+    ],
+)
+@pytest.mark.parametrize("as_json", [False, True], ids=["human", "json"])
+def test_validate_reports_a_check_that_did_not_run_as_not_checked(
+    tmp_path: Path, monkeypatch, capsys, entry: str, rc: int, as_json: bool
+) -> None:
+    """F-207 D5: every path on which a check does not run lists the group
+    as not checked, and the `producers` section never says `ok`."""
+    import json
+
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    got, _ = _validate_checked(tmp_path, monkeypatch, entry, as_json=as_json)
+    out, err = capsys.readouterr()
+    assert got == rc, out + err
+    if as_json:
+        payload = json.loads(out)
+        assert payload["producer_problems"] == []
+        assert payload["producers_unchecked"] == [{"manifest": "checked", "group": "keys"}]
+    else:
+        assert "producers    1 not checked\n  checked :: group 'keys'\n" in out
+        assert "producers    ok" not in out
+
+
+def test_validate_runs_the_check_when_the_login_ref_is_unreadable(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """F-207 D4, D5: a `login:` with a `$ref` km cannot read does not skip
+    the check. The schema gate warns about the `$ref`, and `check` gets
+    the context with `login` None."""
+    manifest = _checked_manifest(login=f"{{$ref: '{_LOGIN_REF}'}}")
+    rc, records = _validate_checked(
+        tmp_path, monkeypatch, "        mode: problem\n", manifest=manifest
+    )
+    out, err = capsys.readouterr()
+    assert rc == 1, out + err
+    assert [r["login"] for r in records if "login" in r] == [None]
+    assert "producers    1 problem(s)\n" in out
+    assert "producer checks skipped" not in err
+
+
+@pytest.mark.parametrize(
+    ("plain", "staging"),
+    [
+        pytest.param(
+            "plain\n",
+            "      - producer: plain\n        record: {record}\n",
+            id="project-producer-built-by-no-check",
+        ),
+        pytest.param(
+            "plain\n",
+            "      - producer: plain\n        record: {record}\n        x: $KM_TEST_UNSET\n",
+            id="project-producer-unset-variable",
+        ),
+        pytest.param(
+            "plain\n",
+            f"      - producer: plain\n        record: {{record}}\n"
+            f"        x: {{{{$ref: '{_OTHER}admin.yaml#/t'}}}}\n",
+            id="project-producer-unreadable-ref",
+        ),
+        pytest.param(
+            "aws_iam\n      iam_user: u\n",
+            "      - producer: aws_iam\n        aws_profile: $KM_TEST_UNSET\n",
+            id="aws-iam-unset-variable",
+        ),
+    ],
+)
+def test_validate_builds_no_producer_that_has_no_check(
+    tmp_path: Path, monkeypatch, capsys, plain: str, staging: str
+) -> None:
+    """F-207 D5: km builds no producer whose class does not override
+    `check`. So its producer entry, here in another target, is not read:
+    an unset variable or a `$ref` km cannot read in it is no reach error
+    and no `warn:` line, and the check of the other groups still runs."""
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    rc, records = _validate_checked(
+        tmp_path,
+        monkeypatch,
+        "        mode: none\n",
+        manifest=_checked_manifest(plain=plain),
+        staging=staging,
+    )
+    out, err = capsys.readouterr()
+    assert rc == 0, out + err
+    assert {"built": "plain"} not in records
+    assert [r["service"] for r in records if "service" in r] == ["checked"]
+    assert "warn:" not in err
+    assert "producers    ok" in out
+
+
+def test_validate_schema_only_builds_no_producer(tmp_path: Path, monkeypatch, capsys) -> None:
+    """F-207 A5, D5: `--schema-only` builds no producer and calls no check."""
+    rc, records = _validate_checked(
+        tmp_path, monkeypatch, "        mode: problem\n", schema_only=True
+    )
+    out, err = capsys.readouterr()
+    assert rc == 0, out + err
+    assert records == []

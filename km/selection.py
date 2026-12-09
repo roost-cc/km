@@ -13,6 +13,8 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
+from km.producers.contract import group_secrets
+
 Selection = dict[str, set[str]]
 
 
@@ -30,12 +32,7 @@ def rotation_groups(parsed: Mapping[str, Any]) -> dict[str, dict]:
 
 
 def group_secret_names(gdata: Mapping[str, Any]) -> list[str]:
-    out: list[str] = []
-    for s in gdata.get("secrets") or []:
-        name = s.get("name") if isinstance(s, Mapping) else s
-        if isinstance(name, str):
-            out.append(name)
-    return out
+    return [name for name, _ in group_secrets(gdata)]
 
 
 def parse_selector(raw: str) -> tuple[str, str | None]:

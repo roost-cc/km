@@ -952,9 +952,10 @@ def test_rotate_refuses_before_any_call_when_the_manifest_cannot_be_written(
 def test_rotate_with_the_cloudflare_producer_writes_the_new_token_with_no_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, httpx_mock: HTTPXMock
 ) -> None:
-    """F-178: `km rotate` of a `producer: cloudflare` group copies the
-    current token through Cloudflare's API (stubbed) with the admin token
-    that its producer entry names, and writes the new value."""
+    """F-207 D3: `km rotate` of a `producer: cloudflare` group creates the
+    token its declaration declares through Cloudflare's API (stubbed), with
+    the admin token that its producer entry names, and writes the new
+    value."""
     monkeypatch.setattr("builtins.input", lambda *_a: pytest.fail("km prompted"))
     proj = _make_project(tmp_path)
     (proj / "manifests" / "cloudflare-admin.yaml").write_text(
@@ -971,6 +972,9 @@ def test_rotate_with_the_cloudflare_producer_writes_the_new_token_with_no_prompt
         "    token:\n"
         "      max_age_days: 90\n"
         "      producer: cloudflare\n"
+        "      token:\n"
+        "        name: workers\n"
+        "        policies: [{kind: account, permissions: [Workers Scripts Write]}]\n"
         "      secrets:\n"
         "        - name: api_token\n"
     )
@@ -985,21 +989,39 @@ def test_rotate_with_the_cloudflare_producer_writes_the_new_token_with_no_prompt
     ok = {"success": True, "errors": []}
     httpx_mock.add_response(
         method="GET",
+        url=f"{base}/permission_groups",
+        match_headers={"Authorization": "Bearer ADMIN-TOKEN"},
+        json={
+            **ok,
+            "result": [
+                {
+                    "id": "pg-ws",
+                    "name": "Workers Scripts Write",
+                    "scopes": ["com.cloudflare.api.account"],
+                }
+            ],
+        },
+    )
+    httpx_mock.add_response(
+        method="GET",
         url=f"{base}/verify",
         match_headers={"Authorization": "Bearer OLD-TOKEN"},
         json={**ok, "result": {"id": "old-id", "status": "active"}},
     )
     httpx_mock.add_response(
-        method="GET",
-        url=f"{base}/old-id",
-        match_headers={"Authorization": "Bearer ADMIN-TOKEN"},
-        json={**ok, "result": {"id": "old-id", "name": "workers", "policies": []}},
-    )
-    httpx_mock.add_response(
         method="POST",
         url=base,
         match_headers={"Authorization": "Bearer ADMIN-TOKEN"},
-        match_json={"name": "workers", "policies": []},
+        match_json={
+            "name": "workers",
+            "policies": [
+                {
+                    "effect": "allow",
+                    "permission_groups": [{"id": "pg-ws"}],
+                    "resources": {"com.cloudflare.api.account.acc": "*"},
+                }
+            ],
+        },
         json={**ok, "result": {"id": "new-id", "value": "NEW-TOKEN"}},
     )
     rc = _rotate.run(_make_args(slug=manifest.stem, config=str(_config_path(proj))))

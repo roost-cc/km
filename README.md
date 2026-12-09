@@ -164,7 +164,7 @@ targets:
       - producer: aws_iam
         aws_profile: example-admin
       # The cloudflare producer's admin token: an account-owned token with
-      # one permission, Account API Tokens Write.
+      # Account API Tokens Write, and Zone Read for a `zone` policy's zones.
       - producer: cloudflare
         account_id: c10318540b7aba8e13f5836e5390862c
         api_token: { $ref: 'manifests/cloudflare-admin.yaml#/secrets/api_token' }
@@ -248,10 +248,11 @@ it, only when a command names that target, so `km publish local` needs
 none of the variables and files another target uses.
 
 A `producer:` entry is not part of its target's read: km reads it when
-its producer loads: in `km rotate`, and in `km publish` when it mints a
-missing secret. A producer gets the first entry that names it across all
-targets, with `$VAR` expanded, each `$ref` followed and `./` paths
-resolved. So an unset variable, or a `$ref` into a project km cannot
+its producer loads: in `km rotate`, in `km publish` when it mints a
+missing secret, and in `km validate` when it calls a producer's `check`
+(only for a producer that overrides `check`). A producer gets the first
+entry that names it across all targets, with `$VAR` expanded, each
+`$ref` followed and `./` paths resolved. So an unset variable, or a `$ref` into a project km cannot
 read, in a producer entry written in `config.yaml` fails only that
 producer's load, with the `$ref` error of [References](#references); the
 rest of `km publish` and `km validate` of its target still run. This
@@ -387,7 +388,33 @@ built-in). The most common:
 (never rotated).
 
 A producer that needs per-manifest parameters reads them from its
-rotation group, beside `producer:` (`aws-iam`'s `iam_user`).
+rotation group, beside `producer:` (`aws-iam`'s `iam_user`, `cloudflare`'s
+`token:`). If the producer overrides `group_problems` (today only
+`cloudflare` does), `km validate`'s schema gate checks them through it,
+with no network call. A `cloudflare` group declares its
+token: the name (at most 120 characters), then each policy's `kind`
+(`account` or `zone`), `permissions` (named exactly as Cloudflare's
+`permission_groups` call names them) and, for a `zone` policy only,
+`zones` (zone names). An `account` policy's resource is the producer
+entry's `account_id`.
+
+```yaml
+rotation:
+  groups:
+    cloudflare-ioc-token:
+      max_age_days: 365
+      producer: cloudflare
+      token:
+        name: Roost IoC Token
+        policies:
+          - kind: account
+            permissions: [Cloudflare Tunnel Read, Cloudflare Tunnel Write, Email Sending Write]
+          - kind: zone
+            permissions: [DNS Read, DNS Write, Cache Settings Read, Cache Settings Write, Zone WAF Read, Zone WAF Write]
+            zones: [roost.cc]
+      secrets:
+        - name: api_token
+```
 
 ### Login-only shape
 
@@ -631,18 +658,18 @@ ships these built-ins; a project-local `producers/<name>.py` file
 overrides any built-in by name (the loader checks the project's
 `producers/` directory first).
 
-| Producer      | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `static`      | No-op — preserves the values currently in `secrets:`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `interactive` | Opens the effective login's `url` and shows the `km login` menu (u/p/t), then prompts for each new value (paste-back). The clipboard is cleared when km exits.                                                                                                                                                                                                                                                                                                                                                                                        |
-| `ed25519`     | Mints an ed25519 private key (PKCS8 PEM) per entry. Public keys are derived from the private on demand by consumers; historical verification is the publisher's job (e.g. Infisical's per-secret version history).                                                                                                                                                                                                                                                                                                                                    |
-| `uuid`        | Mints a UUIDv4 per entry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `base64-32`   | Mints 32 random bytes encoded as base64-with-padding per entry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `passphrase`  | Mints a uniform random string per entry. Each entry's `format:` may be a mapping of `{length, alphabet}`; defaults are length=32, alphabet=alphanumeric. Built-in alphabets: `alphanumeric`, `alpha`, `lower-alphanumeric`, `upper-alphanumeric`, `numeric`, `hex`, `hex-upper`, `urlsafe`, `printable`. Or pass an explicit char-set string of length ≥ 2.                                                                                                                                                                                           |
-| `aws-iam`     | Mints a fresh IAM access-key/secret pair for the group's `iam_user`; with `--revoke-old`, deletes prior keys after the new pair is live.                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `sendgrid`    | Mints a new API key with the prior key's scopes; with `--revoke-old`, deletes the prior key.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `twilio`      | Rotates the auth token via Twilio's Secondary → Promote flow.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `cloudflare`  | Replaces an account-owned Cloudflare API token through Cloudflare's API. The group declares one secret, the token; its current value finds the token (verify call). The admin token (the producer entry's `api_token`, an account-owned token with Account API Tokens Write) reads it and creates a token with the same name, policies and condition. With `--revoke-old`, deletes the old token; a failed delete is an `error:` line with its id, and the new value is still written. The first token of a kind is created by hand in the dashboard. |
+| Producer      | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `static`      | No-op — preserves the values currently in `secrets:`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `interactive` | Opens the effective login's `url` and shows the `km login` menu (u/p/t), then prompts for each new value (paste-back). The clipboard is cleared when km exits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `ed25519`     | Mints an ed25519 private key (PKCS8 PEM) per entry. Public keys are derived from the private on demand by consumers; historical verification is the publisher's job (e.g. Infisical's per-secret version history).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `uuid`        | Mints a UUIDv4 per entry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `base64-32`   | Mints 32 random bytes encoded as base64-with-padding per entry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `passphrase`  | Mints a uniform random string per entry. Each entry's `format:` may be a mapping of `{length, alphabet}`; defaults are length=32, alphabet=alphanumeric. Built-in alphabets: `alphanumeric`, `alpha`, `lower-alphanumeric`, `upper-alphanumeric`, `numeric`, `hex`, `hex-upper`, `urlsafe`, `printable`. Or pass an explicit char-set string of length ≥ 2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `aws-iam`     | Mints a fresh IAM access-key/secret pair for the group's `iam_user`; with `--revoke-old`, deletes prior keys after the new pair is live.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `sendgrid`    | Mints a new API key with the prior key's scopes; with `--revoke-old`, deletes the prior key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `twilio`      | Rotates the auth token via Twilio's Secondary → Promote flow.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `cloudflare`  | Creates or replaces an account-owned Cloudflare API token through Cloudflare's API. The group declares its token in `token:` (its name and policies, see [Rotation-bearing shape](#rotation-bearing-shape)), and `km validate` reports a missing or malformed declaration. The group declares one secret, the token. The admin token (the producer entry's `api_token`, an account-owned token with Account API Tokens Write and Zone Read) resolves the declaration's permission and zone names to ids, and an unknown name stops the rotation before km creates anything. If the secret has a current value, a verify call finds the old token. If verify rejects it or it is not `active` (a user token, or a deleted one), a `warn:` line says that km does not delete it. If no reply comes, the rotation stops. The admin token then creates the token from the declaration; with an empty secret, this is the first token. With `--revoke-old` and an old token, deletes the old token; a failed delete is an `error:` line with its id, and the new value is still written. `km validate` compares the token's grants with its declaration: it reads the current token with the admin token and reports each difference (its name, a policy, a `condition`) as a `producer_problems` row; an empty secret is `no token`, and a token verify does not accept as `active` is one row. |
 
 The Producer ABC and contract live in `km.producers.contract`. To add
 a producer drop a file at `<project>/producers/<name>.py` containing
@@ -833,13 +860,19 @@ target in a valid state? Three gates run in order:
    every secret in `secrets:` matches the same value at every address
    it declares, for the given envs (default: every env the target
    accepts), and no destination holds a secret no manifest declares.
+   The same gate calls each rotation group's producer's `check`, which
+   compares what the vendor holds with what the group declares (F-207
+   A8). Each line it returns is a `producer_problems` row. This gate
+   does not build a producer whose `check` is not overridden, so it
+   does not read that producer's entry. The schema gate still checks
+   every producer entry of the target.
 
 The system is valid iff all three pass. Schema errors short-circuit
 their file (a malformed manifest can't sensibly be checked for
 freshness/publication). Freshness and publication then run on every
 file that passed schema.
 
-Output rows fall into four categories:
+Output rows fall into five categories:
 
 | Category   | Meaning                                                                                                |
 | ---------- | ------------------------------------------------------------------------------------------------------ |
@@ -848,23 +881,33 @@ Output rows fall into four categories:
 | missing    | Manifest claims a secret; publisher has no entry at the declared address.                              |
 | differs    | Manifest and publisher both have the secret, but the values diverge (typical right after `km rotate`). |
 | store_only | The destination holds a secret no manifest declares (the mirror of `missing`).                         |
+| producer   | A producer's `check` found a difference between the vendor and the group's declaration.                |
 
 A `store_only` row invalidates the target like a `missing` one: nothing
 is created in a store by hand, so an extra is drift. `template_file` has
 no store-only (the rendered file is the store).
 
+A producer that fails to load, or a `check` that raises, is a reach
+error (exit `2`), as a publisher's read is. If the producer's entry in
+`config.yaml` has a `$ref` into a project km cannot read, km prints a
+`warn:` line that names the group and skips its check. So does a `$ref`
+of the rotation group into such a project: the schema gate then does
+not check the group's producer keys either. In each of these
+cases, the `producers` section lists the group as not checked
+(`producers_unchecked` in `--json`), and does not say `ok`.
+
 Pass `--json` for machine-readable output (`{schema, freshness,
-publication, valid}`, with `publication.store_only` rows); `--verbose`
-adds the `manifest=… store=…`
-value pair on `differs` rows; `--schema-only` skips freshness and
-publication (useful in pre-commit hooks where we don't want network
+publication, producer_problems, producers_unchecked, valid}`, with
+`publication.store_only` rows); `--verbose` adds the `manifest=… store=…`
+value pair on `differs` rows; `--schema-only` skips freshness,
+publication and the producer checks, and builds no producer (useful in pre-commit hooks where we don't want network
 calls). There is no offline mode: a remote destination is always read
 through its transport, because a local copy written by the same publish
 could never show drift on the target.
 
 Exit codes: `0` valid; `1` invalid; `2` configuration / IO error
 (couldn't load config, couldn't reach a publisher to compute
-publication state).
+publication state, or a producer's `check` failed).
 
 ## Tests
 
