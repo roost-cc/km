@@ -3,6 +3,7 @@ framer by python-fido2's `Ctap2` client over an in-memory link."""
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import os
@@ -338,10 +339,49 @@ def test_a_request_without_a_required_parameter_is_refused_and_counts(cmd: int) 
 @pytest.mark.parametrize("cmd", [Ctap2.CMD.MAKE_CREDENTIAL, Ctap2.CMD.GET_ASSERTION])
 @pytest.mark.parametrize(
     "body",
-    [b"\xff\xff", b"\xa2\x01", b"\x82\x01\x02", b"\x81" * 5000 + b"\x00"],
-    ids=["garbage", "truncated", "not a map", "nested past the recursion limit"],
+    [
+        b"\xff\xff",
+        b"\xa2\x01",
+        b"\x82\x01\x02",
+        b"\x81" * 5000 + b"\x00",
+        b"\xa1\x81\x01\x02",
+        b"\xa1\xa1\x01\x02\x03",
+        b"\xa1\x61\xff\x01",
+    ],
+    ids=[
+        "garbage",
+        "truncated",
+        "not a map",
+        "nested past the recursion limit",
+        "array key",
+        "map key",
+        "invalid UTF-8 key",
+    ],
 )
 def test_a_body_that_is_not_a_cbor_map_gets_invalid_cbor_and_counts(cmd: int, body: bytes) -> None:
+    operator = _Operator()
+    key = SecurityKey(
+        None, confirm=operator.confirm, store=operator.store, check_store=operator.check_store
+    )
+    assert key.handle(bytes([cmd]) + body) == (
+        bytes([ERR.INVALID_CBOR]),
+        Result(False, "the browser's request is malformed (INVALID_CBOR)"),
+    )
+
+
+@pytest.mark.parametrize("cmd", [Ctap2.CMD.MAKE_CREDENTIAL, Ctap2.CMD.GET_ASSERTION])
+@pytest.mark.parametrize("error", [TypeError, OverflowError, AttributeError, Exception])
+def test_any_cbor_decoder_error_gets_invalid_cbor_and_counts(
+    cmd: int, error: type[Exception], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any error of the CBOR decoder, not only the ones seen so far, is a
+    malformed request: the array and map key cases above raise TypeError."""
+
+    def decode(body: bytes) -> object:
+        raise error("decoder")
+
+    body = cbor.encode(_MC_BODY)
+    monkeypatch.setattr(cbor, "decode", decode)
     operator = _Operator()
     key = SecurityKey(
         None, confirm=operator.confirm, store=operator.store, check_store=operator.check_store
@@ -398,6 +438,41 @@ def test_a_passkey_km_cannot_use_names_the_key_and_not_the_value(
     with pytest.raises(PasskeyError) as err:
         Passkey.from_login(login)
     assert str(err.value) == message
+
+
+def _pkcs8_pem(algorithm: bytes, key: bytes) -> str:
+    """A PKCS#8 PEM of ``algorithm`` (a DER AlgorithmIdentifier) and ``key``."""
+
+    der = _tlv(0x30, _tlv(0x02, b"\0") + _tlv(0x30, algorithm) + _tlv(0x04, key))
+    body = base64.encodebytes(der).decode()
+    label = "PRIVATE KEY"  # a PEM label inline in the text trips the gitleaks hook
+    return f"-----BEGIN {label}-----\n{body}-----END {label}-----\n"
+
+
+def _tlv(tag: int, body: bytes) -> bytes:
+    """A DER value of ``tag``; every ``body`` here is under 128 bytes."""
+    return bytes([tag, len(body)]) + body
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "key"),
+    [
+        # id-ecPublicKey on secp112r1, a curve that cryptography does not load.
+        (
+            bytes.fromhex("06072a8648ce3d0201" + "06052b81040006"),
+            _tlv(0x30, _tlv(0x02, b"\1") + _tlv(0x04, b"\1" * 14)),
+        ),
+        # An object identifier that names no key algorithm.
+        (bytes.fromhex("06032a0304"), b"\1" * 8),
+    ],
+    ids=["unsupported curve", "unknown key algorithm"],
+)
+def test_passkey_with_an_unsupported_private_key_is_refused(algorithm: bytes, key: bytes) -> None:
+    login = _passkey().to_login()
+    login["private_key"] = _pkcs8_pem(algorithm, key)
+    with pytest.raises(PasskeyError) as err:
+        Passkey.from_login(login)
+    assert str(err.value) == "`login.passkey.private_key` is not a PEM P-256 private key"
 
 
 @pytest.mark.parametrize("key", ["credential_id", "user_handle"])

@@ -18,11 +18,11 @@ from __future__ import annotations
 import enum
 import hashlib
 import os
-import struct
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fido2 import cbor
@@ -85,7 +85,7 @@ class Passkey:
             private_key = serialization.load_pem_private_key(
                 value["private_key"].encode("utf-8"), password=None
             )
-        except (ValueError, TypeError, UnicodeEncodeError):
+        except (ValueError, TypeError, UnicodeEncodeError, UnsupportedAlgorithm):
             private_key = None
         if not isinstance(private_key, ec.EllipticCurvePrivateKey) or not isinstance(
             private_key.curve, ec.SECP256R1
@@ -280,7 +280,7 @@ class SecurityKey:
 def _decode(body: bytes) -> dict:
     try:
         params = cbor.decode(body)
-    except (ValueError, IndexError, KeyError, struct.error, RecursionError):
+    except Exception:  # noqa: BLE001 -- fido2.cbor names no errors; each one is the browser's bytes
         raise _BadRequest(ERR.INVALID_CBOR) from None
     if not isinstance(params, dict):
         raise _BadRequest(ERR.INVALID_CBOR)
