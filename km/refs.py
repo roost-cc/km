@@ -286,12 +286,12 @@ def _as_written(value: Any) -> Any:
     ``SafeLoader``, a YAML 1.1 reader) would not read back as a string,
     such as ``yes``, ``off`` or ``12:30``, single-quoted. The writer
     (ruamel, YAML 1.2) leaves those plain. Mappings and lists are walked,
-    and a mapping's keys are strings too."""
+    and a mapping's keys are quoted the same way."""
     if isinstance(value, str):
         tag = yaml.SafeLoader("").resolve(yaml.ScalarNode, value, (True, False))
         return SingleQuotedScalarString(value) if tag != "tag:yaml.org,2002:str" else value
     if isinstance(value, Mapping):
-        return CommentedMap((_as_written(k), _as_written(v)) for k, v in value.items())
+        return {_as_written(k): _as_written(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_as_written(v) for v in value]
     return value
@@ -768,7 +768,7 @@ class File:
                 if not create:
                     return None
                 child = CommentedMap()
-                _set(node, key, child)
+            _set(node, key, child)
             node = child
         self._refuse_ref(node, parts[:-1], pointer)
         return node

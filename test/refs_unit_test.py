@@ -404,6 +404,11 @@ def _write_existing_plain_key(loader: Loader, key: str) -> None:
     loader.file("m.yaml").write({f"/secrets/{key}": "V"})
 
 
+def _write_existing_plain_path_key(loader: Loader, key: str) -> None:
+    (loader.root / "m.yaml").write_text(f"secrets:\n  first: 1\n  {key}:\n    x: old\n  last: 2\n")
+    loader.file("m.yaml").write({f"/secrets/{key}/x": "V"})
+
+
 def _write_through_write_secrets(loader: Loader, key: str) -> None:
     write_secrets(loader, loader.root / "m.yaml", "g", {key: "V"})
 
@@ -413,6 +418,7 @@ _KEY_WRITES = {
     "new leaf key": (_write_new_leaf_key, "/secrets/{key}"),
     "new key on the path": (_write_new_path_key, "/new/{key}/x"),
     "existing plain key": (_write_existing_plain_key, "/secrets/{key}"),
+    "existing plain key on the path": (_write_existing_plain_path_key, "/secrets/{key}/x"),
     "write_secrets": (_write_through_write_secrets, "/secrets/{key}"),
 }
 
@@ -426,7 +432,7 @@ def test_written_string_keys_remain_addressable(tmp_path: Path, how: str, key: s
     assert Loader(tmp_path).file("m.yaml").read(pointer.format(key=key)) == "V"
     data = yaml.safe_load((tmp_path / "m.yaml").read_text())
     assert all(isinstance(k, str) for k in data["secrets"])
-    if how == "existing plain key":
+    if how.startswith("existing plain key"):
         assert list(data["secrets"]) == ["first", key, "last"]
 
 
