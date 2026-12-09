@@ -1184,6 +1184,16 @@ def test_km_login_password_must_be_a_string(project: Path, capsys) -> None:
     assert "123" not in err.replace(str(path.resolve()), "")
 
 
+def test_km_login_reports_a_malformed_passkey(project: Path, capsys) -> None:
+    (project / "aws-sso.yaml").write_text("service: x\nlogin: {url: u, id: me, passkey: hunter2}\n")
+    rc, _, opened = _login_run(_args())
+    assert rc == 1
+    assert opened.calls == []
+    err = capsys.readouterr().err
+    assert "`login.passkey` must be a mapping of rp_id, credential_id" in err
+    assert "hunter2" not in err
+
+
 @pytest.mark.parametrize("key", ["x", "\x03", "\x04"])
 def test_km_login_exits_zero_for_done_and_abort(project: Path, key: str) -> None:
     (project / "aws-sso.yaml").write_text(_manifest("{url: u, id: me}", "hunter2"))

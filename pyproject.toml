@@ -16,6 +16,8 @@ dependencies = [
     "jsonpath-rfc9535>=2.0.2,<3",
     "jsonpointer>=3",
     "pyjwt>=2.8",
+    "fido2>=2.2,<3",
+    "hid-tools>=0.12; sys_platform == 'linux'",
 ]
 
 [dependency-groups]

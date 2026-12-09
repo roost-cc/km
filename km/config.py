@@ -52,6 +52,10 @@ file holds:
   that km reaches through a ``$ref`` (for example ``destinations: {$ref:
   …}``) is read with its target.
 
+- ``key:`` — optional: a mapping whose one key, ``timeout_seconds`` (a
+  positive integer), is how long ``km key`` waits for an approved request
+  (S-1146). km has no built-in value: ``km key`` fails without it.
+
 The old top-level ``publishers:`` and ``producers:`` sections are a load
 error: their contents moved onto destinations.
 
@@ -264,6 +268,8 @@ class LoadedConfig:
     mapping_problems: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     # The project's loader (F-177 D8): every reader of a manifest uses it.
     loader: refs.Loader | None = None
+    # `key.timeout_seconds`: how long `km key` waits; None when not set.
+    key_timeout_seconds: int | None = None
 
     def __post_init__(self) -> None:
         if self.loader is None:
@@ -389,6 +395,7 @@ def load(config_path: str | Path) -> LoadedConfig:
     )
     directories = _parse_directories(raw.get("directories"), path)
     environments = _parse_environments(raw.get("environments"), path)
+    key_timeout_seconds = _parse_key(raw, path)
     targets = _parse_targets(
         raw_targets,
         environments,
@@ -407,6 +414,7 @@ def load(config_path: str | Path) -> LoadedConfig:
         unresolved=unresolved,
         mapping_problems=mapping_problems,
         loader=loader,
+        key_timeout_seconds=key_timeout_seconds,
     )
 
 
@@ -669,6 +677,25 @@ def _parse_environments(raw: Any, path: Path) -> list[str]:
     if len(set(raw)) != len(raw):
         _fail(path, "`environments:` lists an environment twice")
     return list(raw)
+
+
+def _parse_key(config: dict, path: Path) -> int | None:
+    """``key.timeout_seconds`` of the config mapping ``config``, or None
+    when ``key:`` or the key is absent. A present null is an error."""
+    if "key" not in config:
+        return None
+    raw = config["key"]
+    if not isinstance(raw, dict):
+        _fail(path, "`key:` must be a mapping with `timeout_seconds`")
+    unknown = sorted(str(k) for k in raw if k != "timeout_seconds")
+    if unknown:
+        _fail(path, f"`key:` has unknown key(s) {', '.join(unknown)} (allowed: timeout_seconds)")
+    if "timeout_seconds" not in raw:
+        return None
+    seconds = raw["timeout_seconds"]
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
+        _fail(path, "`key.timeout_seconds` must be a positive integer (seconds)")
+    return seconds
 
 
 def _parse_targets(

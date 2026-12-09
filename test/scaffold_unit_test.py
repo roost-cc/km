@@ -217,6 +217,7 @@ def test_init_writes_config_and_every_directory(project: Path) -> None:
         assert (project / name).is_dir()
     cfg = load_config(project / "config.yaml")
     assert cfg.targets == {} and cfg.unresolved == {}
+    assert cfg.key_timeout_seconds == 120
 
 
 def test_init_in_a_named_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

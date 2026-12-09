@@ -18,16 +18,12 @@ from km import clipboard, logins, otp
 from km.config import load as load_config
 from km.config import resolve_config_path
 from km.errors import describe_error
+from km.errors import report_error as _error
 from km.manifest import manifest_path
 from km.project import resolve_project
 
 _HAS_MFA = logins.has_string("mfa")
 _KIND = "logins with mfa"
-
-
-def _error(msg: str) -> int:
-    sys.stderr.write(f"error: {msg}\n")
-    return 1
 
 
 def run(

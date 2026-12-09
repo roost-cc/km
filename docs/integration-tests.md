@@ -224,6 +224,10 @@ live-instance modules skip at module level:
 ============= N passed, 3 skipped =============
 ```
 
+On a machine where `/dev/uhid` is not open to you, `test/key_int_test.py`
+skips too, so the line says 4 skipped (see the README's "Security key"
+section).
+
 With `INFISICAL_HOST` set but a token or project id missing:
 
 - `infisical_int_test.py` and `publishers_infisical_int_test.py`

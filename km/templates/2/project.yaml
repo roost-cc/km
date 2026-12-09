@@ -18,6 +18,11 @@ directories: ${directories}
 # [dev, test]).
 environments: []
 
+# `km key`: how many seconds the security key waits for a request that the
+# operator approves (a positive integer). `km key --timeout` overrides it.
+key:
+  timeout_seconds: 120
+
 # Targets: each lists the manifests it publishes (`manifests:`, by slug) and
 # an ordered list of `destinations:`, each a publisher with its `envs:`, its
 # `mapping:` file and its configuration.

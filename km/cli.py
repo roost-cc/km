@@ -45,6 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
         exec,
         infisical,
         init,
+        key,
         login,
         mfa,
         new,
@@ -61,6 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     infisical.add_parser(subparsers)
     mfa.add_parser(subparsers)
     login.add_parser(subparsers)
+    key.add_parser(subparsers)
     exec.add_parser(subparsers)
 
     return parser

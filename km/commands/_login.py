@@ -8,18 +8,13 @@ No field's value is ever printed.
 from __future__ import annotations
 
 import argparse
-import sys
 
 from km import login_menu, logins
 from km.config import load as load_config
 from km.config import resolve_config_path
+from km.errors import report_error as _error
 from km.manifest import manifest_path
 from km.project import resolve_project
-
-
-def _error(msg: str) -> int:
-    sys.stderr.write(f"error: {msg}\n")
-    return 1
 
 
 def run(args: argparse.Namespace, **menu_io) -> int:

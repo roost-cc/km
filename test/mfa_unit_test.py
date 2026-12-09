@@ -208,6 +208,10 @@ def test_a_nested_manifest_is_a_login_by_its_path(project: Path, capsys) -> None
             "`login.mfa` must be a string (read through `$ref: #/secrets/k`)",
         ),
         (_login("{url: u, mfa: '!!not-base32!!'}"), "not valid base32"),
+        (
+            _login("{url: u, mfa: x, passkey: {rp_id: '!!not-base32!!'}}"),
+            "`login.passkey` is missing credential_id, user_handle, private_key",
+        ),
     ],
 )
 def test_bad_manifest_exits_one(project: Path, capsys, body: str, fragment: str) -> None:

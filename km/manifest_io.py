@@ -10,7 +10,7 @@ expanded (F-177 D8).
 
 :func:`effective_login` reads a manifest's ``login:`` through the
 loader, every ``$ref`` in it followed, into the mapping ``km login``,
-``km mfa`` and the interactive producer read (F-56 D2, F-177 D9);
+``km mfa``, ``km key`` and the interactive producer read (F-56 D2, F-177 D9);
 :func:`login_errors` is its schema check.
 
 The write side (:func:`write_secrets`) writes through
@@ -38,8 +38,13 @@ from km.errors import describe_error
 _NO_EXPAND_KEYS = frozenset({"secrets", "login", "notes"})
 
 # The keys a ``login:`` may hold: what the login verbs use. ``command``
-# is a list of strings; every other key is a string.
-LOGIN_KEYS = frozenset({"url", "command", "id", "password", "mfa"})
+# is a list of strings, ``passkey`` a mapping of :data:`PASSKEY_KEYS`;
+# every other key is a string.
+LOGIN_KEYS = frozenset({"url", "command", "id", "password", "mfa", "passkey"})
+
+# The keys of ``login.passkey`` (``km key``, :mod:`km.security_key`), in
+# the order km writes them; each value is a non-empty string.
+PASSKEY_KEYS = ("rp_id", "credential_id", "user_handle", "private_key")
 
 # The retired keys of ``login:``, each with the form that replaces it
 # (F-177 D1, D9).
@@ -127,10 +132,11 @@ def login_errors(file: refs.File, skip: Iterable[str] = ()) -> list[str]:
     :func:`load_manifest`.
 
     ``login:`` is a mapping of some of ``url``, ``command``, ``id``,
-    ``password`` and ``mfa``, read through ``file``'s loader: ``login:``
-    itself and each value may be a ``$ref``. ``command`` is a non-empty
-    list of strings (the program and its arguments); each other value is
-    a string. Any value may be null for a value not set yet (a secret
+    ``password``, ``mfa`` and ``passkey``, read through ``file``'s loader:
+    ``login:`` itself and each value may be a ``$ref``. ``command`` is a
+    non-empty list of strings (the program and its arguments); ``passkey``
+    is a mapping of exactly :data:`PASSKEY_KEYS`, each a non-empty string;
+    each other value is a string. Any value may be null for a value not set yet (a secret
     before its first rotation), and a null value counts as absent. A
     login gives exactly one of ``url`` and ``command``. The retired keys
     ``from``, ``id_secret`` and ``password_secret``, and the retired
@@ -181,9 +187,11 @@ def _resolve_login(file: refs.File, skip: Iterable[str] = ()) -> tuple[list[str]
             f"`login:` has unknown key(s) {', '.join(unknown)} "
             f"(allowed: {', '.join(sorted(LOGIN_KEYS))}; other fields go in `notes:`)"
         )
-    for key in sorted((LOGIN_KEYS - {"command"}) & set(login)):
+    for key in sorted((LOGIN_KEYS - {"command", "passkey"}) & set(login)):
         if login[key] is not None and not isinstance(login[key], str):
             errors.append(f"`login.{key}` must be a string" + _through(written, key))
+    if login.get("passkey") is not None:
+        errors.extend(e + _through(written, "passkey") for e in _passkey_errors(login["passkey"]))
     command = login.get("command")
     if command is not None and not (
         isinstance(command, list) and command and all(isinstance(a, str) for a in command)
@@ -194,6 +202,28 @@ def _resolve_login(file: refs.File, skip: Iterable[str] = ()) -> tuple[list[str]
     if (login.get("url") is None) == (command is None):
         errors.append("`login:` needs exactly one of `url` and `command`")
     return errors, login
+
+
+def _passkey_errors(passkey: Any) -> list[str]:
+    """The schema errors of a non-null ``login.passkey``, naming keys only."""
+    if not isinstance(passkey, Mapping):
+        return [f"`login.passkey` must be a mapping of {', '.join(PASSKEY_KEYS)}"]
+    errors = []
+    missing = [k for k in PASSKEY_KEYS if k not in passkey]
+    if missing:
+        errors.append(f"`login.passkey` is missing {', '.join(missing)}")
+    unknown = sorted(str(k) for k in passkey if k not in PASSKEY_KEYS)
+    if unknown:
+        errors.append(
+            f"`login.passkey` has unknown key(s) {', '.join(unknown)} "
+            f"(allowed: {', '.join(PASSKEY_KEYS)})"
+        )
+    errors.extend(
+        f"`login.passkey.{k}` must be a non-empty string"
+        for k in PASSKEY_KEYS
+        if k in passkey and not (isinstance(passkey[k], str) and passkey[k].strip())
+    )
+    return errors
 
 
 def effective_login(file: refs.File) -> dict | None:
