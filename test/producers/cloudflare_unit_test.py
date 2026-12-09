@@ -25,6 +25,7 @@ from km.producers.contract import (
     ProduceContext,
     ProducerContractError,
     Secret,
+    group_entries,
 )
 
 ADMIN = "cf-admin-token-AAA"
@@ -555,7 +556,7 @@ def test_a_declaration_parses_to_its_dataclasses() -> None:
         ),
         [],
     )
-    assert Cloudflare.group_problems({"token": DECLARATION}) == []
+    assert Cloudflare.group_problems({"token": DECLARATION, "secrets": ["api_token"]}) == []
 
 
 def _policy(i: int, **kw) -> dict:
@@ -627,9 +628,54 @@ def _policy(i: int, **kw) -> dict:
     ],
 )
 def test_each_declaration_problem_names_its_key_path(token, problems: list[str]) -> None:
-    group = {"producer": "cloudflare"} if token is None else {"token": token}
+    group = {"producer": "cloudflare", "secrets": ["api_token"]}
+    if token is not None:
+        group["token"] = token
     assert parse_declaration(group) == (None, problems)
     assert Cloudflare.group_problems(group) == problems
+
+
+@pytest.mark.parametrize(
+    ("secrets", "token", "problems"),
+    [
+        (["api_token"], DECLARATION, []),
+        ([{"name": "api_token"}], DECLARATION, []),
+        ([], DECLARATION, ["secrets: must declare exactly one secret (the token); got 0"]),
+        (
+            ["api_token", "other"],
+            DECLARATION,
+            ["secrets: must declare exactly one secret (the token); got 2"],
+        ),
+        (["api_token"], {"name": "t"}, ["token.policies: must be a non-empty list"]),
+        (
+            ["api_token", {"name": "other"}],
+            None,
+            [
+                "secrets: must declare exactly one secret (the token); got 2",
+                "token: required (the token's name and policies)",
+            ],
+        ),
+    ],
+)
+@pytest.mark.parametrize("run", ["produce", "check"])
+def test_group_problems_reports_every_refusal_of_produce_and_check(
+    httpx_mock: HTTPXMock, secrets: list, token: object, problems: list[str], run: str
+) -> None:
+    """F-207 A8: `km validate --schema-only` reports, through
+    `group_problems`, every group that `produce` and `check` refuse before
+    any call, and no other group."""
+    group: dict = {"producer": "cloudflare", "secrets": secrets}
+    if token is not None:
+        group["token"] = token
+    assert Cloudflare.group_problems(group) == problems
+    if not problems:
+        return
+    ctx = ProduceContext(manifest={}, current_secrets={"api_token": OLD}, group=group)
+    entries = group_entries(group, group_name="token", manifest_path=Path("/m.yaml"))
+    with pytest.raises(ProducerContractError) as ei:
+        getattr(Cloudflare(CONFIG), run)(entries, ctx)
+    assert problems[0] in str(ei.value)
+    assert httpx_mock.get_requests() == []
 
 
 # --- token_body (F-207 D2) ---

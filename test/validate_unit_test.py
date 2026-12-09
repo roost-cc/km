@@ -1677,6 +1677,10 @@ def test_validate_accepts_a_token_declaration_with_no_http_call(
             ("            zones: [roost.cc]\n", ""),
             "group 'ioc': token.policies[1].zones: required for kind 'zone'",
         ),
+        (
+            ("        - name: api_token\n", "        - name: api_token\n        - name: other\n"),
+            "group 'ioc': secrets: must declare exactly one secret (the token); got 2",
+        ),
     ],
 )
 def test_validate_reports_a_bad_token_declaration_as_a_schema_error(

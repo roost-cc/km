@@ -19,7 +19,8 @@ a ``zone`` policy, ``zones`` (zone names). :func:`parse_declaration`
 reads it, and :meth:`Cloudflare.group_problems` gives its problems to
 `km validate`'s schema gate.
 
-The rotation group declares exactly one secret, the token. Its current
+The rotation group declares exactly one secret, the token, and
+:meth:`Cloudflare.group_problems` reports a group that does not. Its current
 value in the manifest's ``secrets:``, if it has one, is the token that the
 rotation replaces. :meth:`Cloudflare.produce` runs these steps, in order
 (F-207 D3), with calls on ``/accounts/<account_id>``:
@@ -79,6 +80,7 @@ from km.producers.contract import (
     Producer,
     ProducerContractError,
     Secret,
+    group_secrets,
 )
 
 _WHO = "cloudflare producer"
@@ -428,6 +430,14 @@ def _differences(token: Any, resolved: _Resolved, account_id: str) -> list[str]:
     return lines
 
 
+def _one_secret(count: int) -> list[str]:
+    """The problem of a group with ``count`` secrets: it declares exactly
+    one, the token."""
+    if count == 1:
+        return []
+    return [f"secrets: must declare exactly one secret (the token); got {count}"]
+
+
 class Cloudflare(Producer):
     def __init__(self, config: Mapping[str, Any]) -> None:
         super().__init__(config)
@@ -437,8 +447,9 @@ class Cloudflare(Producer):
 
     @classmethod
     def group_problems(cls, group: Mapping[str, Any]) -> list[str]:
-        """The problems of the group's token declaration (F-207 D1)."""
-        return parse_declaration(group)[1]
+        """The problems of the group's secrets and token declaration
+        (F-207 D1): every refusal of :meth:`_start`, with no call."""
+        return [*_one_secret(len(group_secrets(group))), *parse_declaration(group)[1]]
 
     def _start(
         self, entries: list[ManifestEntry], ctx: ProduceContext
@@ -447,11 +458,9 @@ class Cloudflare(Producer):
         current value (None when empty); ProducerContractError, before any
         call, for any other number of entries or a declaration with a
         problem."""
-        if len(entries) != 1:
-            raise ProducerContractError(
-                f"{_WHO}: the rotation group must declare exactly one secret (the token); "
-                f"got {len(entries)}"
-            )
+        problems = _one_secret(len(entries))
+        if problems:
+            raise ProducerContractError(f"{_WHO}: the rotation group's {problems[0]}")
         entry = entries[0]
         declaration, problems = parse_declaration(ctx.group)
         if declaration is None:
