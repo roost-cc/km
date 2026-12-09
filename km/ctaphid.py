@@ -30,6 +30,7 @@ BROADCAST = 0xFFFFFFFF
 _INIT_DATA = PACKET_SIZE - 7  # channel (4), command (1), length (2)
 _CONT_DATA = PACKET_SIZE - 5  # channel (4), sequence (1)
 MAX_MESSAGE = _INIT_DATA + 128 * _CONT_DATA  # 7609 bytes
+_NONCE_SIZE = 8  # the INIT request is its nonce
 _PROTOCOL_VERSION = 2
 _DEVICE_VERSION = (0, 0, 1)
 _CAPABILITIES = CAPABILITY.CBOR | CAPABILITY.NMSG
@@ -62,12 +63,16 @@ class _Partial:
 class Framer:
     """CTAPHID on ``transport``. One request is in progress at a time: from
     the moment :meth:`receive` returns a ``CBOR`` request until :meth:`send`
-    answers it, a new request from any channel gets ``ERR_CHANNEL_BUSY``."""
+    answers it, a new request from any channel gets ``ERR_CHANNEL_BUSY``.
+    A packet on a channel that no broadcast ``INIT`` gave out gets
+    ``ERR_INVALID_CHANNEL``, and an ``INIT`` whose nonce is not 8 bytes gets
+    ``ERR_INVALID_LENGTH``."""
 
     def __init__(self, transport: Transport) -> None:
         self._transport = transport
         self._partial: _Partial | None = None
         self._active: int | None = None
+        self._channels: set[int] = set()  # the channels a broadcast INIT gave out
         self._next_cid = 1
 
     def receive(self, timeout: float) -> Request | None:
@@ -108,18 +113,25 @@ class Framer:
 
     def _packet(self, packet: bytes) -> Request | None:
         (cid,) = struct.unpack_from(">I", packet)
-        if packet[4] & TYPE_INIT:
-            cmd = packet[4] & ~TYPE_INIT
+        is_init = bool(packet[4] & TYPE_INIT)
+        cmd = packet[4] & ~TYPE_INIT
+        # Only an INIT may use the broadcast channel; every other packet
+        # needs a channel that a broadcast INIT gave out.
+        broadcast_init = is_init and cmd == CTAPHID.INIT and cid == BROADCAST
+        if cid not in self._channels and not broadcast_init:
+            self.send_error(cid, CtapError.ERR.INVALID_CHANNEL)
+            return None
+        if is_init:
             (length,) = struct.unpack_from(">H", packet, 5)
             return self._init_packet(cid, cmd, length, packet[7:])
         return self._continuation(cid, packet[4], packet[5:])
 
     def _init_packet(self, cid: int, cmd: int, length: int, data: bytes) -> Request | None:
         if cmd == CTAPHID.INIT:
-            self._init(cid, data[:8])
-            return None
-        if cid in (0, BROADCAST):
-            self.send_error(cid, CtapError.ERR.INVALID_CHANNEL)
+            if length != _NONCE_SIZE:
+                self.send_error(cid, CtapError.ERR.INVALID_LENGTH)
+                return None
+            self._init(cid, data[:_NONCE_SIZE])
             return None
         if cmd == CTAPHID.CANCEL:
             return Request(cid, cmd, b"") if cid == self._active else None
@@ -173,6 +185,7 @@ class Framer:
         if cid == BROADCAST:
             new_cid = self._next_cid
             self._next_cid += 1
+            self._channels.add(new_cid)
         else:
             new_cid = cid
             if self._partial is not None and self._partial.cid == cid:

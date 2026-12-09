@@ -177,6 +177,52 @@ def test_a_request_on_a_reserved_channel_gets_invalid_channel(cid: int) -> None:
     assert raw.replies() == [(cid, CTAPHID.ERROR, bytes([ERR.INVALID_CHANNEL]))]
 
 
+_UNALLOCATED = 42
+_B = ctaphid.BROADCAST
+
+
+@pytest.mark.parametrize(
+    ("packet", "reply_cid", "code"),
+    [
+        (lambda cid: _init_packet(_UNALLOCATED, CTAPHID.PING, 1, b"x"), _UNALLOCATED, "channel"),
+        (lambda cid: _init_packet(_UNALLOCATED, CTAPHID.CBOR, 1, b"\4"), _UNALLOCATED, "channel"),
+        (lambda cid: _init_packet(_UNALLOCATED, CTAPHID.CANCEL, 0), _UNALLOCATED, "channel"),
+        (
+            lambda cid: _init_packet(_UNALLOCATED, CTAPHID.INIT, 8, b"n" * 8),
+            _UNALLOCATED,
+            "channel",
+        ),
+        (lambda cid: _cont_packet(_UNALLOCATED, 0, b"x"), _UNALLOCATED, "channel"),
+        (lambda cid: _init_packet(_B, CTAPHID.INIT, 0), _B, "length"),
+        (lambda cid: _init_packet(_B, CTAPHID.INIT, 7, b"n" * 7), _B, "length"),
+        (lambda cid: _init_packet(_B, CTAPHID.INIT, 9, b"n" * 9), _B, "length"),
+        (lambda cid: _init_packet(cid, CTAPHID.INIT, 0), None, "length"),
+    ],
+    ids=[
+        "PING on an unallocated channel",
+        "CBOR on an unallocated channel",
+        "CANCEL on an unallocated channel",
+        "INIT on an unallocated channel",
+        "continuation on an unallocated channel",
+        "broadcast INIT without a nonce",
+        "broadcast INIT with a short nonce",
+        "broadcast INIT with a long nonce",
+        "channel INIT without a nonce",
+    ],
+)
+def test_framer_rejects_unallocated_channel_and_invalid_init_length(
+    packet, reply_cid: int | None, code: str
+) -> None:
+    raw = _Raw()
+    cid = raw.channel()
+    assert cid != _UNALLOCATED
+    assert raw.send(packet(cid)) is None
+    error = ERR.INVALID_CHANNEL if code == "channel" else ERR.INVALID_LENGTH
+    assert raw.replies() == [(reply_cid or cid, CTAPHID.ERROR, bytes([error]))]
+    # A rejected broadcast INIT gives out no channel.
+    assert _UNALLOCATED not in raw.framer._channels and len(raw.framer._channels) == 1
+
+
 def test_keepalive_is_one_packet_with_the_status() -> None:
     raw = _Raw()
     cid = raw.channel()
