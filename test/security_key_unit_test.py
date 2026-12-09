@@ -350,3 +350,34 @@ def test_a_passkey_km_cannot_use_names_the_key_and_not_the_value(
     with pytest.raises(PasskeyError) as err:
         Passkey.from_login(login)
     assert str(err.value) == message
+
+
+@pytest.mark.parametrize("key", ["credential_id", "user_handle"])
+@pytest.mark.parametrize(
+    "value",
+    ["!!!!", "!", "YQ==", "YQ=", "a/b", "a+b", "YR", "Y Q", "é"],
+    ids=[
+        "outside the alphabet",
+        "decodes to no bytes",
+        "padding",
+        "short padding",
+        "standard base64 slash",
+        "standard base64 plus",
+        "non-zero unused bits",
+        "space",
+        "non-ASCII",
+    ],
+)
+def test_passkey_rejects_noncanonical_base64url_fields(key: str, value: str) -> None:
+    login = _passkey().to_login()
+    login[key] = value
+    with pytest.raises(PasskeyError) as err:
+        Passkey.from_login(login)
+    assert str(err.value) == f"`login.passkey.{key}` is not base64url"
+
+
+@pytest.mark.parametrize("key", ["credential_id", "user_handle"])
+def test_passkey_accepts_canonical_base64url_fields(key: str) -> None:
+    login = _passkey().to_login()
+    login[key] = "YQ"  # b"a", unpadded
+    assert getattr(Passkey.from_login(login), key) == b"a"

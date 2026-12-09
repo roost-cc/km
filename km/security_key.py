@@ -68,13 +68,19 @@ class Passkey:
     @classmethod
     def from_login(cls, value: Mapping[str, str]) -> Passkey:
         """The passkey of a ``login.passkey`` that the login schema check
-        passed (four non-empty strings)."""
+        passed (four non-empty strings). ``credential_id`` and
+        ``user_handle`` must be the base64url text, without padding, of
+        non-empty bytes: the text :meth:`to_login` writes for them."""
         decoded = {}
         for key in ("credential_id", "user_handle"):
             try:
                 decoded[key] = websafe_decode(value[key])
             except ValueError:
-                raise PasskeyError(f"`login.passkey.{key}` is not base64url") from None
+                decoded[key] = b""
+            # websafe_decode skips characters outside the alphabet and
+            # accepts padding: only the text it encodes back is canonical.
+            if not decoded[key] or websafe_encode(decoded[key]) != value[key]:
+                raise PasskeyError(f"`login.passkey.{key}` is not base64url")
         try:
             private_key = serialization.load_pem_private_key(
                 value["private_key"].encode("utf-8"), password=None
