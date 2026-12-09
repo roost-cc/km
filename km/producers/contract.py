@@ -72,25 +72,29 @@ class ManifestEntry:
     manifest_path: Path
 
 
+def group_secrets(group: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    """``(name, format)`` of each secret in rotation group ``group``'s
+    ``secrets:`` list. An entry is a name, or a mapping with a ``name``
+    and an optional ``format``; any other entry is left out (`km
+    validate`'s schema gate reports it)."""
+    out: list[tuple[str, Any]] = []
+    for s in group.get("secrets") or []:
+        if isinstance(s, Mapping) and isinstance(s.get("name"), str):
+            out.append((s["name"], s.get("format")))
+        elif isinstance(s, str):
+            out.append((s, None))
+    return out
+
+
 def group_entries(
     group: Mapping[str, Any], *, group_name: str, manifest_path: Path
 ) -> list[ManifestEntry]:
-    """The :class:`ManifestEntry` of each secret in rotation group
-    ``group``'s ``secrets:`` list (F-207 D6). An entry is a name, or a
-    mapping with a ``name`` and an optional ``format``; any other entry is
-    left out (`km validate`'s schema gate reports it)."""
-    out: list[ManifestEntry] = []
-    for s in group.get("secrets") or []:
-        if isinstance(s, Mapping) and isinstance(s.get("name"), str):
-            name, fmt = s["name"], s.get("format")
-        elif isinstance(s, str):
-            name, fmt = s, None
-        else:
-            continue
-        out.append(
-            ManifestEntry(name=name, format=fmt, group_name=group_name, manifest_path=manifest_path)
-        )
-    return out
+    """The :class:`ManifestEntry` of each secret of :func:`group_secrets`
+    (F-207 D6)."""
+    return [
+        ManifestEntry(name=name, format=fmt, group_name=group_name, manifest_path=manifest_path)
+        for name, fmt in group_secrets(group)
+    ]
 
 
 @dataclass(frozen=True)
