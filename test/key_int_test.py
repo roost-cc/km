@@ -109,9 +109,10 @@ def test_register_then_sign_with_the_stored_passkey(project: Path) -> None:
                 "user": {"id": b"user-1", "name": "operator"},
                 "challenge": os.urandom(32),
                 "pubKeyCredParams": [{"type": "public-key", "alg": ES256.ALGORITHM}],
+                # webauthn.io's default register settings
                 "authenticatorSelection": {
-                    "residentKey": "required",
-                    "userVerification": "discouraged",
+                    "residentKey": "preferred",
+                    "userVerification": "preferred",
                 },
             }
         )
@@ -126,7 +127,7 @@ def test_register_then_sign_with_the_stored_passkey(project: Path) -> None:
                 "rpId": SITE,
                 "challenge": os.urandom(32),
                 "allowCredentials": [{"type": "public-key", "id": credential_id}],
-                "userVerification": "discouraged",
+                "userVerification": "preferred",
             }
         )
     [assertion] = selection.get_assertions()

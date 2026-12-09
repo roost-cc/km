@@ -90,13 +90,13 @@ def _verify(assertion, passkey: Passkey) -> None:
     )
 
 
-def test_get_info_offers_up_and_no_uv_or_pin() -> None:
+def test_get_info_offers_up_and_no_rk_uv_or_pin() -> None:
     operator = _Operator()
     with _client(None, operator) as (client, results):
         info = client.get_info()
     assert info.versions == ["FIDO_2_0"]
     assert info.aaguid == Aaguid.NONE
-    assert info.options == {"rk": True, "up": True, "plat": False}
+    assert info.options == {"rk": False, "up": True, "plat": False}
     assert results == [None, None]  # getInfo never counts
 
 
@@ -118,6 +118,40 @@ def test_register_makes_and_stores_a_passkey_then_answers_attestation_none() -> 
     assert operator.asked == [(SITE, "register a new passkey")]
     assert results[-1] == Result(True, f"stored a new passkey for {SITE}")
     assert _passkey_errors(stored.to_login()) == []
+
+
+TOUCH_CHECK_LINE = (
+    "the browser sent a touch check (site .dummy), not a request to register or sign in: "
+    "the site's request needs what km key does not offer, such as user verification or a "
+    "discoverable passkey; nothing stored"
+)
+
+
+@pytest.mark.parametrize("stored", [None, _passkey()], ids=["no passkey", "stored passkey"])
+def test_a_touch_check_answers_without_asking_or_storing(stored: Passkey | None) -> None:
+    # The request of Chromium's GetTouchRequest: site `.dummy`, user id 1, the
+    # SHA-256 of empty client data, ES256 only.
+    operator = _Operator(refusal="never consulted")
+    with _client(stored, operator) as (client, results):
+        attestation = client.make_credential(
+            hashlib.sha256(b"").digest(),
+            {"id": ".dummy"},
+            {"id": b"\x01", "name": "dummy"},
+            ES256_PARAMS,
+        )
+    assert attestation.fmt == "none"
+    assert attestation.auth_data.rp_id_hash == hashlib.sha256(b".dummy").digest()
+    assert attestation.auth_data.flags == FLAG.UP | FLAG.AT
+    assert operator.asked == [] and operator.stored == []
+    assert results[-1] == Result(False, TOUCH_CHECK_LINE)
+
+
+def test_register_with_option_rk_still_stores_the_passkey() -> None:
+    operator = _Operator()
+    with _client(None, operator) as (client, results):
+        _register(client, options={"rk": True})
+    assert [p.rp_id for p in operator.stored] == [SITE]
+    assert results[-1] == Result(True, f"stored a new passkey for {SITE}")
 
 
 _MC_BODY = {

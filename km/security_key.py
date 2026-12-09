@@ -5,7 +5,9 @@ one login, or makes that passkey. It does no I/O of its own: the caller
 gives it a ``confirm`` callback that asks the operator, and ``store`` and
 ``check_store`` callbacks that write the passkey to the manifest. It
 reports user presence (UP) and never user verification (UV), offers no PIN,
-and keeps the signature counter at 0, so signing never writes.
+and keeps the signature counter at 0, so signing never writes. It reports no
+discoverable passkeys (``rk: false``) and answers Chrome's touch check without
+storing (:data:`_TOUCH_CHECK_RP_ID`).
 
 :class:`Passkey` is ``login.passkey`` (:data:`km.manifest_io.PASSKEY_KEYS`):
 ``credential_id`` and ``user_handle`` are base64url without padding (the
@@ -38,8 +40,22 @@ from km.manifest_io import PASSKEY_KEYS
 ERR = CtapError.ERR
 FLAG = AuthenticatorData.FLAG
 
-# CTAP 2.0 §5.4: versions (1), aaguid (3) and options (4) of getInfo.
-_INFO = {1: ["FIDO_2_0"], 3: bytes(Aaguid.NONE), 4: {"rk": True, "up": True, "plat": False}}
+# CTAP 2.0 §5.4: versions (1), aaguid (3) and options (4) of getInfo. `rk` is
+# false so that Chrome sends km a request it can serve: for `residentKey:
+# preferred` Chrome asks a security key with `rk: true` for a discoverable
+# passkey, raises the request to `userVerification: required`, and then finds
+# that km, with no UV and no PIN, cannot serve it (Chromium's
+# device/fido/make_credential_request_handler.cc,
+# SpecializeRequestForAuthenticator and IsCandidateAuthenticatorPostTouch).
+# km still accepts `rk: true` and an empty allow list from a client that sends
+# them.
+_INFO = {1: ["FIDO_2_0"], 3: bytes(Aaguid.NONE), 4: {"rk": False, "up": True, "plat": False}}
+
+# The site of Chrome's touch check: a makeCredential that Chrome sends only to
+# collect a touch when it finds that the authenticator cannot serve the site's
+# request (Chromium's device/fido/make_credential_task.cc, GetTouchRequest,
+# kDummyRpID). A site id never starts with a dot, so no site can be it.
+_TOUCH_CHECK_RP_ID = ".dummy"
 
 # The parameter numbers of the requests (CTAP 2.0 §5.1, §5.2).
 _MC_CLIENT_DATA_HASH, _MC_RP, _MC_USER, _MC_PARAMS, _MC_EXCLUDE = 1, 2, 3, 4, 5
@@ -193,6 +209,15 @@ class SecurityKey:
         rp_id = _required(_param(params, _MC_RP, dict), "id", str)
         user_handle = _required(_param(params, _MC_USER, dict), "id", bytes)
         algorithms = _param(params, _MC_PARAMS, list)
+        if rp_id == _TOUCH_CHECK_RP_ID:
+            # Chrome counts a success as the touch; km stores nothing and asks nothing.
+            key = ec.generate_private_key(ec.SECP256R1())
+            return _attestation(rp_id, os.urandom(_CREDENTIAL_ID_BYTES), key), Result(
+                False,
+                "the browser sent a touch check (site .dummy), not a request to register or "
+                "sign in: the site's request needs what km key does not offer, such as user "
+                "verification or a discoverable passkey; nothing stored",
+            )
         if _wants_uv(params, _MC_OPTIONS, _MC_PIN_AUTH):
             return _uv_required(rp_id)
         if not any(
@@ -224,13 +249,7 @@ class SecurityKey:
             return _error(ERR.OPERATION_DENIED), Result(
                 False, f"cannot store the passkey: {describe_error(err)}"
             )
-        credential = AttestedCredentialData.create(
-            bytes(Aaguid.NONE),
-            passkey.credential_id,
-            ES256.from_cryptography_key(private_key.public_key()),
-        )
-        auth_data = AuthenticatorData.create(_rp_id_hash(rp_id), FLAG.UP | FLAG.AT, 0, credential)
-        return _ok({1: "none", 2: auth_data, 3: {}}), Result(
+        return _attestation(rp_id, passkey.credential_id, private_key), Result(
             True, f"stored a new passkey for {rp_id}{replaces}"
         )
 
@@ -328,6 +347,18 @@ def _names(descriptors: list, credential_id: bytes) -> bool:
 
 def _rp_id_hash(rp_id: str) -> bytes:
     return hashlib.sha256(rp_id.encode("utf-8")).digest()
+
+
+def _attestation(
+    rp_id: str, credential_id: bytes, private_key: ec.EllipticCurvePrivateKey
+) -> bytes:
+    """The makeCredential response for a new key: attestation `none`, flags
+    UP and AT, counter 0."""
+    credential = AttestedCredentialData.create(
+        bytes(Aaguid.NONE), credential_id, ES256.from_cryptography_key(private_key.public_key())
+    )
+    auth_data = AuthenticatorData.create(_rp_id_hash(rp_id), FLAG.UP | FLAG.AT, 0, credential)
+    return _ok({1: "none", 2: auth_data, 3: {}})
 
 
 def _ok(response: Mapping) -> bytes:

@@ -609,6 +609,18 @@ question. The signature counter is always 0, so a sign-in never writes
 to the manifest. km offers no PIN and no user verification: a site that
 requires one is refused, and km says so.
 
+km reports that it keeps no discoverable passkeys (the getInfo option
+`rk: false`), though it still answers a sign-in that names no
+credential. For a site that prefers a discoverable passkey, Chrome asks
+a key that reports one for it and then requires user verification,
+which km does not offer. With `rk: false`, Chrome sends km an ordinary
+register instead. In Chrome, km still cannot serve a site that requires
+a discoverable passkey or user verification, or a sign-in without a
+username. For those, Chrome sends a touch check: a register for the
+site `.dummy` that only collects a touch. km answers it at once without
+a question, stores nothing, prints that it was a touch check, and
+exits 1. Chrome then says that the device cannot be used with the site.
+
 km waits for an approved request for `key.timeout_seconds` (see
 [Projects](#projects)) from when it creates the device, or for
 `--timeout SECONDS`. Then it answers a request that waits for approval
