@@ -88,6 +88,7 @@ from km import refs
 from km._envexpand import expand as _expand_env_vars
 from km._envexpand import undefined as _undefined_env_vars
 from km.errors import describe_error
+from km.errors import report_error as _error
 from km.manifest import manifest_files
 from km.refs import CONFIG_FILENAME
 
@@ -282,9 +283,7 @@ class LoadedConfig:
             raise SystemExit(2)
         if name not in self.targets:
             declared = ", ".join(sorted([*self.targets, *self.unresolved])) or "(none)"
-            sys.stderr.write(
-                f"error: unknown target {name!r}; {self.path.name} declares: {declared}\n"
-            )
+            _error(f"unknown target {name!r}; {self.path.name} declares: {declared}")
             raise SystemExit(2)
         return self.targets[name]
 
@@ -325,17 +324,17 @@ class LoadedConfig:
         unknown = [e for e in envs if e not in self.environments]
         if unknown:
             declared = ", ".join(self.environments) or "(none)"
-            sys.stderr.write(
-                f"error: unknown environment(s) {', '.join(unknown)}; "
-                f"{self.path.name} declares: {declared}\n"
+            _error(
+                f"unknown environment(s) {', '.join(unknown)}; "
+                f"{self.path.name} declares: {declared}"
             )
             raise SystemExit(2)
         not_accepted = [e for e in envs if e not in accepted]
         if not_accepted:
-            sys.stderr.write(
-                f"error: target {target!r} accepts no destination for "
+            _error(
+                f"target {target!r} accepts no destination for "
                 f"environment(s) {', '.join(not_accepted)} "
-                f"(accepted: {', '.join(e for e in self.environments if e in accepted)})\n"
+                f"(accepted: {', '.join(e for e in self.environments if e in accepted)})"
             )
             raise SystemExit(2)
         out: list[str] = []
