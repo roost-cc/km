@@ -366,6 +366,26 @@ def test_a_write_to_an_empty_file_creates_the_mapping(tmp_path: Path, text: str)
     assert loader.file("m.yaml").read("/secrets/project_id") == "P1"
 
 
+# Strings that YAML 1.2 (the writer, ruamel) leaves plain and YAML 1.1
+# (the reader, PyYAML) reads as a boolean or a sexagesimal number.
+_AMBIGUOUS = ["yes", "Yes", "YES", "on", "On", "no", "No", "off", "OFF", "12:30", "1:00:00"]
+
+
+@pytest.mark.parametrize("value", _AMBIGUOUS)
+def test_a_written_string_reads_back_as_the_same_string(tmp_path: Path, value: str) -> None:
+    loader = _files(tmp_path, {"m.yaml": "kept: yes\n"})
+    loader.file("m.yaml").write(
+        {"/secrets/a": value, "/login/passkey": {"user_handle": value}, "/list": [value]}
+    )
+    data = yaml.safe_load((tmp_path / "m.yaml").read_text())
+    assert data["secrets"]["a"] == value
+    assert data["login"]["passkey"]["user_handle"] == value
+    assert data["list"] == [value]
+    assert Loader(tmp_path).file("m.yaml").read("/secrets/a") == value
+    # A node the write does not change stays as written.
+    assert data["kept"] is True
+
+
 def test_a_read_after_a_write_sees_the_new_value(tmp_path: Path) -> None:
     loader = _files(tmp_path, {"m.yaml": _MANIFEST})
     f = loader.file("m.yaml")

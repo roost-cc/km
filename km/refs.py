@@ -49,6 +49,7 @@ import yaml
 from jsonpointer import JsonPointer, JsonPointerException
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
+from ruamel.yaml.scalarstring import SingleQuotedScalarString
 
 from km import fileio
 from km.errors import describe_error, load_yaml
@@ -278,6 +279,22 @@ def _round_trip_yaml() -> YAML:
     # easier to diff than wrapped ones.
     rt.width = 4096
     return rt
+
+
+def _as_written(value: Any) -> Any:
+    """``value`` with each string that km's reader (PyYAML's
+    ``SafeLoader``, a YAML 1.1 reader) would not read back as a string,
+    such as ``yes``, ``off`` or ``12:30``, single-quoted. The writer
+    (ruamel, YAML 1.2) leaves those plain. Mappings and lists are walked;
+    their keys are left as they are."""
+    if isinstance(value, str):
+        tag = yaml.SafeLoader("").resolve(yaml.ScalarNode, value, (True, False))
+        return SingleQuotedScalarString(value) if tag != "tag:yaml.org,2002:str" else value
+    if isinstance(value, Mapping):
+        return {k: _as_written(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_as_written(v) for v in value]
+    return value
 
 
 class Loader:
@@ -745,7 +762,7 @@ class File:
             return
         key, _ = self._lookup(container, parts, pointer)
         if value is not DELETE:
-            container[key] = value
+            container[key] = _as_written(value)
         elif isinstance(container, list):
             del container[key]
         else:
