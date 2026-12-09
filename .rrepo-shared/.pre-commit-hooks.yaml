@@ -48,12 +48,57 @@
   stages: [pre-commit]
   minimum_pre_commit_version: 3.2.0
 
+# `types_or` is the list of registered file types: the only files the fixers
+# may change. Any other file is never touched, even if it looks like text:
+# with `types: [file]` the hook appended a newline to a NUL-free binary, a
+# git-crypt key (F-98 R9).
 - id: file-hygiene
   name: file hygiene (shared-config)
-  description: Trailing whitespace, end-of-file, merge-conflict, YAML/JSON validity, and large-file checks.
+  description: Trailing whitespace, end-of-file, merge-conflict, and YAML/JSON validity checks.
   entry: bin/run-file-hygiene
   language: script
-  types: [file]
+  types_or:
+    [
+      javascript,
+      jsx,
+      ts,
+      tsx,
+      json,
+      markdown,
+      html,
+      python,
+      pyi,
+      shell,
+      xml,
+      svg,
+      plain-text,
+      css,
+      scss,
+      yaml,
+      toml,
+      dockerfile,
+      gitignore,
+      gitattributes,
+      editorconfig,
+      prettierignore,
+      dotenv,
+      gitmodules,
+    ]
+  stages: [pre-commit]
+  minimum_pre_commit_version: 3.2.0
+
+# Every staged file: refuse one over 500 kB unless the same path is already
+# over 500 kB at HEAD (an existing large file may change; a new or newly large
+# one may not). With no HEAD, every file over 500 kB is refused.
+- id: large-files
+  name: large files (shared-config)
+  description: Refuse a new file over 500 kB, or a file that grows over 500 kB.
+  entry: bin/run-file-hygiene --size-only
+  language: script
+  pass_filenames: false
+  # The hook lists the staged files itself, so it must run even when every
+  # staged path is excluded by the consumer's filters, like gitleaks (S-1555).
+  always_run: true
   stages: [pre-commit]
   minimum_pre_commit_version: 3.2.0
 

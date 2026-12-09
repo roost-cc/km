@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Generic file hygiene checks for the shared-config `file-hygiene` hook.
+"""Generic file checks for the shared-config `file-hygiene` and `large-files` hooks.
 
-Applied to every file pre-commit passes in:
-  - large-file check (> --max-kb, default 500) — all files
-  - trailing whitespace — text files (auto-fixed; Markdown keeps two-space
-    hard line breaks)
-  - exactly one newline at end of file — text files (auto-fixed)
-  - leftover merge-conflict markers — text files
+`file-hygiene` (the default) runs on the registered file types only (the hook's
+`types_or:` in .pre-commit-hooks.yaml). Each file that holds no NUL byte gets:
+  - trailing whitespace (auto-fixed; Markdown keeps two-space hard line breaks)
+  - exactly one newline at end of file (auto-fixed)
+  - leftover merge-conflict markers
   - YAML syntax — *.yaml / *.yml (requires PyYAML)
   - JSON syntax — *.json
+
+`large-files` (`--size-only`) lists the staged files itself and checks every
+regular one, so a repo's top-level `exclude:` cannot skip it. It refuses a file
+over --max-kb (default 500) unless the same path is already over the limit at
+HEAD. With no HEAD, every file over the limit is refused.
 
 Exit code is non-zero when any problem is found, including problems that were
 auto-fixed (pre-commit convention: a fixing hook fails so the user re-stages).
@@ -19,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 
 MARKDOWN_EXTS = {".md", ".markdown"}
@@ -33,10 +38,40 @@ def is_binary(data: bytes) -> bool:
     return b"\0" in data[:8192]
 
 
+def head_size_kb(path: str) -> float | None:
+    """The size of `path` at HEAD in kB, or None when HEAD has no such file (or no HEAD).
+
+    git's stderr is discarded, not decoded: it holds the file name, which need not be UTF-8.
+    """
+    result = subprocess.run(
+        ["git", "cat-file", "-s", f"HEAD:{path}"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+    return int(result.stdout) / 1024 if result.returncode == 0 else None
+
+
+def staged_files() -> list[str]:
+    """Every staged path that is a regular file: no deletion, symlink or submodule.
+
+    `-z` keeps each name as git stores it; os.fsdecode keeps a non-UTF-8 name intact.
+    """
+    result = subprocess.run(
+        ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=d"], stdout=subprocess.PIPE, check=True
+    )
+    paths = [os.fsdecode(name) for name in result.stdout.split(b"\0") if name]
+    return [path for path in paths if os.path.isfile(path) and not os.path.islink(path)]
+
+
 def check_large(path: str, max_kb: int, problems: list[str]) -> None:
     size_kb = os.path.getsize(path) / 1024
-    if size_kb > max_kb:
-        problems.append(f"{path}: file is {size_kb:.0f} kB, larger than the {max_kb} kB limit")
+    if size_kb <= max_kb:
+        return
+    head_kb = head_size_kb(path)
+    if head_kb is not None and head_kb > max_kb:
+        return
+    problems.append(
+        f"{path}: file is {size_kb:.0f} kB, larger than the {max_kb} kB limit "
+        "(only a file already over the limit at HEAD may change)"
+    )
 
 
 def fix_trailing_whitespace(path: str, data: bytes, problems: list[str]) -> bytes:
@@ -100,8 +135,7 @@ def check_json(path: str, data: bytes, problems: list[str]) -> None:
         problems.append(f"{path}: invalid JSON: {exc}")
 
 
-def process(path: str, max_kb: int, problems: list[str]) -> None:
-    check_large(path, max_kb, problems)
+def process(path: str, problems: list[str]) -> None:
     with open(path, "rb") as fh:
         data = fh.read()
     if is_binary(data):
@@ -124,13 +158,22 @@ def process(path: str, max_kb: int, problems: list[str]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-kb", type=int, default=500, help="large-file limit in kB (default: 500)")
-    parser.add_argument("filenames", nargs="*", help="files to check (provided by pre-commit)")
+    parser.add_argument(
+        "--size-only", action="store_true", help="check only the size of every staged file (the large-files hook)"
+    )
+    parser.add_argument("filenames", nargs="*", help="files to check (provided by pre-commit; not with --size-only)")
     args = parser.parse_args(argv)
 
     problems: list[str] = []
-    for path in args.filenames:
-        process(path, args.max_kb, problems)
+    if args.size_only:
+        for path in staged_files():
+            check_large(path, args.max_kb, problems)
+    else:
+        for path in args.filenames:
+            process(path, problems)
 
+    # A file name need not be UTF-8: write its original bytes back, whatever the locale.
+    sys.stdout.reconfigure(errors="surrogateescape")
     for problem in problems:
         print(problem)
     return 1 if problems else 0
