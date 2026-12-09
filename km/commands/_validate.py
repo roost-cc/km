@@ -41,7 +41,9 @@ to no target). Three gates, run in order:
    what the group declares. Its lines go in ``producer_problems``; a
    producer that fails to load or a ``check`` that raises is a reach
    error, and a ``$ref`` km cannot read in its producer entry is a
-   ``warn:`` line that skips the check. km builds no producer whose
+   ``warn:`` line that skips the check. A group whose check did not run
+   for one of these reasons goes in ``producers_unchecked``, so the
+   ``producers`` section does not say ``ok``. km builds no producer whose
    class does not override ``check``.
 
 The system is **valid** iff all three pass; a ``store_only`` row fails
@@ -148,6 +150,16 @@ class ProducerProblemRow:
 
 
 @dataclass
+class UncheckedRow:
+    """A rotation group whose producer's ``check`` did not run: the
+    producer failed to load or its ``check`` raised (a reach error), or
+    km skipped the check with a ``warn:`` line."""
+
+    slug: str  # the manifest's slug
+    group_name: str
+
+
+@dataclass
 class ValidateResult:
     project_name: str
     project_dir: Path
@@ -163,6 +175,8 @@ class ValidateResult:
     # publisher and producer reach failures
     publication_errors: list[str] = field(default_factory=list)
     producer_problems: list[ProducerProblemRow] = field(default_factory=list)
+    # groups whose check did not run; a reach error or a `warn:` line says why
+    producers_unchecked: list[UncheckedRow] = field(default_factory=list)
 
     @property
     def valid(self) -> bool:
@@ -573,14 +587,16 @@ def _check_producers(
     has a ``$ref`` km cannot read, the context's ``login`` is None and the
     check still runs: the schema gate has warned about the ``$ref``.
 
-    Returns ``(problems, reach_errors)``. A producer that fails to load or
-    a ``check`` that raises is a reach error, as a publisher's
+    Returns ``(problems, reach_errors, unchecked)``. A producer that fails
+    to load or a ``check`` that raises is a reach error, as a publisher's
     ``collect()`` is. A :class:`km.refs.RefUnavailable` from loading the
     producer is a ``warn:`` line naming the group, and its check is
-    skipped (F-180 D2, F-178 D10).
+    skipped (F-180 D2, F-178 D10). ``unchecked`` names each group whose
+    check did not run for one of these reasons.
     """
     problems: list[ProducerProblemRow] = []
     reach_errors: list[str] = []
+    unchecked: list[UncheckedRow] = []
     for slug, (fp, parsed) in parsed_per_file.items():
         rel = fp.relative_to(project.dir).as_posix()
         current_secrets = manifest_secrets(parsed)
@@ -602,12 +618,14 @@ def _check_producers(
                 )
             except refs.RefUnavailable as err:
                 _warn(f"{where}: check skipped: {describe_error(err)}")
+                unchecked.append(UncheckedRow(slug, gname))
                 continue
             except Exception as err:  # noqa: BLE001
                 reach_errors.append(f"{where}: check failed — {describe_error(err)}")
+                unchecked.append(UncheckedRow(slug, gname))
                 continue
             problems.extend(ProducerProblemRow(slug, gname, p) for p in found)
-    return problems, reach_errors
+    return problems, reach_errors, unchecked
 
 
 def _readable_login(cfg: LoadedConfig, fp: Path) -> Mapping[str, Any] | None:
@@ -698,10 +716,15 @@ def _render_human(result: ValidateResult, *, verbose: bool) -> str:
     lines.append("")
 
     # producer checks (F-207 A8, D5)
-    if result.producer_problems:
-        lines.append(f"producers    {len(result.producer_problems)} problem(s)")
-        for p in result.producer_problems:
-            lines.append(f"  {p.slug} :: group {p.group_name!r}: {p.problem}")
+    if result.producer_problems or result.producers_unchecked:
+        if result.producer_problems:
+            lines.append(f"producers    {len(result.producer_problems)} problem(s)")
+            for p in result.producer_problems:
+                lines.append(f"  {p.slug} :: group {p.group_name!r}: {p.problem}")
+        if result.producers_unchecked:
+            lines.append(f"producers    {len(result.producers_unchecked)} not checked")
+            for u in result.producers_unchecked:
+                lines.append(f"  {u.slug} :: group {u.group_name!r}")
     else:
         lines.append("producers    ok")
     lines.append("")
@@ -792,6 +815,9 @@ def _render_json(result: ValidateResult) -> str:
         "producer_problems": [
             {"manifest": p.slug, "group": p.group_name, "problem": p.problem}
             for p in result.producer_problems
+        ],
+        "producers_unchecked": [
+            {"manifest": u.slug, "group": u.group_name} for u in result.producers_unchecked
         ],
     }
     return json.dumps(payload, indent=2, default=str)
@@ -952,9 +978,10 @@ def run(args: argparse.Namespace) -> int:
             result.store_only.extend(store_only)
             result.publication_errors.extend(reach)
 
-            problems, reach = _check_producers(parsed_per_file, project, cfg)
+            problems, reach, unchecked = _check_producers(parsed_per_file, project, cfg)
             result.producer_problems.extend(problems)
             result.publication_errors.extend(reach)
+            result.producers_unchecked.extend(unchecked)
     finally:
         close_all(loaded)
     return _report(result, args)

@@ -887,10 +887,12 @@ no store-only (the rendered file is the store).
 A producer that fails to load, or a `check` that raises, is a reach
 error (exit `2`), as a publisher's read is. If the producer's entry in
 `config.yaml` has a `$ref` into a project km cannot read, km prints a
-`warn:` line that names the group and skips its check.
+`warn:` line that names the group and skips its check. In each of these
+cases, the `producers` section lists the group as not checked
+(`producers_unchecked` in `--json`), and does not say `ok`.
 
 Pass `--json` for machine-readable output (`{schema, freshness,
-publication, producer_problems, valid}`, with `publication.store_only`
+publication, producer_problems, producers_unchecked, valid}`, with `publication.store_only`
 rows); `--verbose` adds the `manifest=… store=…`
 value pair on `differs` rows; `--schema-only` skips freshness,
 publication and the producer checks, and builds no producer (useful in pre-commit hooks where we don't want network

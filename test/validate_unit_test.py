@@ -1938,7 +1938,41 @@ def test_validate_warns_and_skips_the_check_of_an_unreadable_producer_entry(
         "warn: manifests/checked.yaml: group 'keys': producer 'checking': check skipped: "
         "RefUnavailable: "
     ) in err
-    assert "producers    ok" in out
+    assert "producers    1 not checked\n  checked :: group 'keys'\n" in out
+    assert "producers    ok" not in out
+
+
+@pytest.mark.parametrize(
+    ("entry", "rc"),
+    [
+        pytest.param("        mode: raise\n", 2, id="check-raises"),
+        pytest.param("        mode: none\n        account: $KM_TEST_UNSET\n", 2, id="load-fails"),
+        pytest.param(
+            f"        mode: problem\n        api_token: {{$ref: '{_OTHER}admin.yaml#/t'}}\n",
+            0,
+            id="ref-unavailable-skip",
+        ),
+    ],
+)
+@pytest.mark.parametrize("as_json", [False, True], ids=["human", "json"])
+def test_validate_reports_a_check_that_did_not_run_as_not_checked(
+    tmp_path: Path, monkeypatch, capsys, entry: str, rc: int, as_json: bool
+) -> None:
+    """F-207 D5: every path on which a check does not run lists the group
+    as not checked, and the `producers` section never says `ok`."""
+    import json
+
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
+    got, _ = _validate_checked(tmp_path, monkeypatch, entry, as_json=as_json)
+    out, err = capsys.readouterr()
+    assert got == rc, out + err
+    if as_json:
+        payload = json.loads(out)
+        assert payload["producer_problems"] == []
+        assert payload["producers_unchecked"] == [{"manifest": "checked", "group": "keys"}]
+    else:
+        assert "producers    1 not checked\n  checked :: group 'keys'\n" in out
+        assert "producers    ok" not in out
 
 
 def test_validate_runs_the_check_when_the_login_ref_is_unreadable(
