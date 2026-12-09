@@ -109,7 +109,9 @@ class TokenDeclaration:
 
 _TOKEN_KEYS = ("name", "policies")
 _POLICY_KEYS = ("kind", "permissions", "zones")
-_KINDS = ("account", "zone")
+# The scope of a policy kind's permission groups and resources (F-207 D2).
+_SCOPES = {"account": "com.cloudflare.api.account", "zone": "com.cloudflare.api.account.zone"}
+_KINDS = tuple(_SCOPES)
 _NAME_MAX = 120  # Cloudflare's limit on a token's name
 
 
@@ -209,10 +211,6 @@ def _request(
     )
     sys.stderr.write(f"cloudflare: {method} {label} -> ok\n")
     return result
-
-
-# The scope of a policy kind's permission groups and resources (F-207 D2).
-_SCOPES = {"account": "com.cloudflare.api.account", "zone": "com.cloudflare.api.account.zone"}
 
 
 def _scopes(group: Mapping[str, Any]) -> list[Any]:
