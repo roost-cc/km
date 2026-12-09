@@ -1,5 +1,6 @@
 .venv/
 reports/
+.coverage
 logs/
 __pycache__/
 *.pyc
