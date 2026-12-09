@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import hashlib
 import io
+import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -361,6 +362,24 @@ def test_a_device_km_cannot_open_names_the_readme_section(
         "error: DeviceError: cannot open /dev/uhid (PermissionError: [Errno 13] Permission "
         "denied: '/dev/uhid'); see the \"Security key\" section of km's README\n"
     )
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [("hidtools", "hidtools.uhid", "hidtools.util"), ("hidtools.uhid",), ("hidtools.util",)],
+    ids=["not installed", "hidtools.uhid", "hidtools.util"],
+)
+def test_key_without_hidtools_names_security_key_setup(
+    config: LoadedConfig, capsys, monkeypatch: pytest.MonkeyPatch, missing: tuple[str, ...]
+) -> None:
+    for name in missing:
+        monkeypatch.setitem(sys.modules, name, None)  # its import fails
+    monkeypatch.delitem(sys.modules, "km.uhid_device", raising=False)
+    _manifest(config, f"service: site\nlogin:\n  url: https://{SITE}/\n")
+    assert _key.run(_args(), keys=_Keys) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: DeviceError: cannot import hid-tools (ModuleNotFoundError: ")
+    assert err.endswith('); see the "Security key" section of km\'s README\n')
 
 
 def test_help_shows_the_timeout_option(capsys) -> None:

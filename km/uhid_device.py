@@ -19,11 +19,27 @@ import time
 from collections.abc import Iterator
 
 from fido2.hid.base import FIDO_USAGE, FIDO_USAGE_PAGE
-from hidtools.uhid import UHIDDevice
-from hidtools.util import BusType
 
 from km.ctaphid import PACKET_SIZE
 from km.errors import describe_error
+
+SETUP_HINT = 'see the "Security key" section of km\'s README'
+
+
+class DeviceError(OSError):
+    """``/dev/uhid`` cannot be opened, the device cannot be made, or
+    ``hid-tools`` cannot be imported. The message names the README's
+    "Security key" section."""
+
+
+# hid-tools installs only on Linux (pyproject.toml): without it, importing
+# this module raises DeviceError, which ``km key`` reports like a closed
+# ``/dev/uhid``.
+try:
+    from hidtools.uhid import UHIDDevice
+    from hidtools.util import BusType
+except ImportError as err:
+    raise DeviceError(f"cannot import hid-tools ({describe_error(err)}); {SETUP_HINT}") from None
 
 NAME = "km security key"
 # The pid.codes test vendor and product ids.
@@ -51,13 +67,6 @@ _REPORT_DESCRIPTOR = bytes(
         0xC0,  # End Collection
     ]
 )  # fmt: skip
-
-SETUP_HINT = 'see the "Security key" section of km\'s README'
-
-
-class DeviceError(OSError):
-    """``/dev/uhid`` cannot be opened, or the device cannot be made. The
-    message names the README's "Security key" section."""
 
 
 class _SecurityKeyDevice(UHIDDevice):
