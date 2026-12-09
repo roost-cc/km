@@ -155,6 +155,49 @@ def test_init_on_a_channel_drops_its_message_in_parts() -> None:
     assert raw.replies() == []
 
 
+@pytest.mark.parametrize(
+    ("event", "cancels"),
+    [("INIT on its channel", True), ("INIT on another channel", False), ("CBOR again", False)],
+)
+def test_init_during_approval_cannot_answer_a_replacement_request(
+    event: str, cancels: bool
+) -> None:
+    """While the caller waits on a request (an approval), no event lets a
+    second request on that channel through before the caller's reply, and
+    the caller's reply reaches the host only for a request still open."""
+    raw = _Raw()
+    first, second = raw.channel(), raw.channel()
+    assert raw.send(_init_packet(first, CTAPHID.CBOR, 3, b"old")) is not None
+    packet = {
+        "INIT on its channel": _init_packet(first, CTAPHID.INIT, 8, b"n" * 8),
+        "INIT on another channel": _init_packet(second, CTAPHID.INIT, 8, b"n" * 8),
+        "CBOR again": _init_packet(first, CTAPHID.CBOR, 3, b"new"),
+    }[event]
+    got = raw.send(packet)
+    assert got == (ctaphid.Request(first, CTAPHID.CANCEL, b"") if cancels else None)
+    raw.replies()
+    # The replacement request waits until the caller answers the old one.
+    assert raw.send(_init_packet(first, CTAPHID.CBOR, 3, b"new")) is None
+    assert raw.replies() == [(first, CTAPHID.ERROR, bytes([ERR.CHANNEL_BUSY]))]
+    raw.framer.send(first, CTAPHID.CBOR, b"\x2d")  # the old request's answer
+    assert raw.replies() == ([] if cancels else [(first, CTAPHID.CBOR, b"\x2d")])
+    assert raw.send(_init_packet(first, CTAPHID.CBOR, 3, b"new")) == ctaphid.Request(
+        first, CTAPHID.CBOR, b"new"
+    )
+
+
+def test_init_after_a_cancel_is_answered_does_not_cancel_again() -> None:
+    raw = _Raw()
+    cid = raw.channel()
+    raw.send(_init_packet(cid, CTAPHID.CBOR, 3, b"old"))
+    assert raw.send(_init_packet(cid, CTAPHID.CANCEL, 0)) == ctaphid.Request(
+        cid, CTAPHID.CANCEL, b""
+    )
+    raw.framer.send(cid, CTAPHID.CBOR, b"\x2d")
+    assert raw.replies() == [(cid, CTAPHID.CBOR, b"\x2d")]
+    assert raw.send(_init_packet(cid, CTAPHID.INIT, 8, b"n" * 8)) is None
+
+
 @pytest.mark.parametrize("cmd", [CTAPHID.MSG, CTAPHID.WINK, CTAPHID.LOCK, CTAPHID.VENDOR_FIRST])
 def test_other_commands_get_invalid_cmd(cmd: int) -> None:
     raw = _Raw()

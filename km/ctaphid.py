@@ -64,6 +64,7 @@ class Framer:
     """CTAPHID on ``transport``. One request is in progress at a time: from
     the moment :meth:`receive` returns a ``CBOR`` request until :meth:`send`
     answers it, a new request from any channel gets ``ERR_CHANNEL_BUSY``.
+    An ``INIT`` on that request's channel reaches the caller as a ``CANCEL``.
     A packet on a channel that no broadcast ``INIT`` gave out gets
     ``ERR_INVALID_CHANNEL``, and an ``INIT`` whose nonce is not 8 bytes gets
     ``ERR_INVALID_LENGTH``."""
@@ -72,6 +73,7 @@ class Framer:
         self._transport = transport
         self._partial: _Partial | None = None
         self._active: int | None = None
+        self._reset = False  # an INIT reset the request in progress
         self._channels: set[int] = set()  # the channels a broadcast INIT gave out
         self._next_cid = 1
 
@@ -90,9 +92,13 @@ class Framer:
 
     def send(self, cid: int, cmd: int, data: bytes) -> None:
         """Send ``data`` as command ``cmd`` on channel ``cid``, split into
-        packets. A reply on the channel in progress ends its request."""
-        if cid == self._active:
+        packets. A ``CBOR`` reply on the channel in progress ends its
+        request; if an ``INIT`` reset that request, the reply is not sent."""
+        if cmd == CTAPHID.CBOR and cid == self._active:
             self._active = None
+            if self._reset:
+                self._reset = False
+                return
         header = struct.pack(">IBH", cid, TYPE_INIT | cmd, len(data))
         chunk, rest = data[:_INIT_DATA], data[_INIT_DATA:]
         self._write(header + chunk)
@@ -131,8 +137,7 @@ class Framer:
             if length != _NONCE_SIZE:
                 self.send_error(cid, CtapError.ERR.INVALID_LENGTH)
                 return None
-            self._init(cid, data[:_NONCE_SIZE])
-            return None
+            return self._init(cid, data[:_NONCE_SIZE])
         if cmd == CTAPHID.CANCEL:
             return Request(cid, cmd, b"") if cid == self._active else None
         partial = self._partial
@@ -179,9 +184,12 @@ class Framer:
         self._active = cid
         return Request(cid, cmd, data)
 
-    def _init(self, cid: int, nonce: bytes) -> None:
+    def _init(self, cid: int, nonce: bytes) -> Request | None:
         """Answer ``INIT``: on the broadcast channel, with a new channel id;
-        on a channel, by dropping that channel's message in parts."""
+        on a channel, by dropping that channel's message in parts. On the
+        channel of the request in progress, it also resets that request:
+        the caller gets a ``CANCEL``, the channel stays busy until the
+        caller's reply, and :meth:`send` drops that reply."""
         if cid == BROADCAST:
             new_cid = self._next_cid
             self._next_cid += 1
@@ -190,9 +198,11 @@ class Framer:
             new_cid = cid
             if self._partial is not None and self._partial.cid == cid:
                 self._partial = None
-        if self._active == cid:
-            self._active = None
         reply = nonce + struct.pack(
             ">IB3BB", new_cid, _PROTOCOL_VERSION, *_DEVICE_VERSION, _CAPABILITIES
         )
         self.send(cid, CTAPHID.INIT, reply)
+        if cid == self._active and not self._reset:
+            self._reset = True
+            return Request(cid, CTAPHID.CANCEL, b"")
+        return None
