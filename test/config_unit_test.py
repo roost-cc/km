@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from km.config import Destination, MappingFile, load
+from km.config import Destination, Directories, MappingFile, load
 from km.refs import RefError, RefUnavailable
 
 SCHEMA = "schema: 2\n"
@@ -417,6 +417,67 @@ def test_select_envs(tmp_path, monkeypatch, capsys) -> None:
 def test_a_config_of_only_its_schema_has_no_targets(tmp_path) -> None:
     cfg = _load(tmp_path, "")
     assert cfg.environments == [] and cfg.targets == {} and cfg.producer_entries == []
+
+
+_DIRECTORIES = "`directories:` must be a mapping of directory name → project-relative path"
+_DIRECTORY = "`directories.manifests` must be a non-empty string"
+_ENVIRONMENTS = "`environments:` must be a list of non-empty strings"
+_TARGETS = (
+    "`targets:` must be a mapping of target name → `{manifests: [<slug>…], destinations: [...]}`"
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("directories:\n", _DIRECTORIES),
+        ("directories: ~\n", _DIRECTORIES),
+        ("directories:\n  # manifests: m\n", _DIRECTORIES),
+        ("directories:\n  manifests:\n", _DIRECTORY),
+        ("directories: {manifests: ~}\n", _DIRECTORY),
+        ("environments:\n", _ENVIRONMENTS),
+        ("environments: ~\n", _ENVIRONMENTS),
+        ("targets:\n", _TARGETS),
+        ("targets: ~\n", _TARGETS),
+    ],
+)
+def test_a_present_null_section_fails_the_load(tmp_path, capsys, body, message) -> None:
+    """A present null is an error, as for `key:` and `projects:`; only an
+    absent key takes the default (S-2052)."""
+    with pytest.raises(SystemExit) as e:
+        _load(tmp_path, body)
+    assert e.value.code == 2
+    assert capsys.readouterr().err == f"config {tmp_path / 'config.yaml'}: {message}\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "directories: {unknown: ~}\n",
+        "directories: {unknown: x}\n",
+        "unknown: ~\n",
+        "unknown: x\n",
+    ],
+)
+def test_unknown_directory_null_rule(tmp_path, body) -> None:
+    """The null rule covers the five known `directories.<key>` and the
+    known top-level keys, not a key that km does not know: `unknown: ~`
+    loads as `unknown: x` does."""
+    cfg = _load(tmp_path, body)
+    assert cfg.directories == Directories()
+
+
+def test_an_absent_directory_key_takes_its_conventional_name(tmp_path) -> None:
+    cfg = _load(tmp_path, "directories: {runbooks: docs/runbooks}\n")
+    assert (cfg.directories.manifests, cfg.directories.runbooks) == ("manifests", "docs/runbooks")
+
+
+def test_a_targets_ref_to_null_fails_the_load(tmp_path, capsys) -> None:
+    (tmp_path / "t.yaml").write_text("none: ~\n")
+    with pytest.raises(SystemExit) as e:
+        _load(tmp_path, "targets: {$ref: 't.yaml#/none'}\n")
+    assert e.value.code == 2
+    assert capsys.readouterr().err == f"config {tmp_path / 'config.yaml'}: {_TARGETS}\n"
 
 
 # ---------- key: (S-1146) ----------

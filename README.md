@@ -189,6 +189,14 @@ approves. km has no built-in value: `km key` fails without it, unless
 `--timeout SECONDS` gives one for the run. No other command reads it.
 `km init` writes `timeout_seconds: 120`.
 
+Leave out a key to take its default. A present null fails the load with
+exit 2: a key with nothing under it, such as `directories:` with every
+line commented out, or a `~` value. This holds for `directories:`, the
+five `directories.<key>` that km knows (`manifests`, `producers`,
+`publishers`, `runbooks` and `templates`), `environments:`, `targets:`,
+`key:` and `projects:`. The rule does not cover a key that km does not
+know, under `directories:` or at the top level.
+
 Every destination carries its whole configuration: there are no shared
 defaults to inherit. Destinations run in the order listed (the files
 that let a store start come before the store). Each publisher maps an
@@ -322,8 +330,9 @@ After each ensure, publish reads the run's manifests again. A value
 that ensure recorded is published, in the same run, to each destination
 listed before the infisical one (the rendered client file comes before
 the store it reads from). km writes every key under the node, and a
-write never follows a `$ref`, so `km validate` reports a `$ref` at or
-above a key under the node (F-177 D3). Each infisical destination names
+write never follows a `$ref`, so `km validate` reports a `$ref`, or a
+plain key that km reads as another type, at or above a key under the
+node (F-177 D3). Each infisical destination names
 its own node, so one target may publish to two instances.
 
 The target values file (`targets/<target>.yaml`) and the infisical
@@ -609,6 +618,18 @@ question. The signature counter is always 0, so a sign-in never writes
 to the manifest. km offers no PIN and no user verification: a site that
 requires one is refused, and km says so.
 
+km reports that it keeps no discoverable passkeys (the getInfo option
+`rk: false`), though it still answers a sign-in that names no
+credential. For a site that prefers a discoverable passkey, Chrome asks
+a key that reports one for it and then requires user verification,
+which km does not offer. With `rk: false`, Chrome sends km an ordinary
+register instead. In Chrome, km still cannot serve a site that requires
+a discoverable passkey or user verification, or a sign-in without a
+username. For those, Chrome sends a touch check: a register for the
+site `.dummy` that only collects a touch. km answers it at once without
+a question, stores nothing, prints that it was a touch check, and
+exits 1. Chrome then says that the device cannot be used with the site.
+
 km waits for an approved request for `key.timeout_seconds` (see
 [Projects](#projects)) from when it creates the device, or for
 `--timeout SECONDS`. Then it answers a request that waits for approval
@@ -733,6 +754,11 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
 - km writes a file as written and never through a reference. When a
   `$ref` is at or above a node that km would change, km writes nothing
   and the error names the reference.
+
+- km never changes a key that is already in a file. When a key at or
+  above a node that km would change is plain and km reads it as another
+  type (for example `on:`, which km reads as `true`), km writes nothing,
+  and the error names the key and says to quote it.
 
 km stops with an error that names the reference, and never prints a
 value read through one, for: a cycle (the message lists the chain of

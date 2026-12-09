@@ -17,7 +17,9 @@ file holds:
   it with ``schema:``, so it may not be a ``$ref``.
 - ``directories:`` — project-relative paths to ``manifests``,
   ``producers``, ``publishers``, ``runbooks`` and ``templates`` (any
-  omitted key inherits the conventional name). ``accounts``, ``files``
+  omitted key inherits the conventional name; a present null, for the
+  block or one of these five keys, fails the load; the rule does not
+  cover another key). ``accounts``, ``files``
   and ``targets`` are retired and fail the load.
 - ``environments:`` — the application's deployment environments
   (``dev``, ``test``, …), declared once.
@@ -56,6 +58,11 @@ file holds:
   positive integer), is how long ``km key`` waits for an approved request
   (S-1146). km has no built-in value: ``km key`` fails without it.
 
+Each of these top-level keys that is present must hold its value: a
+present null ``directories:``, ``environments:``, ``targets:``, ``key:``
+or ``projects:`` fails the load, and only an absent key takes its
+default. The rule does not cover a top-level key that km does not know.
+
 The old top-level ``publishers:`` and ``producers:`` sections are a load
 error: their contents moved onto destinations.
 
@@ -88,6 +95,7 @@ from km import refs
 from km._envexpand import expand as _expand_env_vars
 from km._envexpand import undefined as _undefined_env_vars
 from km.errors import describe_error
+from km.errors import report_error as _error
 from km.manifest import manifest_files
 from km.refs import CONFIG_FILENAME
 
@@ -282,9 +290,7 @@ class LoadedConfig:
             raise SystemExit(2)
         if name not in self.targets:
             declared = ", ".join(sorted([*self.targets, *self.unresolved])) or "(none)"
-            sys.stderr.write(
-                f"error: unknown target {name!r}; {self.path.name} declares: {declared}\n"
-            )
+            _error(f"unknown target {name!r}; {self.path.name} declares: {declared}")
             raise SystemExit(2)
         return self.targets[name]
 
@@ -325,17 +331,17 @@ class LoadedConfig:
         unknown = [e for e in envs if e not in self.environments]
         if unknown:
             declared = ", ".join(self.environments) or "(none)"
-            sys.stderr.write(
-                f"error: unknown environment(s) {', '.join(unknown)}; "
-                f"{self.path.name} declares: {declared}\n"
+            _error(
+                f"unknown environment(s) {', '.join(unknown)}; "
+                f"{self.path.name} declares: {declared}"
             )
             raise SystemExit(2)
         not_accepted = [e for e in envs if e not in accepted]
         if not_accepted:
-            sys.stderr.write(
-                f"error: target {target!r} accepts no destination for "
+            _error(
+                f"target {target!r} accepts no destination for "
                 f"environment(s) {', '.join(not_accepted)} "
-                f"(accepted: {', '.join(e for e in self.environments if e in accepted)})\n"
+                f"(accepted: {', '.join(e for e in self.environments if e in accepted)})"
             )
             raise SystemExit(2)
         out: list[str] = []
@@ -391,10 +397,10 @@ def load(config_path: str | Path) -> LoadedConfig:
     project_dir = path.parent
 
     raw_targets, producer_entries, unresolved, mapping_problems = _read_targets(
-        raw.get("targets"), file
+        raw.get("targets", {}), file
     )
-    directories = _parse_directories(raw.get("directories"), path)
-    environments = _parse_environments(raw.get("environments"), path)
+    directories = _parse_directories(raw.get("directories", {}), path)
+    environments = _parse_environments(raw.get("environments", []), path)
     key_timeout_seconds = _parse_key(raw, path)
     targets = _parse_targets(
         raw_targets,
@@ -649,29 +655,23 @@ def _read_mapping(name: Any, loader: refs.Loader, listed: list[str]) -> MappingF
 
 
 def _parse_directories(raw: Any, path: Path) -> Directories:
-    if raw is None:
-        return Directories()
     if not isinstance(raw, dict):
-        sys.stderr.write("config.directories must be a mapping\n")
-        raise SystemExit(2)
+        _fail(path, "`directories:` must be a mapping of directory name → project-relative path")
     for key, why in RETIRED_DIRECTORIES.items():
         if key in raw:
             _fail(path, f"`directories.{key}` is retired: {why}; remove it")
     out = Directories()
     for key in DEFAULT_DIRECTORIES:
-        val = raw.get(key)
-        if val is None:
+        if key not in raw:
             continue
+        val = raw[key]
         if not isinstance(val, str) or not val:
-            sys.stderr.write(f"config.directories.{key} must be a non-empty string\n")
-            raise SystemExit(2)
+            _fail(path, f"`directories.{key}` must be a non-empty string")
         setattr(out, key, val)
     return out
 
 
 def _parse_environments(raw: Any, path: Path) -> list[str]:
-    if raw is None:
-        return []
     if not isinstance(raw, list) or not all(isinstance(e, str) and e for e in raw):
         _fail(path, "`environments:` must be a list of non-empty strings")
     if len(set(raw)) != len(raw):
@@ -705,8 +705,6 @@ def _parse_targets(
     project_dir: Path,
     slugs: set[str],
 ) -> dict[str, Target]:
-    if raw is None:
-        return {}
     if not isinstance(raw, dict):
         _fail(path, f"`targets:` must be a mapping of target name → {_TARGET_SHAPE}")
     if raw and not environments:

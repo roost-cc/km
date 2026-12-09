@@ -49,6 +49,7 @@ import yaml
 from jsonpointer import JsonPointer, JsonPointerException
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
+from ruamel.yaml.scalarstring import PlainScalarString, SingleQuotedScalarString
 
 from km import fileio
 from km.errors import describe_error, load_yaml
@@ -74,7 +75,8 @@ GIT_CRYPT_HEADER = b"\0GITCRYPT\0"
 
 
 class RefError(ValueError):
-    """A reference km cannot follow, or a write that would replace one."""
+    """A reference km cannot follow, or a write that would replace one or
+    reach a plain key that km reads as another type."""
 
     @property
     def message(self) -> str:
@@ -278,6 +280,44 @@ def _round_trip_yaml() -> YAML:
     # easier to diff than wrapped ones.
     rt.width = 4096
     return rt
+
+
+def _as_written(value: Any) -> Any:
+    """``value`` with each string that km's reader (PyYAML's
+    ``SafeLoader``, a YAML 1.1 reader) would not read back as a string,
+    such as ``yes``, ``off`` or ``12:30``, single-quoted. The writer
+    (ruamel, YAML 1.2) leaves those plain. Mappings and lists are walked,
+    and a mapping's keys are quoted the same way."""
+    if isinstance(value, str):
+        tag = yaml.SafeLoader("").resolve(yaml.ScalarNode, value, (True, False))
+        return SingleQuotedScalarString(value) if tag != "tag:yaml.org,2002:str" else value
+    if isinstance(value, Mapping):
+        return {_as_written(k): _as_written(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_as_written(v) for v in value]
+    return value
+
+
+def _set(container: Any, key: Any, value: Any) -> None:
+    """Set ``container[key]`` to ``value``. A new mapping key is written as
+    :func:`_as_written` writes it; a key already in the mapping keeps its
+    place and its quotes."""
+    container[key if isinstance(container, list) else _as_written(key)] = value
+
+
+def _misread_key(container: Any, key: Any) -> Any:
+    """The key of ``container`` equal to ``key`` when the file has it plain
+    and km's reader would misread it, such as ``on``; None otherwise. A
+    key that a merge key (``<<:``) brings counts too. ruamel loads a plain
+    key as a ``str``, or as a ``PlainScalarString`` when it has an anchor
+    (``&k on:``) or is an alias of one."""
+    if not isinstance(container, CommentedMap):
+        return None
+    for stored in container:
+        plain = type(stored) in (str, PlainScalarString)
+        if stored == key and plain and _as_written(stored) is not stored:
+            return stored
+    return None
 
 
 class Loader:
@@ -542,9 +582,11 @@ class File:
 
     def check_write(self, pointer: str, written: Any = _UNREAD) -> None:
         """Raise :class:`RefError` when :meth:`write` would refuse to set
-        ``pointer`` now: a ``$ref`` is at the node or on its path.
-        ``written`` is as in :meth:`read_each`. Without it, the file is
-        loaded as :meth:`write` loads it (:meth:`_for_write`), so a load
+        ``pointer`` now: a ``$ref`` is at the node or on its path, or a
+        key on it is plain and km's reader would misread it, such as
+        ``on`` (F-220 D2). ``written`` is as in :meth:`read_each`. With it,
+        km sees no quote style, so only a ``$ref`` is refused. Without
+        it, the file is loaded as :meth:`write` loads it (:meth:`_for_write`), so a load
         that the write refuses, such as a duplicate key, raises its YAML
         error here too. A file of another project is refused as in
         :meth:`write`."""
@@ -659,7 +701,11 @@ class File:
 
         A write never follows a ``$ref``: when one is at a changed node or
         on its path, nothing is written and the :class:`RefError` names
-        it. A later read of this object sees the new values.
+        it. A write never changes a key already in the file: when a key
+        at a changed node or on its path is plain and km's reader would
+        misread it, such as ``on``, nothing is written and the
+        :class:`RefError` says to quote it (F-220 D2). A later read of
+        this object sees the new values.
 
         A file of another project (a foreign loader's) is never written,
         whatever path led to it (F-180 D6.5)."""
@@ -690,7 +736,8 @@ class File:
             )
 
     def _refuse_refs(self, data: Any, parts: tuple[str, ...], pointer: str) -> None:
-        """Refuse a ``$ref`` at the node at ``parts`` of ``data`` or on its path."""
+        """Refuse a ``$ref``, or a plain key that km reads as another type,
+        at the node at ``parts`` of ``data`` or on its path."""
         container = self._container(data, parts, pointer, create=False)
         if container is not None:
             _, node = self._lookup(container, parts, pointer)
@@ -710,6 +757,14 @@ class File:
         mapping does not have; a list index must name an item."""
         part = parts[-1]
         if isinstance(container, Mapping):
+            misread = _misread_key(container, part)
+            if misread is not None:
+                parent = join_pointer(parts[:-1])
+                self._fail(
+                    pointer,
+                    f"the key `{misread}`{f' of `{parent}`' if parent else ''} is plain, and km"
+                    f" reads it as another type; quote it (`'{misread}':`) in the file",
+                )
             return part, container.get(part)
         if not isinstance(container, list):
             self._fail(pointer, f"`{join_pointer(parts[:-1])}` is not a mapping or list")
@@ -723,7 +778,8 @@ class File:
 
     def _container(self, data: Any, parts: tuple[str, ...], pointer: str, *, create: bool) -> Any:
         """The mapping or list that holds the node at ``parts``. Refuses a
-        ``$ref`` on the way. A missing or empty node on the way becomes a
+        ``$ref``, or a plain key that km reads as another type, on the way.
+        A missing or empty node on the way becomes a
         mapping when ``create`` is true, and gives None otherwise."""
         if not parts:
             self._fail(pointer, "a write names a node, not the whole file")
@@ -734,7 +790,8 @@ class File:
             if child is None:
                 if not create:
                     return None
-                child = node[key] = CommentedMap()
+                child = CommentedMap()
+                _set(node, key, child)
             node = child
         self._refuse_ref(node, parts[:-1], pointer)
         return node
@@ -745,7 +802,7 @@ class File:
             return
         key, _ = self._lookup(container, parts, pointer)
         if value is not DELETE:
-            container[key] = value
+            _set(container, key, _as_written(value))
         elif isinstance(container, list):
             del container[key]
         else:

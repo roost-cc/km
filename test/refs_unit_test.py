@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import re
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import pytest
 import yaml
 
 from km import refs
-from km.manifest_io import write_secrets
+from km.manifest_io import check_write_secrets, write_secrets
 from km.refs import DELETE, Loader, RefError, parse_ref
 
 SECRET = "SENTINEL-SECRET-VALUE"
@@ -364,6 +365,215 @@ def test_a_write_to_an_empty_file_creates_the_mapping(tmp_path: Path, text: str)
     loader.file("m.yaml").write({"/secrets/project_id": "P1"})
     assert yaml.safe_load((tmp_path / "m.yaml").read_text()) == {"secrets": {"project_id": "P1"}}
     assert loader.file("m.yaml").read("/secrets/project_id") == "P1"
+
+
+# Strings that YAML 1.2 (the writer, ruamel) leaves plain and YAML 1.1
+# (the reader, PyYAML) reads as a boolean or a sexagesimal number.
+_AMBIGUOUS = ["yes", "Yes", "YES", "on", "On", "no", "No", "off", "OFF", "12:30", "1:00:00"]
+
+
+@pytest.mark.parametrize("value", _AMBIGUOUS)
+def test_a_written_string_reads_back_as_the_same_string(tmp_path: Path, value: str) -> None:
+    loader = _files(tmp_path, {"m.yaml": "kept: yes\n"})
+    loader.file("m.yaml").write(
+        {"/secrets/a": value, "/login/passkey": {"user_handle": value}, "/list": [value]}
+    )
+    data = yaml.safe_load((tmp_path / "m.yaml").read_text())
+    assert data["secrets"]["a"] == value
+    assert data["login"]["passkey"]["user_handle"] == value
+    assert data["list"] == [value]
+    assert Loader(tmp_path).file("m.yaml").read("/secrets/a") == value
+    # A node the write does not change stays as written.
+    assert data["kept"] is True
+
+
+def _write_key_in_value(loader: Loader, key: str) -> None:
+    loader.file("m.yaml").write({"/secrets": {key: "V"}})
+
+
+def _write_new_leaf_key(loader: Loader, key: str) -> None:
+    loader.file("m.yaml").write({f"/secrets/{key}": "V"})
+
+
+def _write_new_path_key(loader: Loader, key: str) -> None:
+    loader.file("m.yaml").write({f"/new/{key}/x": "V"})
+
+
+def _write_through_write_secrets(loader: Loader, key: str) -> None:
+    write_secrets(loader, loader.root / "m.yaml", "g", {key: "V"})
+
+
+_KEY_WRITES = {
+    "key in a written mapping": (_write_key_in_value, "/secrets/{key}"),
+    "new leaf key": (_write_new_leaf_key, "/secrets/{key}"),
+    "new key on the path": (_write_new_path_key, "/new/{key}/x"),
+    "write_secrets": (_write_through_write_secrets, "/secrets/{key}"),
+}
+
+
+@pytest.mark.parametrize("key", _AMBIGUOUS)
+@pytest.mark.parametrize("how", list(_KEY_WRITES))
+def test_written_string_keys_remain_addressable(tmp_path: Path, how: str, key: str) -> None:
+    loader = _files(tmp_path, {"m.yaml": "secrets: {}\nrotation: {groups: {g: {}}}\n"})
+    write, pointer = _KEY_WRITES[how]
+    write(loader, key)
+    assert Loader(tmp_path).file("m.yaml").read(pointer.format(key=key)) == "V"
+    data = yaml.safe_load((tmp_path / "m.yaml").read_text())
+    assert all(isinstance(k, str) for k in data["secrets"])
+
+
+_MERGED = "base: &b\n  inner:\n    url: x\nsecrets:\n  <<: *b\n"
+
+# One row per case: the file before, the write, and the file after. A
+# write changes only the nodes it sets or deletes.
+_LEAVES_AS_WRITTEN = {
+    "set through a merge key": (
+        _MERGED,
+        lambda f: f.write({"/secrets/inner/url": "y"}),
+        "base: &b\n  inner:\n    url: y\nsecrets:\n  <<: *b\n",
+    ),
+    "write_secrets through a merged rotation group": (
+        "base: &b\n  g: {last_rotated: old}\nrotation:\n  groups:\n    <<: *b\n",
+        lambda f: write_secrets(f.loader, f.path, "g", {"a": "V"}, last_rotated="new"),
+        "base: &b\n  g: {last_rotated: new}\nrotation:\n  groups:\n    <<: *b\nsecrets:\n  a: V\n",
+    ),
+    "delete of an absent key through a merge key": (
+        _MERGED,
+        lambda f: f.write({"/secrets/inner/nope": DELETE}),
+        _MERGED,
+    ),
+    "double-quoted key on the path": (
+        'secrets:\n  "123":\n    x: old\n',
+        lambda f: f.write({"/secrets/123/x": "new"}),
+        'secrets:\n  "123":\n    x: new\n',
+    ),
+    "double-quoted leaf key": (
+        'secrets:\n  "yes": old\n',
+        lambda f: f.write({"/secrets/yes": "new"}),
+        'secrets:\n  "yes": new\n',
+    ),
+    "quoted key after a merge key": (
+        "base: &b {a: 1}\nsite:\n  <<: *b\n  first: 1\n  'yes': old\n  last: 2\n",
+        lambda f: f.write({"/site/yes": "V"}),
+        "base: &b {a: 1}\nsite:\n  <<: *b\n  first: 1\n  'yes': V\n  last: 2\n",
+    ),
+    "a set of a mapping, then a pointer in it": (
+        "{}\n",
+        lambda f: f.write({"/a": {"yes": "1"}, "/a/yes": "2"}),
+        "a:\n  'yes': '2'\n",
+    ),
+    "a change of a merge source, then of its referrer": (
+        "base: &b\n  'yes': {a: 1, b: 2}\nsite:\n  <<: *b\n",
+        lambda f: f.write({"/base/yes/a": 9, "/site/yes/c": 3}),
+        "base: &b\n  'yes': {a: 9, b: 2, c: 3}\nsite:\n  <<: *b\n",
+    ),
+    "check_write on written() data": (
+        "secrets:\n  'yes': {x: old}\n",
+        lambda f: f.check_write("/secrets/yes/x", f.written()),
+        "secrets:\n  'yes': {x: old}\n",
+    ),
+    "anchored single-quoted key": (
+        "secrets:\n  &k 'on': old\n",
+        lambda f: f.write({"/secrets/on": "V"}),
+        "secrets:\n  &k 'on': V\n",
+    ),
+    "anchored double-quoted key on the path": (
+        'secrets:\n  &k "on": {x: old}\n',
+        lambda f: f.write({"/secrets/on/x": "V"}),
+        'secrets:\n  &k "on": {x: V}\n',
+    ),
+    "a write that a check refuses": (
+        "secrets:\n  'yes': {x: old}\n",
+        lambda f: f.write({"/secrets/yes/x": "V"}, check=_refuse),
+        "secrets:\n  'yes': {x: old}\n",
+    ),
+}
+
+
+# One row per case: a file with a plain key that PyYAML misreads, and a
+# write or check that reaches it (F-220 D2). km refuses and changes nothing.
+_MISREAD_KEYS = {
+    "set of the key": ("secrets:\n  on: old\n", lambda f: f.write({"/secrets/on": "V"})),
+    "set under the key": ("secrets:\n  on: {x: old}\n", lambda f: f.write({"/secrets/on/x": "V"})),
+    "delete under the key": (
+        "secrets:\n  on: {x: old, y: 1}\n",
+        lambda f: f.write({"/secrets/on/x": DELETE}),
+    ),
+    "key after a merge key": (
+        "base: &b {a: 1}\nsecrets:\n  <<: *b\n  on: old\n",
+        lambda f: f.write({"/secrets/on": "V"}),
+    ),
+    "key in a block that a merge key reuses": (
+        "base: &b\n  on: {x: 1}\nsecrets:\n  <<: *b\n",
+        lambda f: f.write({"/secrets/on/x": 2}),
+    ),
+    "check_write": ("secrets:\n  on: {x: old}\n", lambda f: f.check_write("/secrets/on/x")),
+    "check before a rotation": (
+        "secrets:\n  on: old\n",
+        lambda f: check_write_secrets(f.loader, f.path, "g", ["on"]),
+    ),
+    # ruamel loads an anchored plain key as a PlainScalarString, not a str.
+    "set of an anchored key": ("secrets:\n  &k on: old\n", lambda f: f.write({"/secrets/on": "V"})),
+    "set of an anchored 12:30 key": (
+        "secrets:\n  &k 12:30: old\n",
+        lambda f: f.write({"/secrets/12:30": "V"}),
+        "12:30",
+    ),
+    "set under an anchored key": (
+        "secrets:\n  &k on: {x: old}\n",
+        lambda f: f.write({"/secrets/on/x": "V"}),
+    ),
+    "set of an alias key of an anchored plain value": (
+        "x: &k on\nsecrets:\n  *k : old\n",
+        lambda f: f.write({"/secrets/on": "V"}),
+    ),
+    "anchored key in a block that a merge key reuses": (
+        "base: &b\n  &k on: old\nsecrets:\n  <<: *b\n",
+        lambda f: f.write({"/secrets/on": "V"}),
+    ),
+    "check before a rotation of an anchored key": (
+        "secrets:\n  &k on: old\n",
+        lambda f: check_write_secrets(f.loader, f.path, "g", ["on"]),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_MISREAD_KEYS))
+def test_a_plain_misread_key_is_refused(tmp_path: Path, case: str) -> None:
+    before, call, *named = _MISREAD_KEYS[case]
+    key = re.escape(named[0] if named else "on")
+    loader = _files(tmp_path, {"m.yaml": before})
+    with pytest.raises(
+        RefError, match=rf"the key `{key}` of `/secrets` is plain.*quote it \(`'{key}':`\)"
+    ):
+        call(loader.file("m.yaml"))
+    assert (tmp_path / "m.yaml").read_text() == before
+
+
+def test_a_plain_misread_top_level_key_is_named_alone(tmp_path: Path) -> None:
+    loader = _files(tmp_path, {"m.yaml": "on: {x: old}\n"})
+    with pytest.raises(RefError, match=r"the key `on` is plain"):
+        loader.file("m.yaml").write({"/on/x": "V"})
+
+
+def _refuse(data: object) -> None:
+    """Refuse the write, with the data that the check got as written."""
+    out = io.StringIO()
+    refs._round_trip_yaml().dump(data, out)
+    raise RefError(out.getvalue())
+
+
+@pytest.mark.parametrize("case", list(_LEAVES_AS_WRITTEN))
+def test_a_write_leaves_other_nodes_as_written(tmp_path: Path, case: str) -> None:
+    before, call, after = _LEAVES_AS_WRITTEN[case]
+    loader = _files(tmp_path, {"m.yaml": before})
+    try:
+        call(loader.file("m.yaml"))
+    except RefError as err:
+        # The check gets the data before any change.
+        assert case == "a write that a check refuses"
+        assert str(err) == before
+    assert (tmp_path / "m.yaml").read_text() == after
 
 
 def test_a_read_after_a_write_sees_the_new_value(tmp_path: Path) -> None:
