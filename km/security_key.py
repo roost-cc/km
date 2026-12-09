@@ -209,15 +209,6 @@ class SecurityKey:
         rp_id = _required(_param(params, _MC_RP, dict), "id", str)
         user_handle = _required(_param(params, _MC_USER, dict), "id", bytes)
         algorithms = _param(params, _MC_PARAMS, list)
-        if rp_id == _TOUCH_CHECK_RP_ID:
-            # Chrome counts a success as the touch; km stores nothing and asks nothing.
-            key = ec.generate_private_key(ec.SECP256R1())
-            return _attestation(rp_id, os.urandom(_CREDENTIAL_ID_BYTES), key), Result(
-                False,
-                "the browser sent a touch check (site .dummy), not a request to register or "
-                "sign in: the site's request needs what km key does not offer, such as user "
-                "verification or a discoverable passkey; nothing stored",
-            )
         if _wants_uv(params, _MC_OPTIONS, _MC_PIN_AUTH):
             return _uv_required(rp_id)
         if not any(
@@ -233,6 +224,17 @@ class SecurityKey:
         if old is not None and _names(_optional(params, _MC_EXCLUDE, list), old.credential_id):
             return _error(ERR.CREDENTIAL_EXCLUDED), Result(
                 False, f"{rp_id} already has this login's passkey"
+            )
+        if rp_id == _TOUCH_CHECK_RP_ID:
+            # Checked after every check of the request, so a touch check that
+            # another site would get an error for gets the same error. Chrome
+            # counts a success as the touch; km stores nothing and asks nothing.
+            key = ec.generate_private_key(ec.SECP256R1())
+            return _attestation(rp_id, os.urandom(_CREDENTIAL_ID_BYTES), key), Result(
+                False,
+                "the browser sent a touch check (site .dummy), not a request to register or "
+                "sign in: the site's request needs what km key does not offer, such as user "
+                "verification or a discoverable passkey; nothing stored",
             )
         refusal = self._check_store()
         if refusal is not None:

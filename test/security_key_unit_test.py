@@ -146,6 +146,49 @@ def test_a_touch_check_answers_without_asking_or_storing(stored: Passkey | None)
     assert results[-1] == Result(False, TOUCH_CHECK_LINE)
 
 
+_STORED = _passkey()
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ({4: [{"type": "public-key", "alg": -257}]}, ERR.UNSUPPORTED_ALGORITHM),
+        ({7: {"uv": True}}, ERR.UNSUPPORTED_OPTION),
+        ({8: b"pin"}, ERR.UNSUPPORTED_OPTION),
+        ({7: "invalid"}, ERR.INVALID_CBOR),
+        ({5: [{"type": "public-key", "id": _STORED.credential_id}]}, ERR.CREDENTIAL_EXCLUDED),
+        ({5: "invalid"}, ERR.INVALID_CBOR),
+    ],
+    ids=[
+        "unsupported algorithm",
+        "required UV",
+        "PIN authentication",
+        "malformed options",
+        "matching exclude list",
+        "malformed exclude list",
+    ],
+)
+def test_touch_check_rejects_invalid_requests(change: dict, code: int) -> None:
+    # A touch check gets the error that another site gets for the same request.
+    operator = _Operator(refusal="never consulted")
+    key = SecurityKey(
+        _STORED, confirm=operator.confirm, store=operator.store, check_store=operator.check_store
+    )
+    body = {
+        1: hashlib.sha256(b"").digest(),
+        3: {"id": b"\x01"},
+        4: ES256_PARAMS,
+        **change,
+    }
+    for site in (".dummy", SITE):
+        response, result = key.handle(
+            bytes([Ctap2.CMD.MAKE_CREDENTIAL]) + cbor.encode({**body, 2: {"id": site}})
+        )
+        assert response == bytes([code]), site
+        assert result is not None and not result.ok
+    assert operator.asked == [] and operator.stored == []
+
+
 def test_register_with_option_rk_still_stores_the_passkey() -> None:
     operator = _Operator()
     with _client(None, operator) as (client, results):
