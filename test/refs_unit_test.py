@@ -550,6 +550,12 @@ def test_a_plain_misread_key_is_refused(tmp_path: Path, case: str) -> None:
     assert (tmp_path / "m.yaml").read_text() == before
 
 
+def test_a_plain_misread_top_level_key_is_named_alone(tmp_path: Path) -> None:
+    loader = _files(tmp_path, {"m.yaml": "on: {x: old}\n"})
+    with pytest.raises(RefError, match=r"the key `on` is plain"):
+        loader.file("m.yaml").write({"/on/x": "V"})
+
+
 def _refuse(data: object) -> None:
     """Refuse the write, with the data that the check got as written."""
     out = io.StringIO()

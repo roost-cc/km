@@ -759,10 +759,11 @@ class File:
         if isinstance(container, Mapping):
             misread = _misread_key(container, part)
             if misread is not None:
+                parent = join_pointer(parts[:-1])
                 self._fail(
                     pointer,
-                    f"the key `{misread}` of `{join_pointer(parts[:-1])}` is plain, and km reads"
-                    f" it as another type; quote it (`'{misread}':`) in the file",
+                    f"the key `{misread}`{f' of `{parent}`' if parent else ''} is plain, and km"
+                    f" reads it as another type; quote it (`'{misread}':`) in the file",
                 )
             return part, container.get(part)
         if not isinstance(container, list):
