@@ -815,3 +815,284 @@ def test_token_body_failed_call_names_it(httpx_mock: HTTPXMock) -> None:
         "cloudflare producer: ReplyError: GET /tokens/permission_groups: HTTP 403: "
         "denied for <redacted> and <redacted>"
     )
+
+
+# --- check (F-207 D4) ---
+
+# A declaration with two zones, and the token Cloudflare holds for it:
+# its policies, permission groups and zones in another order, with the
+# keys Cloudflare adds (ids, names, status).
+CHECKED = {
+    "name": "Roost IoC Token",
+    "policies": [
+        ACCOUNT_POLICY,
+        {
+            "kind": "zone",
+            "permissions": ["DNS Read", "DNS Write"],
+            "zones": ["roost.cc", "paraph.cc"],
+        },
+    ],
+}
+ACCOUNT_HELD = {
+    "id": "pol-1",
+    "effect": "allow",
+    "permission_groups": [
+        {"id": "pg-es", "name": "Email Sending Write"},
+        {"id": "pg-tw", "name": "Cloudflare Tunnel Write"},
+        {"id": "pg-tr", "name": "Cloudflare Tunnel Read"},
+    ],
+    "resources": {f"{ACCOUNT_SCOPE}.acc": "*"},
+}
+ZONE_HELD = {
+    "id": "pol-2",
+    "effect": "allow",
+    "permission_groups": [
+        {"id": "pg-dw", "name": "DNS Write"},
+        {"id": "pg-dr", "name": "DNS Read"},
+    ],
+    "resources": {f"{ZONE_SCOPE}.z-paraph": "*", f"{ZONE_SCOPE}.z-roost": "*"},
+}
+HELD = {
+    "id": "old-id",
+    "name": "Roost IoC Token",
+    "status": "active",
+    "issued_on": "2026-12-08T00:00:00Z",
+    "policies": [ZONE_HELD, ACCOUNT_HELD],
+}
+
+ZONE_CALLS = [
+    "GET /zones?name=roost.cc&account.id=acc",
+    "GET /zones?name=paraph.cc&account.id=acc",
+]
+READ_CALL = "GET /accounts/acc/tokens/old-id"
+ACCOUNT_SHOWN = (
+    "allow Cloudflare Tunnel Read, Cloudflare Tunnel Write, Email Sending Write on account acc"
+)
+ZONE_SHOWN = "allow DNS Read, DNS Write on zone paraph.cc, zone roost.cc"
+
+
+def _resolvable(httpx_mock: HTTPXMock) -> None:
+    """The calls that build CHECKED's body."""
+    _groups(httpx_mock)
+    _zone(httpx_mock, "roost.cc", [{"id": "z-roost", "name": "roost.cc"}])
+    _zone(httpx_mock, "paraph.cc", [{"id": "z-paraph", "name": "paraph.cc"}])
+
+
+def _read(httpx_mock: HTTPXMock, **kw) -> None:
+    kw.setdefault("json", _ok(HELD))
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{BASE}/tokens/old-id",
+        match_headers={"Authorization": f"Bearer {ADMIN}"},
+        **kw,
+    )
+
+
+def _check(ctx: ProduceContext | None = None) -> list[str]:
+    """The lines of ``check``; none holds a token."""
+    lines = Cloudflare(CONFIG).check(_entries("api_token"), ctx or _ctx(token=CHECKED))
+    for token in TOKENS:
+        assert all(token not in line for line in lines)
+    return lines
+
+
+def _check_fails(ctx: ProduceContext | None = None) -> str:
+    """The message of the ProducerContractError that ``check`` raises; it
+    holds no token."""
+    with pytest.raises(ProducerContractError) as ei:
+        _check(ctx)
+    text = str(ei.value)
+    for token in TOKENS:
+        assert token not in text
+    return text
+
+
+def test_check_of_a_token_equal_to_its_declaration_in_another_order_has_no_problem(
+    httpx_mock: HTTPXMock,
+) -> None:
+    _resolvable(httpx_mock)
+    _verify(httpx_mock)
+    _read(httpx_mock)
+    assert _check() == []
+    assert _calls(httpx_mock) == [GROUPS_CALL, *ZONE_CALLS, VERIFY_CALL, READ_CALL]
+
+
+def test_check_reads_the_permission_groups_once(httpx_mock: HTTPXMock) -> None:
+    _resolvable(httpx_mock)
+    _verify(httpx_mock)
+    _read(httpx_mock)
+    _check()
+    assert _calls(httpx_mock).count(GROUPS_CALL) == 1
+
+
+@pytest.mark.parametrize(
+    ("held", "lines"),
+    [
+        (
+            {**HELD, "name": "Old IoC Token"},
+            ["name: the token is named 'Old IoC Token'; the declaration says 'Roost IoC Token'"],
+        ),
+        (
+            {**HELD, "policies": [ZONE_HELD]},
+            [f"declared policy the token lacks: {ACCOUNT_SHOWN}"],
+        ),
+        (
+            {
+                **HELD,
+                "policies": [
+                    *HELD["policies"],
+                    {
+                        "effect": "allow",
+                        "permission_groups": [{"id": "pg-dw"}],
+                        "resources": {f"{ZONE_SCOPE}.z-other": "*"},
+                    },
+                ],
+            },
+            ["token policy not declared: allow DNS Write on zone z-other"],
+        ),
+        (
+            {**HELD, "policies": [*HELD["policies"], ACCOUNT_HELD]},
+            [f"token policy not declared: {ACCOUNT_SHOWN}"],
+        ),
+        (
+            {
+                **HELD,
+                "policies": [
+                    ACCOUNT_HELD,
+                    {**ZONE_HELD, "permission_groups": [{"id": "pg-dr", "name": "DNS Read"}]},
+                ],
+            },
+            [
+                f"declared policy the token lacks: {ZONE_SHOWN}",
+                "token policy not declared: allow DNS Read on zone paraph.cc, zone roost.cc",
+            ],
+        ),
+        (
+            {
+                **HELD,
+                "policies": [
+                    ACCOUNT_HELD,
+                    {**ZONE_HELD, "resources": {f"{ZONE_SCOPE}.z-roost": "*"}},
+                ],
+            },
+            [
+                f"declared policy the token lacks: {ZONE_SHOWN}",
+                "token policy not declared: allow DNS Read, DNS Write on zone roost.cc",
+            ],
+        ),
+        (
+            {**HELD, "policies": [ACCOUNT_HELD, {**ZONE_HELD, "effect": "deny"}]},
+            [
+                f"declared policy the token lacks: {ZONE_SHOWN}",
+                "token policy not declared: deny DNS Read, DNS Write on zone paraph.cc, "
+                "zone roost.cc",
+            ],
+        ),
+        (
+            {**HELD, "condition": {"request_ip": {"in": ["192.0.2.0/24"]}}},
+            [
+                "condition: the token has one, and the declaration has none: "
+                '{"request_ip": {"in": ["192.0.2.0/24"]}}'
+            ],
+        ),
+    ],
+    ids=[
+        "name",
+        "lacks-a-policy",
+        "undeclared-zone",
+        "a-repeated-policy",
+        "lacks-a-permission",
+        "lacks-a-zone",
+        "deny",
+        "condition",
+    ],
+)
+def test_check_reports_each_difference_on_one_line(
+    httpx_mock: HTTPXMock, held: dict, lines: list[str]
+) -> None:
+    _resolvable(httpx_mock)
+    _verify(httpx_mock)
+    _read(httpx_mock, json=_ok(held))
+    assert _check() == lines
+
+
+@pytest.mark.parametrize("current", [None, ""])
+def test_check_of_an_empty_secret_is_no_token(httpx_mock: HTTPXMock, current) -> None:
+    _resolvable(httpx_mock)
+    assert _check(_ctx(current=current, token=CHECKED)) == ["no token"]
+    assert _calls(httpx_mock) == [GROUPS_CALL, *ZONE_CALLS]
+
+
+@pytest.mark.parametrize(
+    ("verify", "why"),
+    [
+        (
+            {"status_code": 401, "json": _fail(f"Invalid API Token {OLD}")},
+            "ReplyError: GET /tokens/verify: HTTP 401: Invalid API Token <redacted>",
+        ),
+        (
+            {"json": _ok({"id": "old-id", "status": "expired"})},
+            "GET /tokens/verify: status 'expired'",
+        ),
+    ],
+    ids=["401", "expired"],
+)
+def test_check_of_a_token_verify_does_not_accept_is_one_line_and_no_further_call(
+    httpx_mock: HTTPXMock, verify: dict, why: str
+) -> None:
+    _resolvable(httpx_mock)
+    _verify(httpx_mock, **verify)
+    assert _check() == [f"the current token is not an active account token of acc ({why})"]
+    assert _calls(httpx_mock) == [GROUPS_CALL, *ZONE_CALLS, VERIFY_CALL]
+
+
+def test_check_raises_on_a_transport_error_of_verify(httpx_mock: HTTPXMock) -> None:
+    _resolvable(httpx_mock)
+    httpx_mock.add_exception(
+        httpx.ConnectError(f"refused for {OLD} and {ADMIN}"), url=f"{BASE}/tokens/verify"
+    )
+    assert _check_fails() == (
+        "cloudflare producer: RuntimeError: GET /tokens/verify: ConnectError: "
+        "refused for <redacted> and <redacted>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("read", "message"),
+    [
+        (
+            {"status_code": 403, "json": _fail(f"no access for {ADMIN} or {OLD}")},
+            "cloudflare producer: ReplyError: GET /tokens/old-id: HTTP 403: "
+            "no access for <redacted> or <redacted>",
+        ),
+        ({"json": _ok(None)}, "cloudflare producer: GET /tokens/<id>: the reply is not a token"),
+    ],
+    ids=["403", "not-a-token"],
+)
+def test_check_raises_on_a_failed_token_read(
+    httpx_mock: HTTPXMock, read: dict, message: str
+) -> None:
+    _resolvable(httpx_mock)
+    _verify(httpx_mock)
+    _read(httpx_mock, **read)
+    assert _check_fails() == message
+
+
+def test_check_raises_on_a_timeout_of_the_token_read(httpx_mock: HTTPXMock) -> None:
+    _resolvable(httpx_mock)
+    _verify(httpx_mock)
+    httpx_mock.add_exception(
+        httpx.ReadTimeout(f"timed out for {ADMIN}"), url=f"{BASE}/tokens/old-id"
+    )
+    assert _check_fails() == (
+        "cloudflare producer: RuntimeError: GET /tokens/old-id: ReadTimeout: "
+        "timed out for <redacted>"
+    )
+
+
+def test_check_of_a_malformed_declaration_makes_no_call(httpx_mock: HTTPXMock) -> None:
+    assert _check_fails(_ctx(token={"name": "t"})) == (
+        "cloudflare producer: the rotation group's token declaration: "
+        "token.policies: must be a non-empty list"
+    )
+    assert httpx_mock.get_requests() == []

@@ -46,21 +46,40 @@ rotation replaces. :meth:`Cloudflare.produce` runs these steps, in order
    ``error:`` line names the old token's id and says that it may still be
    valid, and the new value is still returned.
 
+:meth:`Cloudflare.check` (`km validate`'s publication gate, F-207 D4)
+builds the same body, then reports each difference between it and the
+current token, one line each. With no current value, the line is
+``no token``. If verify does not say the token is ``active``, one line
+says so and no other call follows. Otherwise ``GET /tokens/<id>`` with
+the admin token reads the token, and km compares its name, its policies
+as a multiset of (effect, the set of permission group ids, resources),
+and its condition. A line names permissions by name and zones by their
+declared names. A call that fails raises.
+
 No message or line holds a token.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import json
 import sys
-from collections.abc import Collection, Mapping
+from collections import Counter
+from collections.abc import Collection, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
 from km import cloudflare
 from km.errors import describe_error
-from km.producers.contract import Producer, ProducerContractError, Secret
+from km.producers.contract import (
+    ManifestEntry,
+    ProduceContext,
+    Producer,
+    ProducerContractError,
+    Secret,
+)
 
 _WHO = "cloudflare producer"
 
@@ -246,6 +265,17 @@ def _call(
         ) from None
 
 
+@dataclass(frozen=True)
+class _Resolved:
+    """A token's request body (F-207 D2), and the names of the ids in it:
+    each permission group id of the permission-groups reply, and each
+    declared zone's id."""
+
+    body: dict[str, Any]
+    permission_names: dict[str, str]
+    zone_names: dict[str, str]
+
+
 def token_body(
     declaration: TokenDeclaration,
     client: cloudflare.Client,
@@ -259,6 +289,16 @@ def token_body(
     maps each zone name to its id. ProducerContractError for a permission
     or a zone that does not resolve, or a call that fails; no message holds
     a token or any of ``hidden``."""
+    return _resolve(declaration, client, account_id, hidden).body
+
+
+def _resolve(
+    declaration: TokenDeclaration,
+    client: cloudflare.Client,
+    account_id: str,
+    hidden: Collection[str],
+) -> _Resolved:
+    """:func:`token_body`, with the names of the ids the body holds."""
     reply = _call(client, "GET", "/tokens/permission_groups", hidden)
     groups = [g for g in reply if isinstance(g, Mapping)] if isinstance(reply, list) else []
     zone_ids: dict[str, str] = {}
@@ -280,7 +320,15 @@ def token_body(
                 "resources": resources,
             }
         )
-    return {"name": declaration.name, "policies": policies}
+    return _Resolved(
+        body={"name": declaration.name, "policies": policies},
+        permission_names={
+            g["id"]: g["name"]
+            for g in groups
+            if isinstance(g.get("id"), str) and isinstance(g.get("name"), str)
+        },
+        zone_names={zone_id: zone for zone, zone_id in zone_ids.items()},
+    )
 
 
 def _zone_id(client: cloudflare.Client, zone: str, account_id: str, hidden: Collection[str]) -> str:
@@ -300,6 +348,85 @@ def _zone_id(client: cloudflare.Client, zone: str, account_id: str, hidden: Coll
     return zone_id
 
 
+def _show_resources(resources: Any, zone_names: Mapping[str, str], account_id: str) -> str:
+    """A policy's ``resources`` for a line: ``account <id>`` for the
+    account, ``zone <name>`` for a zone (its declared name, or its id when
+    the declaration does not name it), and JSON for anything else."""
+    if not isinstance(resources, Mapping) or not resources:
+        return json.dumps(resources)
+    zone = f"{_SCOPES['zone']}."
+    shown = []
+    for key, value in resources.items():
+        if value == "*" and key == f"{_SCOPES['account']}.{account_id}":
+            shown.append(f"account {account_id}")
+        elif value == "*" and isinstance(key, str) and key.startswith(zone):
+            zone_id = key.removeprefix(zone)
+            shown.append(f"zone {zone_names.get(zone_id, zone_id)}")
+        else:
+            shown.append(json.dumps({key: value}, sort_keys=True))
+    return ", ".join(sorted(shown))
+
+
+def _policy(policy: Any, resolved: _Resolved, account_id: str) -> tuple[tuple, str]:
+    """A policy as what the comparison counts (F-207 D4: its effect, the
+    set of its permission group ids, and its resources), and as a line
+    shows it: permissions by name, zones by declared name."""
+    policy = policy if isinstance(policy, Mapping) else {}
+    groups = policy.get("permission_groups")
+    ids = frozenset(
+        g["id"]
+        for g in (groups if isinstance(groups, list) else [])
+        if isinstance(g, Mapping) and isinstance(g.get("id"), str)
+    )
+    effect = str(policy.get("effect"))
+    resources = policy.get("resources")
+    names = sorted(resolved.permission_names.get(i, i) for i in ids)
+    shown = (
+        f"{effect} {', '.join(names) or 'no permission'} on "
+        f"{_show_resources(resources, resolved.zone_names, account_id)}"
+    )
+    return (effect, ids, json.dumps(resources, sort_keys=True)), shown
+
+
+def _surplus(these: list[tuple[tuple, str]], those: list[tuple[tuple, str]]) -> list[str]:
+    """How each policy of ``these`` that ``those`` lacks shows, counting
+    repeats: the policies as a multiset (F-207 D4)."""
+    left = Counter(key for key, _ in those)
+    out = []
+    for key, shown in these:
+        if left[key]:
+            left[key] -= 1
+        else:
+            out.append(shown)
+    return out
+
+
+def _differences(token: Any, resolved: _Resolved, account_id: str) -> list[str]:
+    """One line for each difference between ``token``, the reply of
+    ``GET /tokens/<id>``, and the body ``resolved`` holds (F-207 D4): the
+    name, a declared policy the token lacks, a policy of the token that
+    is not declared, and a condition. No line holds a token value."""
+    if not isinstance(token, Mapping):
+        raise ProducerContractError(f"{_WHO}: GET /tokens/<id>: the reply is not a token")
+    lines = []
+    name = resolved.body["name"]
+    if token.get("name") != name:
+        lines.append(
+            f"name: the token is named {token.get('name')!r}; the declaration says {name!r}"
+        )
+    declared = [_policy(p, resolved, account_id) for p in resolved.body["policies"]]
+    raw = token.get("policies")
+    held = [_policy(p, resolved, account_id) for p in (raw if isinstance(raw, list) else [])]
+    lines += [f"declared policy the token lacks: {shown}" for shown in _surplus(declared, held)]
+    lines += [f"token policy not declared: {shown}" for shown in _surplus(held, declared)]
+    if token.get("condition"):
+        lines.append(
+            "condition: the token has one, and the declaration has none: "
+            f"{json.dumps(token['condition'], sort_keys=True)}"
+        )
+    return lines
+
+
 class Cloudflare(Producer):
     def __init__(self, config: Mapping[str, Any]) -> None:
         super().__init__(config)
@@ -312,7 +439,13 @@ class Cloudflare(Producer):
         """The problems of the group's token declaration (F-207 D1)."""
         return parse_declaration(group)[1]
 
-    def produce(self, entries, ctx):
+    def _start(
+        self, entries: list[ManifestEntry], ctx: ProduceContext
+    ) -> tuple[ManifestEntry, TokenDeclaration, str | None]:
+        """The group's one entry, its token declaration, and the entry's
+        current value (None when empty); ProducerContractError, before any
+        call, for any other number of entries or a declaration with a
+        problem."""
         if len(entries) != 1:
             raise ProducerContractError(
                 f"{_WHO}: the rotation group must declare exactly one secret (the token); "
@@ -324,18 +457,53 @@ class Cloudflare(Producer):
             raise ProducerContractError(
                 f"{_WHO}: the rotation group's token declaration: {'; '.join(problems)}"
             )
-        key = f"secrets.{entry.name}"
         current = ctx.current_secrets.get(entry.name)
-        current = current if isinstance(current, str) and current else None
-        hidden = [self._api_token, *([current] if current else [])]
+        return entry, declaration, current if isinstance(current, str) and current else None
+
+    @contextmanager
+    def _clients(
+        self, current: str | None, key: str
+    ) -> Iterator[tuple[cloudflare.Client | None, cloudflare.Client]]:
+        """The current token's client (None with no current token) and the
+        admin token's client, closed at the end. A token km cannot send
+        fails before the first call, with a RuntimeError that names the
+        token's key (``key`` for the current token), never the token."""
         own = cloudflare.Client(self._account_id, current, _WHO, token_key=key) if current else None
         admin = cloudflare.Client(self._account_id, self._api_token, _WHO)
-        # A token km cannot send fails before the first call, with a
-        # RuntimeError that names the token's key, never the token.
         if own is not None:
             own.check_token()
         admin.check_token()
         try:
+            yield own, admin
+        finally:
+            if own is not None:
+                own.close()
+            admin.close()
+
+    def check(self, entries, ctx):
+        """The differences between the current token's grants and the
+        group's declaration (F-207 D4), one line each. Raises when a call
+        fails, so `km validate` reports a reach error."""
+        entry, declaration, current = self._start(entries, ctx)
+        hidden = [self._api_token, *([current] if current else [])]
+        with self._clients(current, f"secrets.{entry.name}") as (own, admin):
+            resolved = _resolve(declaration, admin, self._account_id, hidden)
+            if own is None:
+                return ["no token"]
+            token_id, why = self._verify(own, hidden)
+            if token_id is None:
+                return [
+                    f"the current token is not an active account token of {self._account_id} "
+                    f"({why})"
+                ]
+            token = _call(admin, "GET", f"/tokens/{cloudflare.segment(token_id)}", hidden)
+        return _differences(token, resolved, self._account_id)
+
+    def produce(self, entries, ctx):
+        entry, declaration, current = self._start(entries, ctx)
+        key = f"secrets.{entry.name}"
+        hidden = [self._api_token, *([current] if current else [])]
+        with self._clients(current, key) as (own, admin):
             body = token_body(declaration, admin, self._account_id, hidden)
             old_id = None if own is None else self._old_id(own, key, hidden)
 
@@ -385,34 +553,35 @@ class Cloudflare(Producer):
                         "still be valid: look for it in the Cloudflare dashboard, and delete "
                         "it if it is there\n"
                     )
-        finally:
-            if own is not None:
-                own.close()
-            admin.close()
         return [Secret(name=entry.name, value=value)]
 
-    def _old_id(self, own: cloudflare.Client, key: str, hidden: Collection[str]) -> str | None:
-        """The id of the current token, which ``own`` sends, when verify
-        says it is an active token of the account (F-207 D3 step 2).
-        Otherwise None, after a ``warn:`` line (Decision A4).
-        ProducerContractError when no reply comes."""
+    @staticmethod
+    def _verify(own: cloudflare.Client, hidden: Collection[str]) -> tuple[str | None, str]:
+        """``(id, "")`` of the current token, which ``own`` sends, when
+        verify says it is an active token of the account (F-207 D3 step 2,
+        D4 step 2). Otherwise ``(None, why)``. ProducerContractError when
+        no reply comes, or an active token's reply has no id."""
         try:
             verified = _request(own, "GET", "/tokens/verify", hidden)
         except cloudflare.ReplyError as err:
-            why = describe_error(err)
+            return None, describe_error(err)
         except RuntimeError as err:
             raise ProducerContractError(f"{_WHO}: {describe_error(err)}") from None
-        else:
-            verified = verified if isinstance(verified, Mapping) else {}
-            status = verified.get("status")
-            if status == "active":
-                old_id = verified.get("id")
-                if not cloudflare.is_segment(old_id):
-                    raise ProducerContractError(
-                        f"{_WHO}: GET /tokens/verify: the reply has no token id"
-                    )
-                return old_id
-            why = f"GET /tokens/verify: status {status!r}"
+        verified = verified if isinstance(verified, Mapping) else {}
+        status = verified.get("status")
+        if status != "active":
+            return None, f"GET /tokens/verify: status {status!r}"
+        token_id = verified.get("id")
+        if not cloudflare.is_segment(token_id):
+            raise ProducerContractError(f"{_WHO}: GET /tokens/verify: the reply has no token id")
+        return token_id, ""
+
+    def _old_id(self, own: cloudflare.Client, key: str, hidden: Collection[str]) -> str | None:
+        """The id of the current token when :meth:`_verify` gives one.
+        Otherwise None, after a ``warn:`` line (Decision A4)."""
+        old_id, why = self._verify(own, hidden)
+        if old_id is not None:
+            return old_id
         sys.stderr.write(
             f"warn: {_WHO}: the current token ({key}) is not an active token of account "
             f"{self._account_id} ({why}), so km does not delete it: if it still exists, "

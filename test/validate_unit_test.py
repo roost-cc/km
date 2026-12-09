@@ -1578,9 +1578,12 @@ _DECLARED = (
 )
 
 
-def _validate_declared(tmp_path: Path, monkeypatch, capsys, manifest: str) -> tuple[int, str]:
-    """`km validate local --schema-only` of a target that lists manifest
-    ``ioc`` and has a `cloudflare` producer entry; its rc and stdout."""
+def _validate_declared(
+    tmp_path: Path, monkeypatch, capsys, manifest: str, *, schema_only: bool = True
+) -> tuple[int, str]:
+    """`km validate local` (by default with `--schema-only`) of a target
+    that lists manifest ``ioc`` and has a `cloudflare` producer entry; its
+    rc and stdout."""
     import argparse
 
     from km.commands import _validate
@@ -1600,12 +1603,60 @@ def _validate_declared(tmp_path: Path, monkeypatch, capsys, manifest: str) -> tu
             config=str(proj.dir / "config.yaml"),
             target="local",
             envs=[],
-            schema_only=True,
+            schema_only=schema_only,
             json=False,
             verbose=False,
         )
     )
     return rc, capsys.readouterr().out
+
+
+def test_validate_reports_a_cloudflare_token_that_differs_from_its_declaration(
+    tmp_path: Path, monkeypatch, capsys, httpx_mock
+) -> None:
+    """F-207 D4, D5: the publication gate's check of a `cloudflare` group
+    reads the token and reports its difference under `producer_problems`."""
+    api = "https://api.cloudflare.com/client/v4"
+    account, zone = "com.cloudflare.api.account", "com.cloudflare.api.account.zone"
+    groups = [
+        {"id": "pg-tr", "name": "Cloudflare Tunnel Read", "scopes": [account]},
+        {"id": "pg-tw", "name": "Cloudflare Tunnel Write", "scopes": [account]},
+        {"id": "pg-dr", "name": "DNS Read", "scopes": [zone]},
+        {"id": "pg-dw", "name": "DNS Write", "scopes": [zone]},
+    ]
+    held = {
+        "id": "tok-1",
+        "name": "Roost IoC Token",
+        "policies": [
+            {
+                "effect": "allow",
+                "permission_groups": [{"id": "pg-tr"}, {"id": "pg-tw"}],
+                "resources": {f"{account}.acc": "*"},
+            },
+            {
+                "effect": "allow",
+                "permission_groups": [{"id": "pg-dr"}],
+                "resources": {f"{zone}.z-roost": "*"},
+            },
+        ],
+    }
+    for url, result in [
+        (f"{api}/accounts/acc/tokens/permission_groups", groups),
+        (f"{api}/zones?name=roost.cc&account.id=acc", [{"id": "z-roost"}]),
+        (f"{api}/accounts/acc/tokens/verify", {"id": "tok-1", "status": "active"}),
+        (f"{api}/accounts/acc/tokens/tok-1", held),
+    ]:
+        httpx_mock.add_response(method="GET", url=url, json={"success": True, "result": result})
+    rc, out = _validate_declared(tmp_path, monkeypatch, capsys, _DECLARED, schema_only=False)
+    assert rc == 1, out
+    assert (
+        "producers    2 problem(s)\n"
+        "  ioc :: group 'ioc': declared policy the token lacks: allow DNS Read, DNS Write on "
+        "zone roost.cc\n"
+        "  ioc :: group 'ioc': token policy not declared: allow DNS Read on zone roost.cc\n"
+    ) in out
+    assert "cf-token-TTT" not in out
+    assert "cf-admin-AAA" not in out
 
 
 def test_validate_accepts_a_token_declaration_with_no_http_call(
