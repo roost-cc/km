@@ -298,19 +298,37 @@ def _as_written(value: Any) -> Any:
 
 
 def _set(container: Any, key: Any, value: Any) -> None:
-    """Set ``container[key]`` to ``value``. A mapping key is written as
-    :func:`_as_written` writes it; a key already in the mapping keeps its
-    place."""
+    """Set ``container[key]`` to ``value``. A new mapping key is written as
+    :func:`_as_written` writes it. A key already in the mapping keeps its
+    place and its quotes, except as :func:`_requote` changes it."""
     if isinstance(container, list):
         container[key] = value
         return
-    written = _as_written(key)
-    if written is not key and key in container:
-        place = list(container).index(key)
-        del container[key]
-        container.insert(place, written, value)
-    else:
-        container[written] = value
+    container[_as_written(key)] = value
+    _requote(container, key)
+
+
+def _requote(container: Any, key: Any) -> None:
+    """Single-quote ``key`` in its place in ``container`` when the file
+    has it plain and km's reader would misread it, such as ``yes``. Any
+    other key is left as written: a quoted one, one that only a merge key
+    (``<<:``) brings, and one of a mapping that km built, whose keys
+    :func:`_as_written` already quoted."""
+    if not isinstance(container, CommentedMap):
+        return
+    own = [k for k, _ in container.non_merged_items()]
+    if key not in own:
+        return
+    place = own.index(key)
+    stored = own[place]
+    written = _as_written(stored)
+    if type(stored) is not str or written is stored:
+        return
+    # ruamel counts the merge key among the places of the source YAML.
+    merge_place = getattr(container.merge, "merge_pos", -1)
+    if 0 <= merge_place <= place:
+        place += 1
+    container.insert(place, written, container[stored])
 
 
 class Loader:
@@ -768,7 +786,9 @@ class File:
                 if not create:
                     return None
                 child = CommentedMap()
-            _set(node, key, child)
+                _set(node, key, child)
+            elif create:
+                _requote(node, key)
             node = child
         self._refuse_ref(node, parts[:-1], pointer)
         return node

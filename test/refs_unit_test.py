@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import re
 from pathlib import Path
 
@@ -434,6 +435,110 @@ def test_written_string_keys_remain_addressable(tmp_path: Path, how: str, key: s
     assert all(isinstance(k, str) for k in data["secrets"])
     if how.startswith("existing plain key"):
         assert list(data["secrets"]) == ["first", key, "last"]
+
+
+_MERGED = "base: &b\n  inner:\n    url: x\nsecrets:\n  <<: *b\n"
+
+# One row per case: the file before, the write, and the file after. A
+# write changes only the nodes it sets or deletes, plus a plain key on
+# the set's path that PyYAML would misread, which is quoted in its place.
+_LEAVES_AS_WRITTEN = {
+    "set through a merge key": (
+        _MERGED,
+        lambda f: f.write({"/secrets/inner/url": "y"}),
+        "base: &b\n  inner:\n    url: y\nsecrets:\n  <<: *b\n",
+    ),
+    "write_secrets through a merged rotation group": (
+        "base: &b\n  g: {last_rotated: old}\nrotation:\n  groups:\n    <<: *b\n",
+        lambda f: write_secrets(f.loader, f.path, "g", {"a": "V"}, last_rotated="new"),
+        "base: &b\n  g: {last_rotated: new}\nrotation:\n  groups:\n    <<: *b\nsecrets:\n  a: V\n",
+    ),
+    "delete of an absent key through a merge key": (
+        _MERGED,
+        lambda f: f.write({"/secrets/inner/nope": DELETE}),
+        _MERGED,
+    ),
+    "delete under a plain key PyYAML would misread": (
+        "secrets:\n  yes:\n    x: old\n    y: 1\n",
+        lambda f: f.write({"/secrets/yes/x": DELETE}),
+        "secrets:\n  yes:\n    y: 1\n",
+    ),
+    "double-quoted key on the path": (
+        'secrets:\n  "123":\n    x: old\n',
+        lambda f: f.write({"/secrets/123/x": "new"}),
+        'secrets:\n  "123":\n    x: new\n',
+    ),
+    "double-quoted leaf key": (
+        'secrets:\n  "yes": old\n',
+        lambda f: f.write({"/secrets/yes": "new"}),
+        'secrets:\n  "yes": new\n',
+    ),
+    "quoted key after a merge key": (
+        "base: &b {a: 1}\nsite:\n  <<: *b\n  first: 1\n  'yes': old\n  last: 2\n",
+        lambda f: f.write({"/site/yes": "V"}),
+        "base: &b {a: 1}\nsite:\n  <<: *b\n  first: 1\n  'yes': V\n  last: 2\n",
+    ),
+    "plain key after a merge key": (
+        "base: &b {a: 1}\nsite:\n  <<: *b\n  first: 1\n  yes: old\n  last: 2\n",
+        lambda f: f.write({"/site/yes": "V"}),
+        "base: &b {a: 1}\nsite:\n  <<: *b\n  first: 1\n  'yes': V\n  last: 2\n",
+    ),
+    "plain key before a merge key": (
+        "base: &b {a: 1}\nsite:\n  first: 1\n  yes: old\n  <<: *b\n  last: 2\n",
+        lambda f: f.write({"/site/yes": "V"}),
+        "base: &b {a: 1}\nsite:\n  first: 1\n  'yes': V\n  <<: *b\n  last: 2\n",
+    ),
+    "plain key on the path after a merge key": (
+        "base: &b {a: 1}\nsite:\n  <<: *b\n  first: 1\n  yes:\n    x: old\n  last: 2\n",
+        lambda f: f.write({"/site/yes/x": "V"}),
+        "base: &b {a: 1}\nsite:\n  <<: *b\n  first: 1\n  'yes':\n    x: V\n  last: 2\n",
+    ),
+    "a set of a mapping, then a pointer in it": (
+        "{}\n",
+        lambda f: f.write({"/a": {"yes": "1"}, "/a/yes": "2"}),
+        "a:\n  'yes': '2'\n",
+    ),
+    "a change of a merge source, then of its referrer": (
+        "base: &b\n  'yes': {a: 1, b: 2}\nsite:\n  <<: *b\n",
+        lambda f: f.write({"/base/yes/a": 9, "/site/yes/c": 3}),
+        "base: &b\n  'yes': {a: 9, b: 2, c: 3}\nsite:\n  <<: *b\n",
+    ),
+    "check_write on the data as read": (
+        "secrets:\n  yes: {x: old}\n",
+        lambda f: f.check_write("/secrets/yes/x"),
+        "secrets:\n  yes: {x: old}\n",
+    ),
+    "check_write on written() data": (
+        "secrets:\n  'yes': {x: old}\n",
+        lambda f: f.check_write("/secrets/yes/x", f.written()),
+        "secrets:\n  'yes': {x: old}\n",
+    ),
+    "a write that a check refuses": (
+        "secrets:\n  yes: {x: old}\n",
+        lambda f: f.write({"/secrets/yes/x": "V"}, check=_refuse),
+        "secrets:\n  yes: {x: old}\n",
+    ),
+}
+
+
+def _refuse(data: object) -> None:
+    """Refuse the write, with the data that the check got as written."""
+    out = io.StringIO()
+    refs._round_trip_yaml().dump(data, out)
+    raise RefError(out.getvalue())
+
+
+@pytest.mark.parametrize("case", list(_LEAVES_AS_WRITTEN))
+def test_a_write_leaves_other_nodes_as_written(tmp_path: Path, case: str) -> None:
+    before, call, after = _LEAVES_AS_WRITTEN[case]
+    loader = _files(tmp_path, {"m.yaml": before})
+    try:
+        call(loader.file("m.yaml"))
+    except RefError as err:
+        # The check gets the data before any change.
+        assert case == "a write that a check refuses"
+        assert str(err) == before
+    assert (tmp_path / "m.yaml").read_text() == after
 
 
 def test_a_read_after_a_write_sees_the_new_value(tmp_path: Path) -> None:
