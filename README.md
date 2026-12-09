@@ -164,7 +164,7 @@ targets:
       - producer: aws_iam
         aws_profile: example-admin
       # The cloudflare producer's admin token: an account-owned token with
-      # one permission, Account API Tokens Write.
+      # Account API Tokens Write, and Zone Read for a `zone` policy's zones.
       - producer: cloudflare
         account_id: c10318540b7aba8e13f5836e5390862c
         api_token: { $ref: 'manifests/cloudflare-admin.yaml#/secrets/api_token' }
@@ -248,8 +248,9 @@ it, only when a command names that target, so `km publish local` needs
 none of the variables and files another target uses.
 
 A `producer:` entry is not part of its target's read: km reads it when
-its producer loads: in `km rotate`, and in `km publish` when it mints a
-missing secret. A producer gets the first entry that names it across all
+its producer loads: in `km rotate`, in `km publish` when it mints a
+missing secret, and in `km validate` when it calls a producer's `check`
+(only for a producer that overrides `check`). A producer gets the first entry that names it across all
 targets, with `$VAR` expanded, each `$ref` followed and `./` paths
 resolved. So an unset variable, or a `$ref` into a project km cannot
 read, in a producer entry written in `config.yaml` fails only that
@@ -388,8 +389,9 @@ built-in). The most common:
 
 A producer that needs per-manifest parameters reads them from its
 rotation group, beside `producer:` (`aws-iam`'s `iam_user`, `cloudflare`'s
-`token:`). `km validate`'s schema gate checks them through the producer's
-`group_problems`, with no network call. A `cloudflare` group declares its
+`token:`). If the producer overrides `group_problems` (today only
+`cloudflare` does), `km validate`'s schema gate checks them through it,
+with no network call. A `cloudflare` group declares its
 token: the name (at most 120 characters), then each policy's `kind`
 (`account` or `zone`), `permissions` (named exactly as Cloudflare's
 `permission_groups` call names them) and, for a `zone` policy only,

@@ -9,7 +9,8 @@ loads)::
       api_token: { $ref: "https://github.com/roost-cc/credentials/manifests/cloudflare-admin.yaml#/secrets/api_token" }
 
 ``account_id`` is the account that owns the tokens. ``api_token`` is the
-admin token: an account-owned token with Account API Tokens Write. Any
+admin token: an account-owned token with Account API Tokens Write, and
+Zone Read on the zones that a ``zone`` policy names (F-207 A2). Any
 other key fails the construction (:func:`km.cloudflare.check_config`).
 
 The rotation group declares its token in a ``token:`` key (F-207 D1):
