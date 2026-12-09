@@ -35,12 +35,13 @@ km resolves the active project by walking up until a directory containing
 | `km rotate [<slug>] [--force <group>]`                                        | Rotate stale or forced groups of every manifest, or of the one named by `<slug>`.                                                          |
 | `km mfa <slug> [--no-copy]`                                                   | Print the current TOTP of manifest `<slug>`'s login and copy it to the clipboard. See [Logins](#logins).                                   |
 | `km login <slug> [--no-open]`                                                 | Open manifest `<slug>`'s login `url` or start its `command`, then copy username, password or MFA token on keypress. See [Logins](#logins). |
+| `km key <slug> [--timeout SECONDS]`                                           | Act as a USB security key for one register or sign-in request, with manifest `<slug>`'s passkey. See [Security key](#security-key).        |
 | `km exec <slug> --env NAME=<secret>… -- <command> [<arg>…]`                   | Run the command with each named secret of manifest `<slug>` in its environment variable `NAME`; km exits with the command's exit code.     |
 | `km infisical rotate-encryption-key <target> [--execute]`                     | Rotate the target's Infisical `ENCRYPTION_KEY` (dry run by default). See [Infisical master keys](#infisical-master-keys).                  |
 | `km infisical rotate-auth-secret <target> [--execute]`                        | Rotate the target's Infisical `AUTH_SECRET` and every token km records (dry run by default).                                               |
 
-`km login` and `km mfa` take the slug of any manifest with a `login:` block (written there, or
-a `$ref` to another manifest's) and read its effective login. An unknown slug, or a manifest
+`km login`, `km mfa` and `km key` take the slug of any manifest with a `login:` block (written
+there, or a `$ref` to another manifest's) and read its effective login. An unknown slug, or a manifest
 without `login:`, is an error listing the slugs that have one (for `km mfa`, those whose login has an `mfa`).
 `km login` shows a one-key menu: `u` copies `id`, `p` copies `password`, `t` copies a fresh TOTP
 from `mfa`, and `x`, `q`, Esc, Ctrl-C or Ctrl-D exit. Only the keys the login can use are
@@ -92,7 +93,7 @@ any depth. Its **slug** is its path under `manifests/` without `.yaml`:
 `manifests/apple-user.yaml` is `apple-user`, and
 `manifests/infisical/local.yaml` is `infisical/local`. Every command
 names a manifest by its slug: `km rotate <slug>`, `km publish --only
-<slug>`, `km login <slug>`, `km mfa <slug>`, `km exec <slug>` and a target's
+<slug>`, `km login <slug>`, `km mfa <slug>`, `km key <slug>`, `km exec <slug>` and a target's
 `manifests:` list. A slug's
 segments are separated by `/`; a slug with an empty segment, a segment
 that starts with `.` (so also `..`), or a `\` names no manifest, so a
@@ -123,6 +124,10 @@ directories:
   templates: templates # ${var} templates consumed by template_file live here
 
 environments: [dev, test]
+
+# How long `km key` waits for an approved request (see Security key).
+key:
+  timeout_seconds: 120
 
 targets:
   local:
@@ -177,6 +182,12 @@ is a load error listing the slugs. A manifest is never copied per
 target: targets that share manifests list the same slugs, and what
 differs per instance lives in a manifest of its own (see
 [Instance credentials](#instance-credentials)).
+
+`key:` is optional. Its one key, `timeout_seconds`, a positive integer,
+is how many seconds `km key` waits for a request that the operator
+approves. km has no built-in value: `km key` fails without it, unless
+`--timeout SECONDS` gives one for the run. No other command reads it.
+`km init` writes `timeout_seconds: 120`.
 
 Every destination carries its whole configuration: there are no shared
 defaults to inherit. Destinations run in the order listed (the files
@@ -450,7 +461,9 @@ A login lives in one manifest (F-56 D2). `login:` is a mapping of
 exactly one of `url` (the well-known login URL, a string) and `command`
 (the program `km login` starts and its arguments, a non-empty list of
 strings), and some of `id` (the username), `password` and `mfa` (a
-base32 TOTP secret), each a string. A null value counts as absent.
+base32 TOTP secret), each a string, and `passkey` (the security key's
+passkey that `km key` writes, see [Security key](#security-key)). A
+null value counts as absent.
 `login:` itself and each of its values, or an item of `command`, may be
 a `$ref` (see References below):
 
@@ -534,10 +547,13 @@ manifest's own `login:` names, and the error names that reference.
 Every other field goes in `notes:`, an optional mapping (`notes: {}`
 is allowed) that km never reads.
 
-`km validate`, `km login`, `km mfa` and `km rotate` report, naming the
-manifest and never a value: a `login:` key other than `url`, `command`,
-`id`, `password` and `mfa`; a value that is not a string or null (naming
-the `$ref` it was read through); a `command` that is not a non-empty
+`km validate`, `km login`, `km mfa`, `km key` and `km rotate` report,
+naming the manifest and never a value: a `login:` key other than `url`,
+`command`, `id`, `password`, `mfa` and `passkey`; a value that is not a
+string or null (naming the `$ref` it was read through); a `passkey`
+that is not a mapping, or that misses one of its four keys, has another
+key, or has a value that is not a non-empty string (naming keys only,
+and the `$ref` it was read through); a `command` that is not a non-empty
 list of strings or null (`` `login.command` must be a non-empty list of
 strings ``, naming the `$ref` it was read through); a login with
 neither or both of `url` and `command` (`` `login:` needs exactly one
@@ -557,6 +573,86 @@ reports nothing for it: such a login has no password until it states
 `password: { $ref: '#/secrets/password' }`. A leftover `accounts/`
 directory fails `km validate`, and `directories.accounts` in
 `config.yaml` fails the load: both are retired.
+
+### Security key
+
+`km key <slug>` makes km a USB security key for one request, then km
+exits (S-1146). It creates a virtual FIDO2 device named `km security
+key` through Linux's `/dev/uhid`, so a browser lists it like a plugged-in
+hardware key (in Chrome: "Use a phone, tablet, or security key"). km
+answers that one register or sign-in request with the passkey in the
+manifest's `login.passkey`, then removes the device. km has no daemon
+mode: a key that stays plugged in could be asked by any page.
+
+The flow:
+
+1. The site asks for a security key.
+2. The operator runs `km key <slug>`.
+3. km prints the site that asks (the request's `rp.id` or `rpId`) and
+   what the request does. For a sign-in, it says whether the stored
+   passkey is for that site. Then it asks `approve? [space/y]`.
+4. Space or `y` approves. Any other key, Ctrl-C or Ctrl-D denies. A key
+   typed before the question does not answer it.
+5. The browser continues, and km prints one result line and exits: 0 when
+   it registered or signed, 1 otherwise.
+
+A register makes a new P-256 (ES256) key pair, writes it to the
+manifest's `login.passkey`, and only then answers the site, with
+attestation `none`. It replaces a passkey that is there and names the
+site of the one it replaced. A login read through a `$ref` (for example
+`login: { $ref: 'other.yaml#/login' }`) cannot be written, so km denies
+the register before it asks. A sign-in signs with the stored key when
+the site is the stored `rp_id` and the site asks for the stored
+credential or for any (a discoverable sign-in, which also returns the
+user handle); any other sign-in gets "no credentials" without a
+question. The signature counter is always 0, so a sign-in never writes
+to the manifest. km offers no PIN and no user verification: a site that
+requires one is refused, and km says so.
+
+km waits for an approved request for `key.timeout_seconds` (see
+[Projects](#projects)) from when it creates the device, or for
+`--timeout SECONDS`. Then it answers a request that waits for approval
+with a timeout error, and exits 1. A browser that cancels the request
+while km waits gets the cancel answer, and km exits 1.
+
+The passkey sits beside the login's other fields, each value a string:
+
+```yaml
+login:
+  url: https://www.npmjs.com/login
+  id: operator
+  password: { $ref: '#/secrets/password' }
+  passkey:
+    rp_id: www.npmjs.com
+    credential_id: 3q2-7w… # base64url without padding
+    user_handle: dXNlci0x… # base64url without padding
+    private_key: '<the PKCS#8 PEM text of a P-256 private key>'
+```
+
+The private key is as safe as the `password` and the `mfa` seed next to
+it: encrypted by git-crypt in the remote, plain text in an unlocked
+checkout. The browser still binds the passkey to its site, so it still
+resists phishing, but unlike a hardware key's it is a secret that can be
+copied. Only a hardware key resists a compromise of the operator's user
+account.
+
+`/dev/uhid` belongs to root until a udev rule gives the logged-in user
+access, and udev applies the rule only after the `uhid` module loads.
+systemd already gives the user the device's `hidraw` node, so the
+browser can open it. Set it up once, in this order; the last command
+prints a line with your user name:
+
+```sh
+echo 'KERNEL=="uhid", SUBSYSTEM=="misc", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-km-uhid.rules
+sudo udevadm control --reload
+sudo modprobe uhid
+echo uhid | sudo tee /etc/modules-load.d/uhid.conf
+getfacl -p /dev/uhid | grep "$USER"
+```
+
+If km cannot open `/dev/uhid`, `km key` fails with one message that
+points here. km never asks for sudo. `km key` needs an interactive
+terminal and Linux.
 
 ### References
 
@@ -933,6 +1029,13 @@ lives at [docs/integration-tests.md](docs/integration-tests.md).
 Without the file, `infisical_int_test.py` and
 `publishers_infisical_int_test.py` skip-on-miss; `bootstrap_int_test.py`
 errors loudly (no silent skip — by design).
+
+`key_int_test.py` registers a passkey with `km key` on a real uhid
+device and signs with it, through python-fido2's client. It needs read
+and write access to `/dev/uhid` (see [Security key](#security-key)).
+Without that access it skips, and the skip reason names that section, so
+`uv run pytest` and the pre-push gate still pass (operator decision,
+2026-12-09).
 
 ## Prerequisites
 
