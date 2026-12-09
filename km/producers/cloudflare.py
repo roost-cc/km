@@ -447,8 +447,12 @@ class Cloudflare(Producer):
     @classmethod
     def group_problems(cls, group: Mapping[str, Any]) -> list[str]:
         """The problems of the group's secrets and token declaration
-        (F-207 D1): every refusal of :meth:`_start`, with no call."""
-        return [*_one_secret(len(group_secrets(group))), *parse_declaration(group)[1]]
+        (F-207 D1): every refusal of :meth:`_start`, with no call. A
+        ``secrets:`` that is not a list gets no count: `km validate`'s
+        schema gate says that it must be a list."""
+        listed = isinstance(group.get("secrets"), list)
+        count = _one_secret(len(group_secrets(group))) if listed else []
+        return [*count, *parse_declaration(group)[1]]
 
     def _start(
         self, entries: list[ManifestEntry], ctx: ProduceContext

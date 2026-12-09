@@ -1694,6 +1694,24 @@ def test_validate_reports_a_bad_token_declaration_as_a_schema_error(
     assert httpx_mock.get_requests() == []
 
 
+@pytest.mark.parametrize("value", ["5", "true", "1.5", "api_token", "{api_token: x}"], ids=str)
+@pytest.mark.parametrize("schema_only", [True, False], ids=["schema-only", "full"])
+def test_validate_reports_non_list_secrets_of_a_cloudflare_group_without_a_crash(
+    tmp_path: Path, monkeypatch, capsys, httpx_mock, value: str, schema_only: bool
+) -> None:
+    """F-207 A8: for a `secrets:` that is not a list, the schema gate
+    reports only that it must be a list: no crash, and no count of
+    secrets."""
+    manifest = _DECLARED.replace(
+        "      secrets:\n        - name: api_token\n", f"      secrets: {value}\n"
+    )
+    rc, out = _validate_declared(tmp_path, monkeypatch, capsys, manifest, schema_only=schema_only)
+    assert rc == 1, out
+    assert "  manifests/ioc.yaml: group 'ioc': secrets must be a list\n" in out
+    assert "must declare exactly one secret" not in out
+    assert httpx_mock.get_requests() == []
+
+
 def test_validate_fails_a_target_whose_ref_it_cannot_read(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
