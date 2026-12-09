@@ -779,6 +779,20 @@ def test_token_body_unknown_permission_lists_every_selectable_name_of_its_kind(
     )
 
 
+def test_token_body_blank_permission_lists_every_selectable_name_of_its_kind(
+    httpx_mock: HTTPXMock,
+) -> None:
+    _groups(httpx_mock)
+    token = {"name": "t", "policies": [{"kind": "account", "permissions": [" "]}]}
+    with pytest.raises(ProducerContractError) as ei:
+        _build(token)
+    assert str(ei.value) == (
+        "cloudflare producer: permission ' ' is not a permission of kind "
+        "'account'; names of kind 'account': Cloudflare Tunnel Read, Cloudflare Tunnel Write, "
+        "Email Sending Write, Workers Scripts Write"
+    )
+
+
 def test_token_body_permission_of_the_other_kind_says_so(httpx_mock: HTTPXMock) -> None:
     _groups(httpx_mock)
     token = {"name": "t", "policies": [{"kind": "account", "permissions": ["DNS Write"]}]}

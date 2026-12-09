@@ -235,8 +235,9 @@ def _permission_id(groups: list[Mapping[str, Any]], name: str, kind: str) -> str
             and isinstance(g.get("name"), str)
         }
     )
-    first = name.split()[0]
-    near = [n for n in offered if n.split()[0] == first] or offered
+    # A blank name, ours or Cloudflare's, has no first word.
+    first = name.split()[:1]
+    near = [n for n in offered if first and n.split()[:1] == first] or offered
     other = next(k for k in _SCOPES if k != kind)
     elsewhere = any(g.get("name") == name and _SCOPES[other] in _scopes(g) for g in groups)
     where = f" ({name!r} is a permission of kind {other!r})" if elsewhere else ""
