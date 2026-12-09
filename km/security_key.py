@@ -185,9 +185,9 @@ class SecurityKey:
             return _error(bad.code), None
 
     def _register(self, params: dict) -> Response:
-        _param(params, _MC_CLIENT_DATA_HASH, bytes)  # required; attestation `none` signs nothing
-        rp_id = _param(_param(params, _MC_RP, dict), "id", str)
-        user_handle = _param(_param(params, _MC_USER, dict), "id", bytes)
+        _required(params, _MC_CLIENT_DATA_HASH, bytes)  # attestation `none` signs nothing
+        rp_id = _required(_param(params, _MC_RP, dict), "id", str)
+        user_handle = _required(_param(params, _MC_USER, dict), "id", bytes)
         algorithms = _param(params, _MC_PARAMS, list)
         if _wants_uv(params, _MC_OPTIONS, _MC_PIN_AUTH):
             return _uv_required(rp_id)
@@ -231,8 +231,8 @@ class SecurityKey:
         )
 
     def _sign(self, params: dict) -> Response:
-        rp_id = _param(params, _GA_RP_ID, str)
-        client_data_hash = _param(params, _GA_CLIENT_DATA_HASH, bytes)
+        rp_id = _required(params, _GA_RP_ID, str)
+        client_data_hash = _required(params, _GA_CLIENT_DATA_HASH, bytes)
         allow = _optional(params, _GA_ALLOW, list)
         options = _optional(params, _GA_OPTIONS, dict)
         probe = options.get("up") is False
@@ -290,6 +290,16 @@ def _param(params: dict, key: Any, kind: type) -> Any:
     if not isinstance(params[key], kind):
         raise _BadRequest(ERR.INVALID_CBOR)
     return params[key]
+
+
+def _required(params: dict, key: Any, kind: type) -> Any:
+    """A parameter that names something (a site, a user, a client data
+    hash) and so must not be empty: an empty site or user would make a
+    passkey that ``login.passkey``'s schema refuses."""
+    value = _param(params, key, kind)
+    if not (value.strip() if isinstance(value, str) else value):
+        raise _BadRequest(ERR.INVALID_PARAMETER)
+    return value
 
 
 def _optional(params: dict, key: int, kind: type) -> Any:

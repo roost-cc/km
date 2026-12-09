@@ -12,13 +12,14 @@ import _ctap_pair as pair
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from fido2 import cbor
 from fido2.cose import ES256
 from fido2.ctap import CtapError
 from fido2.ctap2 import Ctap2
 from fido2.webauthn import Aaguid, AuthenticatorData
 
 from km import ctaphid
-from km.manifest_io import PASSKEY_KEYS
+from km.manifest_io import PASSKEY_KEYS, _passkey_errors
 from km.security_key import Answer, Passkey, PasskeyError, Result, SecurityKey
 
 ERR = CtapError.ERR
@@ -115,6 +116,47 @@ def test_register_makes_and_stores_a_passkey_then_answers_attestation_none() -> 
     )
     assert operator.asked == [(SITE, "register a new passkey")]
     assert results[-1] == Result(True, f"stored a new passkey for {SITE}")
+    assert _passkey_errors(stored.to_login()) == []
+
+
+_MC_BODY = {
+    1: CLIENT_DATA_HASH,
+    2: {"id": SITE},
+    3: {"id": b"user-2"},
+    4: ES256_PARAMS,
+}
+_GA_BODY = {1: SITE, 2: CLIENT_DATA_HASH}
+
+
+@pytest.mark.parametrize(
+    ("cmd", "body"),
+    [
+        (Ctap2.CMD.MAKE_CREDENTIAL, {**_MC_BODY, 2: {"id": ""}}),
+        (Ctap2.CMD.MAKE_CREDENTIAL, {**_MC_BODY, 2: {"id": "  "}}),
+        (Ctap2.CMD.MAKE_CREDENTIAL, {**_MC_BODY, 3: {"id": b""}}),
+        (Ctap2.CMD.MAKE_CREDENTIAL, {**_MC_BODY, 2: {"id": ""}, 3: {"id": b""}}),
+        (Ctap2.CMD.MAKE_CREDENTIAL, {**_MC_BODY, 1: b""}),
+        (Ctap2.CMD.GET_ASSERTION, {**_GA_BODY, 1: ""}),
+        (Ctap2.CMD.GET_ASSERTION, {**_GA_BODY, 2: b""}),
+    ],
+    ids=[
+        "register: empty rp.id",
+        "register: blank rp.id",
+        "register: empty user.id",
+        "register: both empty",
+        "register: empty clientDataHash",
+        "sign: empty rpId",
+        "sign: empty clientDataHash",
+    ],
+)
+def test_register_rejects_empty_identity_without_store(cmd: int, body: dict) -> None:
+    operator = _Operator()
+    key = SecurityKey(
+        _passkey(), confirm=operator.confirm, store=operator.store, check_store=operator.check_store
+    )
+    response, _ = key.handle(bytes([cmd]) + cbor.encode(body))
+    assert response == bytes([ERR.INVALID_PARAMETER])
+    assert operator.asked == [] and operator.stored == []
 
 
 def test_register_replaces_the_stored_passkey_and_names_its_site() -> None:
