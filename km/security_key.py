@@ -271,7 +271,7 @@ class SecurityKey:
 def _decode(body: bytes) -> dict:
     try:
         params = cbor.decode(body)
-    except (ValueError, IndexError, KeyError, struct.error):
+    except (ValueError, IndexError, KeyError, struct.error, RecursionError):
         raise _BadRequest(ERR.INVALID_CBOR) from None
     if not isinstance(params, dict):
         raise _BadRequest(ERR.INVALID_CBOR)

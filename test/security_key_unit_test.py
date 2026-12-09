@@ -291,6 +291,19 @@ def test_a_request_without_a_required_parameter_is_refused() -> None:
     assert results[-1] is None
 
 
+@pytest.mark.parametrize(
+    "body",
+    [b"\xff\xff", b"\xa2\x01", b"\x82\x01\x02", b"\x81" * 5000 + b"\x00"],
+    ids=["garbage", "truncated", "not a map", "nested past the recursion limit"],
+)
+def test_a_body_that_is_not_a_cbor_map_gets_invalid_cbor(body: bytes) -> None:
+    operator = _Operator()
+    key = SecurityKey(
+        None, confirm=operator.confirm, store=operator.store, check_store=operator.check_store
+    )
+    assert key.handle(bytes([Ctap2.CMD.GET_ASSERTION]) + body) == (bytes([ERR.INVALID_CBOR]), None)
+
+
 def test_passkey_round_trips_through_its_login_mapping() -> None:
     passkey = _passkey()
     login = passkey.to_login()
