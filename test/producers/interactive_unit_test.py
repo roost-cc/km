@@ -140,10 +140,30 @@ def test_login_menu_runs_when_url_present(tmp_path: Path, monkeypatch) -> None:
             {
                 "open_login": True,
                 "exit_label": "continue to new values",
+                "security_key": None,
             },
         )
     ]
     assert out == [Secret(name="api_key", value="NEW_KEY")]
+
+
+@pytest.mark.parametrize("security_key", [Mock(), None], ids=["set", "unset"])
+def test_the_menu_gets_the_context_s_security_key(
+    tmp_path: Path, monkeypatch, security_key
+) -> None:
+    manifest = tmp_path / "acme.yaml"
+    manifest.write_text("service: acme\n")
+    given: list = []
+
+    def _menu(*args, **kwargs):
+        given.append(kwargs["security_key"])
+        return MenuExit.DONE
+
+    monkeypatch.setattr(interactive_producer, "run_login_menu", _menu)
+    monkeypatch.setattr("builtins.input", _stub_input(["NEW_KEY"]))
+    ctx = ProduceContext(manifest={}, current_secrets={}, login=_LOGIN, security_key=security_key)
+    Interactive({}).produce([_entry("api_key", manifest)], ctx)
+    assert given == [security_key]
 
 
 def test_login_menu_ignores_the_manifest_blocks(tmp_path: Path, monkeypatch) -> None:

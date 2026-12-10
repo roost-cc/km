@@ -6,7 +6,9 @@ Operator-driven rotation. For each rotation-group invocation:
    ``url``; ``ctx.login``, F-56 D2): the ``km login`` menu
    (``km.login_menu``) opens the URL and copies its ``id``, ``password``
    or a fresh TOTP from its ``mfa`` on keypress until the operator
-   continues. Ctrl-C or
+   continues. When the login has a ``passkey``, its ``k`` answers one
+   security key sign-in (``ctx.security_key``, set by `km rotate`); it
+   never registers a passkey. Ctrl-C or
    Ctrl-D in the menu aborts the group (``ProducerContractError``).
 2. **Paste-back**: prompt ``Enter new <name>:`` once per secret in the
    group; collect new values. Empty input on any secret aborts the
@@ -89,6 +91,7 @@ class Interactive(Producer):
                     manifest_path.stem,
                     open_login=True,
                     exit_label="continue to new values",
+                    security_key=ctx.security_key,
                 )
             except NotATTY:
                 raise ProducerContractError(

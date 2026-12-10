@@ -30,6 +30,8 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
+from km import logins
+from km.commands import _key
 from km.commands._manifests import load_or_report, project_manifests, resolve_slug
 from km.config import load as load_config
 from km.config import resolve_config_path
@@ -138,6 +140,7 @@ def _collect_results(
 
 def _rotate_one_manifest(
     manifest_path: Path,
+    slug: str,
     *,
     cfg,
     project: Project,
@@ -156,6 +159,13 @@ def _rotate_one_manifest(
     except ValueError as err:
         _error(f"{manifest_path}: {describe_error(err)}")
         return (0, 1)
+    # The rotation menu's k only signs in: the rotation writes the manifest
+    # after the menu, so the menu never stores a passkey.
+    security_key = (
+        _key.menu_exchange(cfg, logins.manifests_dir(cfg, project), slug, register=False)
+        if login is not None and "passkey" in login
+        else None
+    )
 
     rotated_n = 0
     failed_n = 0
@@ -187,6 +197,7 @@ def _rotate_one_manifest(
             group=gdata,
             revoke_old=revoke_old,
             login=login,
+            security_key=security_key,
         )
 
         # Producers self-declare their authoritative name set via
@@ -335,6 +346,7 @@ def _run_single(args: argparse.Namespace) -> int:
 
     rotated, failed = _rotate_one_manifest(
         manifest_path,
+        args.slug,
         cfg=cfg,
         project=project,
         revoke_old=args.revoke_old,
@@ -358,11 +370,11 @@ def _run_single(args: argparse.Namespace) -> int:
 def _run_batch(args: argparse.Namespace) -> int:
     cfg = load_config(resolve_config_path(args.config))
     project = load_project(cfg.project_dir)
-    files = project_manifests(project, cfg).values()
+    files = project_manifests(project, cfg).items()
 
     total_rotated = 0
     total_failed = 0
-    for f in files:
+    for slug, f in files:
         loaded, parsed = load_or_report(cfg.loader, f)
         if not loaded:
             total_failed += 1
@@ -374,6 +386,7 @@ def _run_batch(args: argparse.Namespace) -> int:
         skip = _BATCH_SKIP_PRODUCERS if args.force is None else frozenset()
         rotated, failed = _rotate_one_manifest(
             f,
+            slug,
             cfg=cfg,
             project=project,
             revoke_old=args.revoke_old,

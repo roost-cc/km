@@ -49,7 +49,7 @@ still needs to read those values for authentication.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -119,6 +119,10 @@ class ProduceContext:
     # in `km validate` also when its ``login:`` has a ``$ref`` that km
     # cannot read.
     login: Mapping[str, Any] | None = None
+    # The login menu's ``k`` exchange (``km.login_menu.run_login_menu``'s
+    # ``security_key``), sign-in only. `km rotate` sets it when the login
+    # has a ``passkey``; else None.
+    security_key: Callable[[Callable[[str], None]], bool] | None = None
 
 
 _UNSET = object()
