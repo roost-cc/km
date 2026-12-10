@@ -436,10 +436,11 @@ def test_rotate_gives_the_producer_a_sign_in_only_k_for_a_passkey_login(
     monkeypatch.setattr(interactive_producer, "run_login_menu", menu)
     monkeypatch.setattr("builtins.input", lambda prompt="": "NEW_PW")
     calls: list = []
+    codes = [0, 1]  # a success, then a failure
 
     def exchange(*args, **kwargs):
         calls.append((args, kwargs))
-        return 0
+        return codes.pop(0)
 
     monkeypatch.setattr(_key, "exchange", exchange)
 
@@ -450,9 +451,10 @@ def test_rotate_gives_the_producer_a_sign_in_only_k_for_a_passkey_login(
         return
     say = [].append
     assert security_key(say) is True
-    [(args, kwargs)] = calls
-    assert args[1:] == ((proj / "manifests").resolve(), "apple-user", None)
-    assert kwargs == {"say": say, "register": False}
+    assert security_key(say) is False
+    for args, kwargs in calls:
+        assert args[1:] == ((proj / "manifests").resolve(), "apple-user", None)
+        assert kwargs == {"say": say, "register": False}
 
 
 def test_run_single_login_ref_shows_the_referenced_login(

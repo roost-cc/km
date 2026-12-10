@@ -1309,6 +1309,22 @@ def test_km_login_k_runs_km_key_for_the_slug(
     assert err.endswith("  k  use security key\n  x  exit\n")
 
 
+def test_km_login_k_without_a_timeout_says_the_error_and_keeps_the_menu(
+    project: Path, capsys
+) -> None:
+    """The real exchange fails (no ``key.timeout_seconds``): the menu says
+    the error, keeps ``register security key`` and still copies."""
+    (project / "aws-sso.yaml").write_text(_manifest("{url: u, id: me}"))
+    rc, clip, _ = _login_run(_args(), keys=("k", "u", "x"))
+    assert rc == 0
+    assert clip.copies == ["me"]
+    menu = "aws-sso — press a key:\n  u  copy username\n  k  register security key\n  x  exit\n"
+    assert capsys.readouterr().err == (
+        menu + "error: config.yaml: key.timeout_seconds is required by km key "
+        "(a positive number of seconds)\n" + menu + "username copied\n"
+    )
+
+
 def _lock(path: Path, outside: Path) -> str:
     path.write_bytes(GIT_CRYPT_HEADER + b"x")
     return "is git-crypt ciphertext"
