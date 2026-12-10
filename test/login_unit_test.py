@@ -7,6 +7,7 @@ import base64
 import fcntl
 import functools
 import io
+import json
 import os
 import select
 import signal
@@ -18,12 +19,14 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from km import login_menu, login_screen, otp
 from km.commands import _key, _login
 from km.config import Directories, LoadedConfig
 from km.login_menu import MenuExit, NotATTY, run_login_menu
 from km.project import Project
+from km.security_key import Passkey
 
 SECRET = base64.b32encode(b"12345678901234567890").decode("ascii")
 ACCOUNT = {
@@ -1394,8 +1397,35 @@ def test_km_login_no_usable_fields(project: Path, capsys) -> None:
     assert rc == 1
     assert opened.calls == []
     assert capsys.readouterr().err == (
-        f"error: {path.resolve()}: no non-empty string `login.id`, `login.password` or `login.mfa`\n"
+        f"error: {path.resolve()}: no non-empty string `login.id`, `login.password` or "
+        "`login.mfa`, and no `login.passkey`\n"
     )
+
+
+def _passkey_flow() -> str:
+    """A valid ``login.passkey`` as a YAML flow mapping."""
+    passkey = Passkey("example.com", b"c", b"u", ec.generate_private_key(ec.SECP256R1()))
+    return json.dumps(passkey.to_login())
+
+
+@pytest.mark.parametrize(
+    ("login", "no_open"),
+    [
+        ("{url: 'https://example.com/', passkey: PK}", False),
+        ("{url: 'https://example.com/', passkey: PK}", True),
+        ("{command: [aws, sso, login], passkey: PK}", True),
+    ],
+    ids=["url", "url-no-open", "command-no-open"],
+)
+def test_km_login_shows_k_for_a_passkey_only_login(
+    project: Path, login: str, no_open: bool, capsys
+) -> None:
+    """A login with a passkey and nothing to copy shows the menu with `k`,
+    for every way the guard can refuse a login with nothing to copy."""
+    (project / "aws-sso.yaml").write_text(_manifest(login.replace("PK", _passkey_flow())))
+    rc, _, _ = _login_run(_args(no_open=no_open))
+    assert rc == 0
+    assert "aws-sso — press a key:\n  k  use security key\n" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

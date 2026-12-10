@@ -540,10 +540,12 @@ open. When the operator leaves the menu while the program
 runs, km stops it (SIGTERM, then SIGKILL after 2 seconds). If the
 program cannot start (for example, it is not installed), km prints one
 `warn: cannot start <program>: …` line and still shows the menu.
-`--no-open` skips both. A login with `command` may have none of `id`,
-`password` and `mfa`: `km login` then starts the program and shows a
-menu with no copy keys, and `km login --no-open` rejects the login
-(``no non-empty string `login.id`, `login.password` or `login.mfa` ``).
+`--no-open` skips both. A login with `command` or `passkey` may have
+none of `id`, `password` and `mfa`: `km login` then shows a menu with no
+copy keys (and starts the program). Without a `passkey`, km rejects a
+`url` login with nothing to copy, and so does `km login --no-open` for a
+`command` login (``no non-empty string `login.id`, `login.password` or
+`login.mfa`, and no `login.passkey` ``).
 The `interactive` producer shows the menu only for a login with `url`,
 so a rotation never starts a command. Its menu offers `k` only for a
 login with a `passkey`, and there `k` only signs in: km refuses a

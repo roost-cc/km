@@ -32,12 +32,13 @@ def run(args: argparse.Namespace, **menu_io) -> int:
         return _error(err.message)
     if login is None:
         return _error(logins.unknown_message(cfg.loader, slug, manifests_dir, None, "logins"))
-    # A login's command is worth running with nothing to copy; a url is not.
+    # A login's command is worth running with nothing to copy, and so is a
+    # passkey for `k`; a url alone is not.
     starts_command = "command" in login and not args.no_open
-    if not login_menu.usable_fields(login) and not starts_command:
+    if not (login_menu.usable_fields(login) or starts_command or "passkey" in login):
         return _error(
             f"{manifest_path(manifests_dir, slug)}: no non-empty string "
-            "`login.id`, `login.password` or `login.mfa`"
+            "`login.id`, `login.password` or `login.mfa`, and no `login.passkey`"
         )
 
     try:
