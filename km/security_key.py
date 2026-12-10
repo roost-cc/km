@@ -284,7 +284,7 @@ class SecurityKey:
                 )
             )
         if not probe:
-            answer = self._confirm(rp_id, "sign in with the stored passkey, which is for this site")
+            answer = self._confirm(rp_id, "sign in with the stored passkey")
             if answer is not Answer.APPROVE:
                 return _refused(answer)
         auth_data = AuthenticatorData.create(_rp_id_hash(rp_id), FLAG(0) if probe else FLAG.UP, 0)

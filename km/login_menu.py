@@ -167,7 +167,7 @@ def menu_terminal_size() -> os.terminal_size:
     return os.terminal_size((80, 24))
 
 
-def _say(line: str) -> None:
+def say_line(line: str) -> None:
     sys.stderr.write(f"{line}\n")
     sys.stderr.flush()
 
@@ -293,7 +293,7 @@ def run_login_menu(
         else:
             full = terminal_size()
             size = (full.lines, full.columns)
-            say, on_output = _say, _write_output
+            say, on_output = say_line, _write_output
         if run_command:
             argv = login["command"]
 
@@ -315,7 +315,7 @@ def run_login_menu(
             open_url(login["url"])
         if screen is None:
             for line in menu_lines(command_runs):
-                _say(line)
+                say_line(line)
 
         while True:
             key = read_key()
@@ -404,4 +404,4 @@ def clear_clipboard(clear: Callable[[], bool] = clipboard.clear) -> None:
         cleared = clear()
     except Exception:  # noqa: BLE001
         cleared = False
-    _say("clipboard cleared" if cleared else "clipboard not cleared (no clipboard available)")
+    say_line("clipboard cleared" if cleared else "clipboard not cleared (no clipboard available)")

@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import io
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import _ctap_pair as pair
@@ -97,16 +98,19 @@ class _Keys:
 
 
 class _Run:
-    """`km key` running in a thread on an in-memory device."""
+    """`km key` (or ``run``, called with ``open_device`` and ``keys``)
+    running in a thread on an in-memory device."""
 
-    def __init__(self, args: argparse.Namespace, keys: _Keys) -> None:
+    def __init__(
+        self, args: argparse.Namespace | None, keys: _Keys, run: Callable[..., int] | None = None
+    ) -> None:
         self.pipe = pair.Pipe()
         self.status: list[int] = []
         device = contextlib.nullcontext(pair.DeviceTransport(self.pipe))
+        if run is None:
+            run = functools.partial(_key.run, args)
         self._thread = threading.Thread(
-            target=lambda: self.status.append(
-                _key.run(args, open_device=lambda: device, keys=lambda: keys)
-            )
+            target=lambda: self.status.append(run(open_device=lambda: device, keys=lambda: keys))
         )
 
     def __enter__(self) -> _Run:
@@ -142,9 +146,7 @@ def test_register_stores_the_passkey_and_keeps_the_rest_of_the_manifest(
     err = capsys.readouterr().err
     assert err == (
         "site: security key ready; waiting 10s for a request\n"
-        f"site: {SITE}\n"
-        "register a new passkey\n"
-        "approve? [space/y] approve\n"
+        f"{SITE}: register a new passkey; approve? [space/y]\n"
         f"site: stored a new passkey for {SITE}\n"
     )
     assert yaml.safe_load(path.read_text())["login"]["passkey"]["private_key"] not in err
@@ -161,7 +163,10 @@ def test_register_replaces_the_stored_passkey_and_says_for_which_site(
     new = yaml.safe_load(path.read_text())["login"]["passkey"]
     assert new["rp_id"] == SITE and new != old.to_login()
     err = capsys.readouterr().err
-    assert "register a new passkey, replacing the stored passkey for old.example\n" in err
+    assert (
+        f"{SITE}: register a new passkey, replacing the stored passkey for old.example; "
+        "approve? [space/y]\n"
+    ) in err
     assert err.endswith(
         f"site: stored a new passkey for {SITE}, replacing the stored passkey for old.example\n"
     )
@@ -229,8 +234,51 @@ def test_sign_answers_with_the_stored_passkey(config: LoadedConfig, capsys) -> N
     assertion.verify(CLIENT_DATA_HASH, ES256.from_cryptography_key(stored.private_key.public_key()))
     assert path.read_text() == before
     err = capsys.readouterr().err
-    assert "sign in with the stored passkey, which is for this site\n" in err
+    assert f"{SITE}: sign in with the stored passkey; approve? [space/y]\n" in err
     assert err.endswith(f"site: signed in to {SITE}\n")
+
+
+def _exchange(config: LoadedConfig, lines: list[str], **kwargs) -> Callable[..., int]:
+    return functools.partial(
+        _key.exchange,
+        config,
+        config.project_dir / "manifests",
+        "site",
+        None,
+        say=lines.append,
+        **kwargs,
+    )
+
+
+def test_exchange_says_each_line_through_say(config: LoadedConfig, capsys) -> None:
+    _manifest(config, _with_passkey(_passkey()))
+    lines: list[str] = []
+    with _Run(None, _Keys(" "), _exchange(config, lines)) as run:
+        pair.ctap2(run.pipe).get_assertion(SITE, CLIENT_DATA_HASH)
+    assert run.status == [0]
+    assert lines == [
+        "site: security key ready; waiting 10s for a request",
+        f"{SITE}: sign in with the stored passkey; approve? [space/y]",
+        f"site: signed in to {SITE}",
+    ]
+    assert capsys.readouterr().err == ""
+
+
+def test_exchange_without_register_refuses_a_register_before_asking(
+    config: LoadedConfig, capsys
+) -> None:
+    path = _manifest(config, _INLINE_LOGIN)
+    lines: list[str] = []
+    keys = _Keys(" ")
+    with (
+        _Run(None, keys, _exchange(config, lines, register=False)) as run,
+        pytest.raises(CtapError) as err,
+    ):
+        _register(pair.ctap2(run.pipe))
+    assert err.value.code == ERR.OPERATION_DENIED
+    assert run.status == [1] and keys.questions == 0
+    assert lines[-1] == "site: refused before asking: the rotation menu does not register a passkey"
+    assert path.read_text() == _INLINE_LOGIN
 
 
 def test_a_probe_does_not_end_the_run(config: LoadedConfig, capsys) -> None:
@@ -252,7 +300,7 @@ def test_any_other_key_denies(config: LoadedConfig, capsys, key: str) -> None:
     assert err.value.code == ERR.OPERATION_DENIED
     assert run.status == [1]
     err_text = capsys.readouterr().err
-    assert err_text.endswith("approve? [space/y] deny\nsite: denied\n")
+    assert err_text.endswith("approve? [space/y]\nsite: denied\n")
 
 
 def test_no_answer_within_the_timeout_gets_user_action_timeout(
@@ -264,7 +312,7 @@ def test_no_answer_within_the_timeout_gets_user_action_timeout(
     assert err.value.code == ERR.USER_ACTION_TIMEOUT
     assert run.status == [1]
     assert capsys.readouterr().err.endswith(
-        "approve? [space/y] timeout\nsite: timed out waiting for approval\n"
+        "approve? [space/y]\nsite: timed out waiting for approval\n"
     )
 
 
@@ -278,7 +326,7 @@ def test_a_browser_cancel_ends_the_wait(config: LoadedConfig, capsys) -> None:
     assert err.value.code == ERR.KEEPALIVE_CANCEL
     assert run.status == [1]
     assert capsys.readouterr().err.endswith(
-        "approve? [space/y] cancel\nsite: the browser cancelled the request\n"
+        "approve? [space/y]\nsite: the browser cancelled the request\n"
     )
 
 

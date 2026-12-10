@@ -6,6 +6,10 @@ Resolves ``<project>/<directories.manifests>/<slug>.yaml``'s effective login
 sign-in request with the login's ``passkey`` (:mod:`km.security_key`), after
 the operator approves it on the terminal. Then km removes the device and
 exits. Status lines go to stderr and never hold a passkey value.
+
+:func:`exchange` is that one exchange. The ``k`` entry of ``km login``'s
+menu and of the rotation menu runs it too (:func:`menu_exchange`), with
+its lines on the menu's status line.
 """
 
 from __future__ import annotations
@@ -18,22 +22,25 @@ import termios
 import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
+from pathlib import Path
 from typing import Protocol
 
 from fido2.ctap import STATUS
 from fido2.hid import CTAPHID
 
 from km import ctaphid, login_menu, logins
+from km.config import LoadedConfig, resolve_config_path
 from km.config import load as load_config
-from km.config import resolve_config_path
 from km.errors import describe_error
-from km.errors import report_error as _error
 from km.manifest import manifest_path
 from km.project import resolve_project
 from km.security_key import Answer, Passkey, PasskeyError, SecurityKey
 
 _POINTER = "/login/passkey"
 _APPROVE_KEYS = (" ", "y")
+# Why the rotation menu's exchange refuses a register: a rotation writes the
+# manifest after the menu, so it never stores a passkey in the middle of one.
+_NO_REGISTER = "the rotation menu does not register a passkey"
 # How long one step of the approval wait lasts: a keepalive per step.
 _STEP = 0.1
 
@@ -81,11 +88,6 @@ class TerminalKeys:
         return login_menu.read_key(self._fd)
 
 
-def _say(line: str, end: str = "\n") -> None:
-    sys.stderr.write(f"{line}{end}")
-    sys.stderr.flush()
-
-
 def _uhid_device() -> AbstractContextManager[ctaphid.Transport]:
     from km.uhid_device import open_device
 
@@ -101,18 +103,51 @@ def run(
 ) -> int:
     cfg = load_config(resolve_config_path(args.config))
     project = resolve_project()
-    manifests_dir = logins.manifests_dir(cfg, project)
+    return exchange(
+        cfg,
+        logins.manifests_dir(cfg, project),
+        args.slug,
+        args.timeout,
+        say=login_menu.say_line,
+        open_device=open_device,
+        keys=keys,
+        now=now,
+    )
 
-    slug = args.slug
+
+def exchange(
+    cfg: LoadedConfig,
+    manifests_dir: Path,
+    slug: str,
+    timeout: int | None,
+    *,
+    say: Callable[[str], None],
+    register: bool = True,
+    open_device: Callable[[], AbstractContextManager[ctaphid.Transport]] = _uhid_device,
+    keys: Callable[[], AbstractContextManager[Keys]] = TerminalKeys,
+    now: Callable[[], float] = time.monotonic,
+) -> int:
+    """The one ``km key`` exchange, which ``km key`` and both login menus
+    run: load ``slug``'s effective login, make the device, answer one
+    register or sign-in request and remove the device. Each line, an error
+    too, is one whole line through ``say``. ``timeout`` None uses
+    ``key.timeout_seconds``. ``register`` False refuses a register before
+    asking, so the exchange never writes the manifest. Returns 0 when the
+    request succeeded, else 1."""
+
+    def error(message: str) -> int:
+        say(f"error: {message}")
+        return 1
+
     try:
         login = logins.load(cfg.loader, manifests_dir, slug)
     except logins.LoginError as err:
-        return _error(err.message)
+        return error(err.message)
     if login is None:
-        return _error(logins.unknown_message(cfg.loader, slug, manifests_dir, None, "logins"))
-    timeout = args.timeout or cfg.key_timeout_seconds
+        return error(logins.unknown_message(cfg.loader, slug, manifests_dir, None, "logins"))
+    timeout = timeout or cfg.key_timeout_seconds
     if timeout is None:
-        return _error(
+        return error(
             "config.yaml: key.timeout_seconds is required by km key (a positive number of seconds)"
         )
     path = manifest_path(manifests_dir, slug)
@@ -121,15 +156,25 @@ def run(
             try:
                 passkey = Passkey.from_login(login["passkey"]) if "passkey" in login else None
             except PasskeyError as err:
-                return _error(f"{path}: {err.message}")
-            return _serve(slug, cfg.loader.file(path), passkey, timeout, open_device, terminal, now)
+                return error(f"{path}: {err.message}")
+            file = cfg.loader.file(path)
+            return _serve(slug, file, passkey, timeout, open_device, terminal, now, say, register)
     except login_menu.NotATTY:
-        return _error("km key needs an interactive terminal")
+        return error("km key needs an interactive terminal")
     except OSError as err:
-        return _error(describe_error(err))
+        return error(describe_error(err))
 
 
-def _serve(slug, file, passkey, timeout, open_device, terminal: Keys, now) -> int:
+def menu_exchange(
+    cfg: LoadedConfig, manifests_dir: Path, slug: str, *, register: bool
+) -> Callable[[Callable[[str], None]], bool]:
+    """The login menu's ``k`` entry for ``slug``: given the menu's ``say``,
+    it runs one :func:`exchange` and returns True when it succeeded.
+    ``km login`` and ``km rotate`` both build theirs here."""
+    return lambda say: exchange(cfg, manifests_dir, slug, None, say=say, register=register) == 0
+
+
+def _serve(slug, file, passkey, timeout, open_device, terminal: Keys, now, say, register) -> int:
     """Run the device until the one request is answered or ``timeout``
     seconds pass."""
     with open_device() as transport:
@@ -138,15 +183,13 @@ def _serve(slug, file, passkey, timeout, open_device, terminal: Keys, now) -> in
         channel = 0  # the channel of the request in progress
 
         def confirm(site: str, note: str) -> Answer:
-            _say(f"site: {site}")
-            _say(note)
-            _say("approve? [space/y] ", end="")
+            say(f"{site}: {note}; approve? [space/y]")
             with terminal.approval():
-                answer = _wait(framer, channel, terminal, deadline, now)
-            _say(answer.value)
-            return answer
+                return _wait(framer, channel, terminal, deadline, now)
 
         def check_store() -> str | None:
+            if not register:
+                return f"refused before asking: {_NO_REGISTER}"
             try:
                 file.check_write(_POINTER)
             except Exception as err:  # noqa: BLE001 -- what the store would fail on
@@ -157,11 +200,11 @@ def _serve(slug, file, passkey, timeout, open_device, terminal: Keys, now) -> in
             file.write({_POINTER: new.to_login()})
 
         key = SecurityKey(passkey, confirm=confirm, store=store, check_store=check_store)
-        _say(f"{slug}: security key ready; waiting {timeout}s for a request")
+        say(f"{slug}: security key ready; waiting {timeout}s for a request")
         while True:
             left = deadline - now()
             if left <= 0:
-                _say(f"{slug}: no request within {timeout}s")
+                say(f"{slug}: no request within {timeout}s")
                 return 1
             request = framer.receive(min(left, _STEP))
             if request is None or request.cmd != CTAPHID.CBOR:
@@ -170,7 +213,7 @@ def _serve(slug, file, passkey, timeout, open_device, terminal: Keys, now) -> in
             response, result = key.handle(request.payload)
             framer.send(request.cid, CTAPHID.CBOR, response)
             if result is not None:
-                _say(f"{slug}: {result.line}")
+                say(f"{slug}: {result.line}")
                 return 0 if result.ok else 1
 
 

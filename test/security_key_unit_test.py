@@ -321,7 +321,7 @@ def test_sign_by_allow_list_signs_with_the_stored_key() -> None:
     assert assertion.credential["id"] == stored.credential_id
     assert assertion.auth_data.flags == FLAG.UP and assertion.auth_data.counter == 0
     assert assertion.user is None
-    assert operator.asked == [(SITE, "sign in with the stored passkey, which is for this site")]
+    assert operator.asked == [(SITE, "sign in with the stored passkey")]
     assert operator.stored == []
     assert results[-1] == Result(True, f"signed in to {SITE}")
 
