@@ -548,7 +548,8 @@ program cannot start (for example, it is not installed), km prints one
 `warn: cannot start <program>: …` line and still shows the menu.
 `--no-open` skips both. A login with `command` or `passkey` may have
 none of `id`, `password` and `mfa`: `km login` then shows a menu with no
-copy keys (and starts the program). Without a `passkey`, km rejects a
+copy keys, and starts the program if the login has a `command` and
+`--no-open` is not set. Without a `passkey`, km rejects a
 `url` login with nothing to copy, and so does `km login --no-open` for a
 `command` login (``no non-empty string `login.id`, `login.password` or
 `login.mfa`, and no `login.passkey` ``).
