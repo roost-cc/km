@@ -129,7 +129,7 @@ directories:
 
 environments: [dev, test]
 
-# How long `km key` waits for an approved request (see Security key).
+# How long `km key` and the menus' `k` wait for an approved request (see Security key).
 key:
   timeout_seconds: 120
 
@@ -188,9 +188,10 @@ differs per instance lives in a manifest of its own (see
 [Instance credentials](#instance-credentials)).
 
 `key:` is optional. Its one key, `timeout_seconds`, a positive integer,
-is how many seconds `km key` waits for a request that the operator
-approves. km has no built-in value: `km key` fails without it, unless
-`--timeout SECONDS` gives one for the run. No other command reads it.
+is how many seconds `km key`, and `k` in the `km login` and `km rotate`
+menus, wait for a request that the operator approves. km has no built-in
+value: `km key` and `k` fail without it, unless `km key --timeout
+SECONDS` gives one for the run. No other command reads it.
 `km init` writes `timeout_seconds: 120`.
 
 Leave out a key to take its default. A present null fails the load with
@@ -475,8 +476,8 @@ exactly one of `url` (the well-known login URL, a string) and `command`
 (the program `km login` starts and its arguments, a non-empty list of
 strings), and some of `id` (the username), `password` and `mfa` (a
 base32 TOTP secret), each a string, and `passkey` (the security key's
-passkey that `km key` writes, see [Security key](#security-key)). A
-null value counts as absent.
+passkey that `km key` or `km login`'s `k` writes, see
+[Security key](#security-key)). A null value counts as absent.
 `login:` itself and each of its values, or an item of `command`, may be
 a `$ref` (see References below):
 
@@ -684,9 +685,9 @@ echo uhid | sudo tee /etc/modules-load.d/uhid.conf
 getfacl -p /dev/uhid | grep "$USER"
 ```
 
-If km cannot open `/dev/uhid`, `km key` fails with one message that
-points here. km never asks for sudo. `km key` needs an interactive
-terminal and Linux.
+If km cannot open `/dev/uhid`, `km key` and the menus' `k` fail with
+one message that points here. km never asks for sudo. `km key` and `k`
+need an interactive terminal and Linux.
 
 ### References
 

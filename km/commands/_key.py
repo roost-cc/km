@@ -46,7 +46,7 @@ _STEP = 0.1
 
 
 class Keys(Protocol):
-    """The operator's keyboard while ``km key`` runs."""
+    """The operator's keyboard while ``km key``, or a menu's ``k``, runs."""
 
     def approval(self) -> AbstractContextManager[None]:
         """Hold the keyboard for one approval question."""
@@ -56,7 +56,7 @@ class Keys(Protocol):
 
 
 class TerminalKeys:
-    """km's terminal while ``km key`` runs, in cbreak mode
+    """km's terminal while ``km key``, or a menu's ``k``, runs, in cbreak mode
     (:class:`km.login_menu.TerminalMode`). The signal keys are off only
     during an approval question, so Ctrl-C there reads as a key that
     denies, and Ctrl-C at any other time stops km. Raises

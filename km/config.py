@@ -55,8 +55,9 @@ file holds:
   …}``) is read with its target.
 
 - ``key:`` — optional: a mapping whose one key, ``timeout_seconds`` (a
-  positive integer), is how long ``km key`` waits for an approved request
-  (S-1146). km has no built-in value: ``km key`` fails without it.
+  positive integer), is how long ``km key`` and the login menus' ``k``
+  wait for an approved request (S-1146, S-2056). km has no built-in
+  value: both fail without it.
 
 Each of these top-level keys that is present must hold its value: a
 present null ``directories:``, ``environments:``, ``targets:``, ``key:``
@@ -276,7 +277,7 @@ class LoadedConfig:
     mapping_problems: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     # The project's loader (F-177 D8): every reader of a manifest uses it.
     loader: refs.Loader | None = None
-    # `key.timeout_seconds`: how long `km key` waits; None when not set.
+    # `key.timeout_seconds`: how long `km key` and the menus' `k` wait; None when not set.
     key_timeout_seconds: int | None = None
 
     def __post_init__(self) -> None:

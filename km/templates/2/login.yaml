@@ -7,14 +7,16 @@
 # `km validate` reports this manifest until you give one of them.
 #
 # During rotation the `interactive` producer opens `url` and shows the
-# `km login` menu, which copies `id`, `password` or a fresh TOTP from `mfa`.
+# `km login` menu, which copies `id`, `password` or a fresh TOTP from `mfa`,
+# and with a `passkey` signs in with it on `k`.
 login:
   # url: https://example.com/login
   # command: [program, arg, …]
   # id: login@example.com
   password: { $$ref: '#/secrets/password' }
   # mfa: <base32 TOTP secret>
-  # passkey: `km key` writes it when it registers a security key.
+  # passkey: `km key`, or `k` in the `km login` menu, writes it when it
+  # registers a security key.
 
 # Optional: anything else about the account (backup codes, SSO settings,
 # hints). km never reads it.
