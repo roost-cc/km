@@ -715,8 +715,54 @@ def test_region_mode_a_command_exit_during_k_keeps_the_question(capsysbinary) ->
     _region_menu(["k", "x"], term=term, starter=starter, security_key=security_key)
     assert status_rows == [question.encode() + b"\x1b8"]
     tail = term.data.split(_status_row("site: signed in to example.com"), 1)[1]
-    assert tail.startswith(_status_row("aws exited with code 0"))
+    assert tail.startswith(_status_row("site: signed in to example.com; aws exited with code 0"))
     assert capsysbinary.readouterr() == (b"", b"")
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "site: signed in to example.com",
+        "site: no request within 120s",
+        "error: example.com: cannot store the passkey: disk full",
+        "refused before asking: origin mismatch",
+    ],
+)
+def test_region_mode_a_command_exit_during_k_keeps_the_result_line(result: str) -> None:
+    """The last status line after the exchange holds its result and the exit."""
+    term = _Screen()
+    starter = _Starter()
+
+    def security_key(say) -> bool:
+        say("example.com: approve? [space/y]")
+        starter.on_exit(0)
+        say(result)
+        return False
+
+    _region_menu(["k", "x"], term=term, starter=starter, security_key=security_key)
+    rows = term.data.split(b"\x1b[2K")
+    combined = f"{result}; aws exited with code 0".encode()
+    assert any(row.startswith(combined + b"\x1b8") for row in rows)
+    assert not any(row.startswith(b"aws exited with code 0") for row in rows)
+
+
+@pytest.mark.parametrize("interrupted", [False, True], ids=["ends", "ctrl-c"])
+def test_plain_mode_a_command_exit_during_k_is_said_at_once(capsys, interrupted: bool) -> None:
+    """In plain mode no line replaces another, so the exit line comes at
+    once, before the exchange ends, and also when Ctrl-C ends the menu."""
+    starter = _Starter()
+
+    def security_key(say) -> bool:
+        say("example.com: approve? [space/y]")
+        starter.on_exit(0)
+        say("before the end")
+        if interrupted:
+            raise KeyboardInterrupt
+        return True
+
+    _menu(["k", "x"], COMMAND_LOGIN, start_command=starter, security_key=security_key)
+    err = capsys.readouterr().err
+    assert "approve? [space/y]\naws exited with code 0\nbefore the end\n" in err
 
 
 def test_region_mode_errors_and_failed_copies_replace_the_status_row(capsysbinary) -> None:

@@ -249,8 +249,12 @@ def run_login_menu(
     With ``security_key`` set, the menu offers ``k``: called with the menu's
     status-line writer, ``security_key`` runs one ``km key`` exchange for
     the login and returns True when it succeeded. Its lines are status
-    lines; then the menu is shown again. The ``k`` line says ``use`` when
-    the login has a ``passkey`` or an exchange succeeded, else ``register``.
+    lines; then the menu is shown again. In region mode, a command exit
+    during the exchange waits for its end, and then one status line says
+    the exchange's last line and the exit line (``site: …; aws exited with
+    code 0``). In plain mode, km says the exit line at once. The ``k``
+    line says ``use`` when the login has a ``passkey`` or an exchange
+    succeeded, else ``register``.
     """
     if not isatty():
         raise NotATTY("stdin is not a terminal")
@@ -288,8 +292,9 @@ def run_login_menu(
     command_runs = False  # the menu offers the typing key
     typing = False  # keys go to the command
     stopping = False  # the menu is ending: the callbacks leave the command alone
-    # While ``k`` runs: the command's exit line, said after the exchange, so
-    # it does not replace the approval question on the status row.
+    # While ``k`` runs in region mode: the command's exit line, held so it
+    # does not replace the approval question on the one status row. After
+    # the exchange, one status line says the exchange's last line, then it.
     held: list[str] | None = None
 
     def end_command() -> bool:
@@ -375,20 +380,26 @@ def run_login_menu(
             if key in _ABORT_KEYS:
                 break
             if key == _KEY_KEY and security_key is not None:
+                if screen is None:
+                    has_passkey = security_key(say) or has_passkey
+                    show_menu()
+                    continue
+                said: list[str] = []
+
+                def say_and_keep(line: str, said: list[str] = said) -> None:
+                    said.append(line)
+                    say(line)
+
                 # Outside the lock: the exchange blocks, and ``on_exit``
-                # needs the lock to say a command's exit.
+                # needs the lock to hold a command's exit.
                 with lock:
                     held = []
-                has_passkey = security_key(say) or has_passkey
+                has_passkey = security_key(say_and_keep) or has_passkey
                 with lock:
-                    for line in held:
-                        say(line)
+                    if held:
+                        say("; ".join(said[-1:] + held))
                     held = None
-                if screen is None:
-                    show_menu()
-                else:
-                    with lock:
-                        screen.set_menu(menu_lines(command_runs))
+                    screen.set_menu(menu_lines(command_runs))
                 continue
             if key not in fields:
                 continue

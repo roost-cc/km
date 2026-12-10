@@ -526,6 +526,11 @@ program's output: km writes it there unchanged, and the
 pseudo-terminal has the region's size. Each status line (a field
 copied, the MFA wait, an error, the program's exit code such as
 `aws exited with code 0`, each line of a `k` exchange) replaces the one before it, under the menu.
+If the program exits during a `k` exchange, km keeps the exchange's
+question on the status line; after the exchange, one status line says
+its result and the exit, such as
+`site: no request within 120s; aws exited with code 0`. In plain mode,
+km prints the exit line at once.
 After a resize of the terminal, km sets the region again, redraws the
 menu and resizes the pseudo-terminal. When the menu ends, km resets the
 region and erases the menu rows; the output stays on screen. Otherwise
