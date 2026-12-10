@@ -88,29 +88,23 @@ class Twilio(Producer):
             sys.stderr.write(f"twilio: POST {sec_url} -> {sec_resp.status_code}\n")
             if sec_resp.status_code not in (200, 201):
                 raise ProducerContractError(
-                    f"twilio producer: secondary-create failed "
-                    f"({sec_resp.status_code}): {_truncate(sec_resp.text)}"
+                    f"twilio producer: secondary-create failed ({sec_resp.status_code}): {_truncate(sec_resp.text)}"
                 )
             sec_body = sec_resp.json()
             secondary_token = sec_body.get("secondary_auth_token")
             if not isinstance(secondary_token, str) or not secondary_token:
-                raise ProducerContractError(
-                    "twilio producer: secondary-create response missing `secondary_auth_token`"
-                )
+                raise ProducerContractError("twilio producer: secondary-create response missing `secondary_auth_token`")
 
             prom_url = f"{_ACCOUNTS_ROOT}/AuthTokens/Promote"
             prom_resp = client.post(prom_url, auth=auth)
             sys.stderr.write(f"twilio: POST {prom_url} -> {prom_resp.status_code}\n")
             if prom_resp.status_code not in (200, 201):
                 raise ProducerContractError(
-                    f"twilio producer: promote failed "
-                    f"({prom_resp.status_code}): {_truncate(prom_resp.text)}"
+                    f"twilio producer: promote failed ({prom_resp.status_code}): {_truncate(prom_resp.text)}"
                 )
             prom_body = prom_resp.json()
             new_primary = prom_body.get("auth_token")
             if not isinstance(new_primary, str) or not new_primary:
-                raise ProducerContractError(
-                    "twilio producer: promote response missing `auth_token`"
-                )
+                raise ProducerContractError("twilio producer: promote response missing `auth_token`")
 
         return [Secret(name=token_entry.name, value=new_primary)]

@@ -191,9 +191,7 @@ def test_collect_results_accepts_glob_pattern(tmp_path: Path) -> None:
     assert out == {"account_private_key": "PRIV", "account_public_key": "PUB"}
 
 
-def test_collect_results_rejects_non_secret(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_collect_results_rejects_non_secret(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     out = _rotate._collect_results(
         ["bad"],  # not a Secret
         {"a"},
@@ -204,9 +202,7 @@ def test_collect_results_rejects_non_secret(
     assert "non-Secret" in capsys.readouterr().err
 
 
-def test_collect_results_rejects_unknown_name(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_collect_results_rejects_unknown_name(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from km.producers.contract import Secret
 
     out = _rotate._collect_results(
@@ -222,9 +218,7 @@ def test_collect_results_rejects_unknown_name(
 # --- the slug positional ---
 
 
-def test_an_unknown_slug_is_a_usage_error_listing_the_slugs(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_an_unknown_slug_is_a_usage_error_listing_the_slugs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     proj = _make_project(tmp_path)
     (proj / "manifests" / "google.yaml").write_text("service: google\n")
     (proj / "manifests" / "jwt.yaml").write_text("service: jwt\n")
@@ -235,9 +229,7 @@ def test_an_unknown_slug_is_a_usage_error_listing_the_slugs(
         assert f"no manifest {slug!r} (have: google, jwt)" in capsys.readouterr().err
 
 
-def test_a_nested_manifest_rotates_by_its_path_slug(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_a_nested_manifest_rotates_by_its_path_slug(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """F-177 D14: `km rotate infisical/local` rotates
     manifests/infisical/local.yaml, and the batch walk reaches it; the
     file stem alone names no manifest."""
@@ -267,9 +259,7 @@ def test_a_nested_manifest_rotates_by_its_path_slug(
     assert secret() not in ("OLD", "", batch)
 
 
-def test_the_slug_resolves_from_anywhere_through_the_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_slug_resolves_from_anywhere_through_the_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     proj = _make_project(tmp_path)
     (proj / "manifests" / "s.yaml").write_text(
         "service: s\nsecrets:\n  k: OLD\nrotation:\n  runbook: r.md\n  groups:\n"
@@ -316,9 +306,7 @@ def test_run_single_static_producer_passthrough(tmp_path: Path) -> None:
     assert data["rotation"]["groups"]["g"]["last_rotated"] == dt.date.today().isoformat()
 
 
-def test_run_single_interactive_producer_writes_secrets(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_run_single_interactive_producer_writes_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     proj = _make_project(tmp_path)
     manifest = proj / "manifests" / "acme.yaml"
     manifest.write_text(
@@ -399,9 +387,7 @@ def test_run_single_login_only_manifest_writes_only_the_manifest(
 
     rc = _rotate.run(_make_args(slug=manifest.stem, config=str(_config_path(proj))))
     assert rc == 0
-    assert seen == [
-        {"url": "https://appleid.apple.com/", "id": "me@example.com", "password": "OLD"}
-    ]
+    assert seen == [{"url": "https://appleid.apple.com/", "id": "me@example.com", "password": "OLD"}]
     data = yaml.safe_load(manifest.read_text())
     assert data["secrets"]["password"] == "NEW_PW"
     assert data["notes"] == {"backup_codes": [1, 2]}
@@ -409,9 +395,7 @@ def test_run_single_login_only_manifest_writes_only_the_manifest(
     assert not (proj / "accounts").exists()
 
 
-def test_run_single_login_ref_shows_the_referenced_login(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_run_single_login_ref_shows_the_referenced_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     proj = _make_project(tmp_path)
     (proj / "manifests" / "apple-user.yaml").write_text(_LOGIN_ONLY)
     manifest = proj / "manifests" / "apple-api.yaml"
@@ -436,9 +420,7 @@ def test_run_single_login_ref_shows_the_referenced_login(
 
     rc = _rotate.run(_make_args(slug=manifest.stem, config=str(_config_path(proj))))
     assert rc == 0
-    assert seen == [
-        {"url": "https://appleid.apple.com/", "id": "me@example.com", "password": "OLD"}
-    ]
+    assert seen == [{"url": "https://appleid.apple.com/", "id": "me@example.com", "password": "OLD"}]
     assert yaml.safe_load(manifest.read_text())["secrets"]["api_key"] == "NEW_KEY"
 
 
@@ -576,9 +558,7 @@ def test_run_single_dry_run_does_not_write(tmp_path: Path) -> None:
     assert data["secrets"]["api_key"] == "ORIGINAL"
 
 
-def test_run_single_force_unknown_group_fails_loudly(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_run_single_force_unknown_group_fails_loudly(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     proj = _make_project(tmp_path)
     manifest = proj / "manifests" / "x.yaml"
     manifest.write_text(
@@ -625,14 +605,10 @@ def test_run_single_unknown_producer_fails(tmp_path: Path) -> None:
 # --- _run_batch ---
 
 
-def test_run_batch_skips_interactive_groups(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_run_batch_skips_interactive_groups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     proj = _make_project(tmp_path)
     # Login-only manifest without rotation: silently skipped.
-    (proj / "manifests" / "login-only.yaml").write_text(
-        "service: aws\nlogin:\n  url: u\n  id: root\n"
-    )
+    (proj / "manifests" / "login-only.yaml").write_text("service: aws\nlogin:\n  url: u\n  id: root\n")
     # Interactive: silently skipped in batch.
     (proj / "manifests" / "interactive.yaml").write_text(
         "service: acme\n"
@@ -693,9 +669,7 @@ def test_run_batch_skips_interactive_groups(
     assert (proj / "stray.yaml").read_text() == stray
 
 
-def test_run_batch_force_bypasses_producer_skip(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_run_batch_force_bypasses_producer_skip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # An operator-named group should run in batch mode regardless of
     # producer — `--force` overrides the interactive/static skip.
     proj = _make_project(tmp_path)
@@ -814,9 +788,7 @@ def test_remove_rejects_indirect_login_secret_reference(tmp_path: Path, capsys, 
     assert "cannot remove the secret named by" in capsys.readouterr().err
 
 
-def test_rotate_stops_before_produce_when_the_producer_entry_cannot_be_read(
-    tmp_path: Path, capsys
-) -> None:
+def test_rotate_stops_before_produce_when_the_producer_entry_cannot_be_read(tmp_path: Path, capsys) -> None:
     """F-178 D10: `load_producer` reads the producer's entry; a `$ref` in
     it into a project km cannot read exits with F-180's D2 error, and the
     producer never runs."""
@@ -872,23 +844,16 @@ _GROUP = "max_age_days: 30, producer: {producer}, secrets: [{declared}]"
 @pytest.mark.parametrize(
     "manifest",
     [
-        "secrets:\n  token: {$ref: '../holder.yaml#/secrets/token'}\n"
-        f"rotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
-        "secrets: {$ref: '../holder.yaml#/secrets'}\n"
-        f"rotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
-        "secrets: {$ref: '../holder.yaml#/none'}\n"
-        f"rotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
-        f"secrets:\n  token: OLD\nshared: {{{_GROUP}}}\n"
-        "rotation:\n  groups:\n    keys: {$ref: '#/shared'}\n",
-        f"secrets:\n  token: OLD\nshared:\n  keys: {{{_GROUP}}}\n"
-        "rotation:\n  groups: {$ref: '#/shared'}\n",
-        f"secrets:\n  token: OLD\nshared:\n  groups:\n    keys: {{{_GROUP}}}\n"
-        "rotation: {$ref: '#/shared'}\n",
+        f"secrets:\n  token: {{$ref: '../holder.yaml#/secrets/token'}}\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
+        f"secrets: {{$ref: '../holder.yaml#/secrets'}}\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
+        f"secrets: {{$ref: '../holder.yaml#/none'}}\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
+        f"secrets:\n  token: OLD\nshared: {{{_GROUP}}}\nrotation:\n  groups:\n    keys: {{$ref: '#/shared'}}\n",
+        f"secrets:\n  token: OLD\nshared:\n  keys: {{{_GROUP}}}\nrotation:\n  groups: {{$ref: '#/shared'}}\n",
+        f"secrets:\n  token: OLD\nshared:\n  groups:\n    keys: {{{_GROUP}}}\nrotation: {{$ref: '#/shared'}}\n",
         "secrets:\n  token: OLD\n"
         f"rotation:\n  groups:\n    keys: {{{_GROUP}, last_rotated: {{$ref: '../holder.yaml#/date'}}}}\n",
         # PyYAML loads these; the write's ruamel load refuses them.
-        f"secrets:\n  token: OLD\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\n"
-        "notes: {a: 1}\nnotes: {a: 2}\n",
+        f"secrets:\n  token: OLD\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\nnotes: {{a: 1}}\nnotes: {{a: 2}}\n",
         f"secrets:\n  token: X\n  token: OLD\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\n",
         f"secrets:\n  token: OLD\nrotation:\n  groups:\n    keys: {{{_GROUP}}}\n"
         "x: &x {a: 1}\ny: &y {b: 1}\nnotes:\n  <<: *x\n  <<: *y\n",
@@ -927,9 +892,7 @@ def test_rotate_refuses_before_any_call_when_the_manifest_cannot_be_written(
     (proj / "holder.yaml").write_text("secrets:\n  token: OLD\nnone: {}\ndate: '2020-01-01'\n")
     (proj / "manifests" / "admin.yaml").write_text("service: cf\nsecrets:\n  api_token: ADMIN\n")
     path = proj / "manifests" / "keys.yaml"
-    text = "service: keys\n" + manifest.replace("{producer}", producer).replace(
-        "{declared}", declared
-    )
+    text = "service: keys\n" + manifest.replace("{producer}", producer).replace("{declared}", declared)
     path.write_text(text)
     _config_path(proj).write_text(
         "schema: 2\nenvironments: [dev]\ntargets:\n  t:\n    manifests: [keys]\n"

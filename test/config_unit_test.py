@@ -109,17 +109,13 @@ def test_targets_and_environments_parse_in_order(tmp_path, monkeypatch) -> None:
         index=1,
     )
     # Every destination carries its whole configuration; nothing inherited.
-    assert cfg.targets["local"].destinations[0].config == {
-        "root": str((tmp_path / "secrets").resolve())
-    }
+    assert cfg.targets["local"].destinations[0].config == {"root": str((tmp_path / "secrets").resolve())}
     assert set(cfg.targets["local"].destinations[2].config) == {"dev", "test"}
     # $VAR expands.
     assert cfg.targets["remote"].destinations[0].config == {"host": "http://192.0.2.1:8888"}
     # A `producer:` entry is producer configuration, not a destination;
     # relative paths resolve against the config dir.
-    assert cfg.producer_config("aws_iam") == {
-        "credentials_file": str((tmp_path / "aws/credentials").resolve())
-    }
+    assert cfg.producer_config("aws_iam") == {"credentials_file": str((tmp_path / "aws/credentials").resolve())}
 
 
 @pytest.mark.parametrize("key", ["publishers", "producers"])
@@ -188,8 +184,7 @@ def test_values_on_an_infisical_destination_fails_the_load(tmp_path, capsys) -> 
 def _template_file(extra: str) -> str:
     return (
         "environments: [dev]\ntargets:\n  t:\n    manifests: [app]\n    destinations:\n"
-        "      - publisher: template_file\n        envs: [dev]\n        mapping: mappings/m.yaml\n"
-        + extra
+        "      - publisher: template_file\n        envs: [dev]\n        mapping: mappings/m.yaml\n" + extra
     )
 
 
@@ -220,9 +215,7 @@ def test_a_template_file_root_is_absolute_or_config_relative(tmp_path, monkeypat
     cfg = _load(tmp_path, _template_file("        root: $KM_TEST_ROOT\n"))
     assert cfg.targets["t"].destinations[0].config == {"root": "/srv/secrets"}
     cfg = _load(tmp_path, _template_file("        root: ../secrets\n"))
-    assert cfg.targets["t"].destinations[0].config == {
-        "root": str((tmp_path.parent / "secrets").resolve())
-    }
+    assert cfg.targets["t"].destinations[0].config == {"root": str((tmp_path.parent / "secrets").resolve())}
     remote = _template_file("        transport: [sh, -c]\n        remote_dir: /r\n")
     assert _load(tmp_path, remote).targets["t"].destinations[0].config["remote_dir"] == "/r"
 
@@ -240,9 +233,7 @@ def test_relative_paths_resolve_in_nested_mappings(tmp_path) -> None:
     }
 
 
-def test_undefined_variable_fails_only_the_target_that_references_it(
-    tmp_path, monkeypatch, capsys
-) -> None:
+def test_undefined_variable_fails_only_the_target_that_references_it(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.delenv("KM_TEST_HOST", raising=False)
     cfg = _load(tmp_path, CONFIG)
     assert [d.publisher for d in cfg.target("local").destinations] == [
@@ -277,9 +268,7 @@ def _target(destinations: str, manifests: str = "manifests: [app]\n") -> str:
     "body, message",
     [
         (
-            _target(
-                "      - publisher: x\n        envs: [prod]\n        mapping: mappings/m.yaml\n"
-            ),
+            _target("      - publisher: x\n        envs: [prod]\n        mapping: mappings/m.yaml\n"),
             "targets.t.destinations[0].envs: prod not in `environments:`",
         ),
         (_target("      - publisher: x\n        mapping: mappings/m.yaml\n"), ".envs is required"),
@@ -338,9 +327,7 @@ def test_malformed_targets_are_load_errors(tmp_path, capsys, body, message) -> N
 
 def test_a_bare_list_target_names_the_new_shape(tmp_path, capsys) -> None:
     with pytest.raises(SystemExit) as e:
-        _load(
-            tmp_path, "environments: [dev]\ntargets:\n  t:\n    - publisher: x\n      envs: [dev]\n"
-        )
+        _load(tmp_path, "environments: [dev]\ntargets:\n  t:\n    - publisher: x\n      envs: [dev]\n")
     assert e.value.code == 2
     err = capsys.readouterr().err
     assert "targets.t is a list; a target is now a mapping" in err
@@ -385,17 +372,13 @@ def test_producer_entries_sit_among_the_destinations(tmp_path) -> None:
     assert cfg.producer_config("aws_iam") == {"aws_profile": "p"}
 
 
-def test_unknown_target_is_a_usage_error_naming_the_declared_ones(
-    tmp_path, monkeypatch, capsys
-) -> None:
+def test_unknown_target_is_a_usage_error_naming_the_declared_ones(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("KM_TEST_HOST", "h")
     cfg = _load(tmp_path, CONFIG)
     with pytest.raises(SystemExit) as e:
         cfg.target("staging")
     assert e.value.code == 2
-    assert (
-        "unknown target 'staging'; config.yaml declares: local, remote" in capsys.readouterr().err
-    )
+    assert "unknown target 'staging'; config.yaml declares: local, remote" in capsys.readouterr().err
 
 
 def test_select_envs(tmp_path, monkeypatch, capsys) -> None:
@@ -409,9 +392,7 @@ def test_select_envs(tmp_path, monkeypatch, capsys) -> None:
     assert "unknown environment(s) prod; config.yaml declares: dev, test" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         cfg.select_envs("remote", ["dev"])
-    assert "target 'remote' accepts no destination for environment(s) dev" in (
-        capsys.readouterr().err
-    )
+    assert "target 'remote' accepts no destination for environment(s) dev" in (capsys.readouterr().err)
 
 
 def test_a_config_of_only_its_schema_has_no_targets(tmp_path) -> None:
@@ -482,9 +463,7 @@ def test_a_wrong_key_block_fails_the_load(tmp_path, capsys, body, message) -> No
 # ---------- projects: (F-180 D1, D6.2) ----------
 
 
-def test_projects_loads_with_an_unset_variable_and_the_loader_keeps_it_as_written(
-    tmp_path, monkeypatch
-) -> None:
+def test_projects_loads_with_an_unset_variable_and_the_loader_keeps_it_as_written(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("KM_TEST_UNSET", raising=False)
     cfg = _load(tmp_path, "projects:\n  https://example.test/other/: $KM_TEST_UNSET/other\n")
     assert cfg.loader.projects == {"https://example.test/other/": "$KM_TEST_UNSET/other"}
@@ -528,9 +507,7 @@ def _ref_project(tmp_path: Path, body: str):
     return _load(tmp_path, body, manifests=("app",))
 
 
-def test_a_ref_in_a_destination_and_a_producer_entry_reaches_them_as_plain_data(
-    tmp_path, monkeypatch
-) -> None:
+def test_a_ref_in_a_destination_and_a_producer_entry_reaches_them_as_plain_data(tmp_path, monkeypatch) -> None:
     """A `$ref` gives the value as written: the config's own strings are
     expanded, a value read through a `$ref` is not."""
     monkeypatch.setenv("KM_TEST_HOST", "expanded")
@@ -562,8 +539,7 @@ def _producer_target(entry: str) -> str:
     ``entry`` (its keys, under ``producer: p``); ``projects:`` maps
     :data:`_ABSENT` to a directory that does not exist."""
     return f"projects:\n  '{_ABSENT}': ./absent\n" + _target(
-        "      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n"
-        f"      - producer: p\n{entry}"
+        f"      - publisher: x\n        envs: [dev]\n        mapping: mappings/m.yaml\n      - producer: p\n{entry}"
     )
 
 
@@ -669,8 +645,7 @@ def test_a_producer_entry_behind_a_ref_in_its_target_is_read(tmp_path, destinati
     )
     cfg = _load(
         tmp_path,
-        "environments: [dev]\ntargets:\n  t:\n    manifests: [app]\n"
-        f"    destinations:{destinations}",
+        f"environments: [dev]\ntargets:\n  t:\n    manifests: [app]\n    destinations:{destinations}",
         manifests=("app",),
     )
     assert [d.label for d in cfg.target("t").destinations] == ["0:x"]
@@ -704,9 +679,7 @@ _PUB = "      - {publisher: x, envs: [dev], mapping: mappings/m.yaml}\n"
         for target in ("resolved-target", "unresolved-target")
     ],
 )
-def test_producer_config_reads_a_producer_name_written_as_ref_or_var(
-    tmp_path, monkeypatch, name, unresolved
-) -> None:
+def test_producer_config_reads_a_producer_name_written_as_ref_or_var(tmp_path, monkeypatch, name, unresolved) -> None:
     """The entry configures the producer that its `producer:` value names
     after the expansion and the `$ref`, in a target km leaves out too, and
     keeps its other keys as written until that producer loads."""
@@ -731,9 +704,7 @@ def test_producer_config_reads_a_producer_name_written_as_ref_or_var(
 @pytest.mark.parametrize(
     "targets",
     [
-        "  t:\n    manifests: [app]\n    destinations:\n"
-        + _PUB
-        + f"      - {first}\n      - {second}\n"
+        "  t:\n    manifests: [app]\n    destinations:\n" + _PUB + f"      - {first}\n      - {second}\n"
         for first, second in [
             ("{$ref: 'manifests/n.yaml#/notes/first'}", "{producer: p, host: second}"),
             ("{producer: p, host: first}", "{$ref: 'manifests/n.yaml#/notes/second'}"),
@@ -747,15 +718,11 @@ def test_producer_config_reads_a_producer_name_written_as_ref_or_var(
     + [
         "  one:\n    manifests: [app]\n"
         "    destinations: {$ref: 'manifests/n.yaml#/notes/destinations'}\n"
-        "  two:\n    manifests: [app]\n    destinations:\n"
-        + _PUB
-        + "      - {producer: p, host: second}\n",
+        "  two:\n    manifests: [app]\n    destinations:\n" + _PUB + "      - {producer: p, host: second}\n",
     ],
     ids=["whole-entry-ref-first", "whole-entry-ref-second", "name-ref", "name-var", "targets"],
 )
-def test_producer_config_takes_the_first_entry_in_config_order(
-    tmp_path, monkeypatch, targets
-) -> None:
+def test_producer_config_takes_the_first_entry_in_config_order(tmp_path, monkeypatch, targets) -> None:
     """Of two entries for one producer, the first in config order wins,
     whether a `$ref` or the target's own read reaches it."""
     monkeypatch.setenv("KM_TEST_NAME", "p")
@@ -803,9 +770,7 @@ def test_a_ref_that_does_not_resolve_fails_only_the_target_that_has_it(tmp_path,
         cfg.target("bad")
     assert e.value.code == 2
     err = capsys.readouterr().err
-    assert (
-        "target 'bad': RefError: cannot read `config.yaml#/targets/bad/destinations/0/token`" in err
-    )
+    assert "target 'bad': RefError: cannot read `config.yaml#/targets/bad/destinations/0/token`" in err
     assert "`manifests/cf.yaml#/secrets` has no `nope`" in err
     assert "has $KM_TEST_HOST" not in err
 
@@ -952,9 +917,7 @@ def test_a_null_section_of_a_listed_slug_is_reported(tmp_path, capsys, content) 
     ["$ref: real.yaml\n", "{$ref: 'real.yaml#'}\n", "{$ref: 'nope.yaml'}\n"],
     ids=["ref", "ref-with-empty-pointer", "ref-that-does-not-resolve"],
 )
-def test_a_mapping_file_that_is_a_whole_file_ref_is_followed_or_fails_its_target(
-    tmp_path, capsys, content
-) -> None:
+def test_a_mapping_file_that_is_a_whole_file_ref_is_followed_or_fails_its_target(tmp_path, capsys, content) -> None:
     """km does not follow a `$ref` that is the whole mapping file, and says
     so; it never reads `$ref` as a slug."""
     (tmp_path / "mappings").mkdir()
@@ -970,9 +933,7 @@ def test_a_mapping_file_that_is_a_whole_file_ref_is_followed_or_fails_its_target
     ) in capsys.readouterr().err
 
 
-def test_a_mapping_file_gives_each_destination_the_sections_of_its_target(
-    tmp_path, monkeypatch
-) -> None:
+def test_a_mapping_file_gives_each_destination_the_sections_of_its_target(tmp_path, monkeypatch) -> None:
     """One mapping file, two targets: each destination holds the sections of
     the slugs its target lists, `$VAR` expanded and `$ref` followed; an
     unset variable in another target's entry does not matter. `mapping:`

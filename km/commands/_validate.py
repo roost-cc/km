@@ -273,11 +273,7 @@ def _producer_entry_errors(cfg: LoadedConfig, target: str) -> list[str]:
     )
     errors: list[str] = []
     for entry in entries:
-        found = [
-            p
-            for p in problems
-            if p.pointer == entry.pointer or p.pointer.startswith(entry.pointer + "/")
-        ]
+        found = [p for p in problems if p.pointer == entry.pointer or p.pointer.startswith(entry.pointer + "/")]
         _, messages = _warn_unavailable(found, f"{name}: {entry.label}")
         errors.extend(f"{name}: {entry.label}: {m}" for m in messages)
         unset = entry.unset()
@@ -321,19 +317,14 @@ def _validate_file(
     rotation = data.get("rotation")
     if rotation is None:
         if data.get("secrets"):
-            errors.append(
-                f"{loc}: login-only manifests must omit `secrets:` (no `rotation:` block declared)"
-            )
+            errors.append(f"{loc}: login-only manifests must omit `secrets:` (no `rotation:` block declared)")
         return errors, data
     if not isinstance(rotation, dict):
         errors.append(f"{loc}: `rotation:` must be a mapping")
         return errors, data
 
     if not data.get("secrets"):
-        errors.append(
-            f"{loc}: `rotation:` declared but no `secrets:` — interactive rotation "
-            "has nothing to rotate"
-        )
+        errors.append(f"{loc}: `rotation:` declared but no `secrets:` — interactive rotation has nothing to rotate")
 
     runbook = rotation.get("runbook")
     if not isinstance(runbook, str) or not runbook:
@@ -368,9 +359,7 @@ def _validate_file(
             try:
                 cls = producer_class(producer, project, cfg)
             except Exception as err:  # noqa: BLE001
-                errors.append(
-                    f"{loc}: group {gname!r}: producer {producer!r}: {describe_error(err)}"
-                )
+                errors.append(f"{loc}: group {gname!r}: producer {producer!r}: {describe_error(err)}")
             else:
                 # The producer's own keys of the group (F-207 A8, D5).
                 if gname not in unread:
@@ -392,8 +381,7 @@ def _validate_file(
                     errors.append(f"{loc}: group '{gname}': last_rotated invalid")
             else:
                 errors.append(
-                    f"{loc}: group '{gname}': last_rotated invalid: "
-                    f"unexpected type {type(last_rotated).__name__}"
+                    f"{loc}: group '{gname}': last_rotated invalid: unexpected type {type(last_rotated).__name__}"
                 )
 
         gsecrets = g.get("secrets") or []
@@ -432,9 +420,7 @@ def _validate_mapping(
     section has an error. Each message starts ``<mapping file>: <slug>:``
     (:func:`located`)."""
     mapping = ld.destination.mapping
-    errors = [
-        f"{mapping.file}: {s}: names no manifest" for s in mapping.slugs if s not in manifests
-    ]
+    errors = [f"{mapping.file}: {s}: names no manifest" for s in mapping.slugs if s not in manifests]
     bad: set[str] = set()
     if ld.publisher is None:
         return errors, bad
@@ -536,10 +522,7 @@ def _check_publication(
     for ld in loaded:
         dest, publisher = ld.destination, ld.publisher
         if publisher is None:
-            reach_errors.append(
-                f"destination {dest.label}: publisher {dest.publisher!r} failed to load — "
-                f"{ld.error}"
-            )
+            reach_errors.append(f"destination {dest.label}: publisher {dest.publisher!r} failed to load — {ld.error}")
             continue
         refs = manifest_refs(dest, pairs)
         # Read every accepted env back, claimed by a manifest or not: a
@@ -551,19 +534,13 @@ def _check_publication(
             try:
                 result = publisher.collect(env=env, manifests=refs)
             except Exception as err:  # noqa: BLE001
-                reach_errors.append(
-                    f"destination {dest.label} env={env!r}: collect failed — {describe_error(err)}"
-                )
+                reach_errors.append(f"destination {dest.label} env={env!r}: collect failed — {describe_error(err)}")
                 continue
             for row in result.entries:
                 if row.state == "same":
                     continue
                 if row.state == "store_only":
-                    store_only.append(
-                        StoreOnlyRow(
-                            env=env, publisher=dest.publisher, store_address=row.store_address
-                        )
-                    )
+                    store_only.append(StoreOnlyRow(env=env, publisher=dest.publisher, store_address=row.store_address))
                     continue
                 slug = row.slug or ""
                 if row.state == "differs":
@@ -693,8 +670,7 @@ def _render_human(result: ValidateResult, *, verbose: bool) -> str:
         for s in result.stale:
             if s.age_days is None:
                 lines.append(
-                    f"  {s.manifest_path} :: group {s.group_name!r}: never rotated "
-                    f"(max_age_days={s.max_age_days})"
+                    f"  {s.manifest_path} :: group {s.group_name!r}: never rotated (max_age_days={s.max_age_days})"
                 )
             else:
                 lines.append(
@@ -718,23 +694,17 @@ def _render_human(result: ValidateResult, *, verbose: bool) -> str:
             lines.append(f"publication  {len(result.missing)} missing")
             for m in sorted(result.missing, key=_sort_key):
                 lines.append(
-                    f"  {m.slug}  secrets[{m.local_name!r}]  env={m.env}  "
-                    f"publisher={m.publisher}  {m.store_address}"
+                    f"  {m.slug}  secrets[{m.local_name!r}]  env={m.env}  publisher={m.publisher}  {m.store_address}"
                 )
         if result.differs:
             lines.append(f"publication  {len(result.differs)} differs")
             for d in sorted(result.differs, key=_sort_key):
-                base = (
-                    f"  {d.slug}  secrets[{d.local_name!r}]  env={d.env}  "
-                    f"publisher={d.publisher}  {d.store_address}"
-                )
+                base = f"  {d.slug}  secrets[{d.local_name!r}]  env={d.env}  publisher={d.publisher}  {d.store_address}"
                 if verbose:
                     base += f"  manifest={d.manifest_value!r} store={d.store_value!r}"
                 lines.append(base)
         if result.store_only:
-            lines.append(
-                f"publication  {len(result.store_only)} store_only (declared by no manifest)"
-            )
+            lines.append(f"publication  {len(result.store_only)} store_only (declared by no manifest)")
             for s in sorted(result.store_only, key=lambda r: (r.publisher, r.env, r.store_address)):
                 lines.append(f"  env={s.env}  publisher={s.publisher}  {s.store_address}")
     else:
@@ -781,10 +751,7 @@ def _render_json(result: ValidateResult) -> str:
         "files_checked": result.files_checked,
         "schema": {
             "ok": not result.schema_errors,
-            "errors": [
-                {"manifest": fp, "errors": errs}
-                for fp, errs in sorted(result.schema_errors.items())
-            ],
+            "errors": [{"manifest": fp, "errors": errs} for fp, errs in sorted(result.schema_errors.items())],
         },
         "freshness": {
             "ok": not result.stale,
@@ -795,9 +762,7 @@ def _render_json(result: ValidateResult) -> str:
                     "max_age_days": s.max_age_days,
                     "age_days": s.age_days,
                     "last_rotated": (
-                        s.last_rotated.isoformat()
-                        if isinstance(s.last_rotated, dt.date)
-                        else s.last_rotated
+                        s.last_rotated.isoformat() if isinstance(s.last_rotated, dt.date) else s.last_rotated
                     ),
                 }
                 for s in result.stale
@@ -805,10 +770,7 @@ def _render_json(result: ValidateResult) -> str:
         },
         "publication": {
             "ok": (
-                not result.missing
-                and not result.differs
-                and not result.store_only
-                and not result.publication_errors
+                not result.missing and not result.differs and not result.store_only and not result.publication_errors
             ),
             "missing": [
                 {
@@ -833,18 +795,14 @@ def _render_json(result: ValidateResult) -> str:
                 for d in result.differs
             ],
             "store_only": [
-                {"env": s.env, "publisher": s.publisher, "store_address": s.store_address}
-                for s in result.store_only
+                {"env": s.env, "publisher": s.publisher, "store_address": s.store_address} for s in result.store_only
             ],
             "reach_errors": list(result.publication_errors),
         },
         "producer_problems": [
-            {"manifest": p.slug, "group": p.group_name, "problem": p.problem}
-            for p in result.producer_problems
+            {"manifest": p.slug, "group": p.group_name, "problem": p.problem} for p in result.producer_problems
         ],
-        "producers_unchecked": [
-            {"manifest": u.slug, "group": u.group_name} for u in result.producers_unchecked
-        ],
+        "producers_unchecked": [{"manifest": u.slug, "group": u.group_name} for u in result.producers_unchecked],
     }
     return json.dumps(payload, indent=2, default=str)
 
@@ -927,8 +885,7 @@ def run(args: argparse.Namespace) -> int:
         for ld in loaded:
             problems = [ld.error] if ld.publisher is None else ld.publisher.destination_problems()
             destination_errors.extend(
-                f"{cfg.path.name}: target {target_name!r} destination {ld.destination.label}: {e}"
-                for e in problems
+                f"{cfg.path.name}: target {target_name!r} destination {ld.destination.label}: {e}" for e in problems
             )
         config_errors = [*destination_errors, *_producer_entry_errors(cfg, target_name)]
         if config_errors:

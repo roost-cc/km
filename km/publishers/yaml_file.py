@@ -153,9 +153,7 @@ def _one_scalar(nodes: list[jsonpath.JSONPathNode], what: str) -> jsonpath.JSONP
         raise AddressError(f"{what} selects {len(nodes)} nodes (exactly one must match)")
     node = nodes[0]
     if isinstance(node.value, (Mapping, list)):
-        raise AddressError(
-            f"{what} selects a {type(node.value).__name__.lower()}, not a scalar ({node.path()})"
-        )
+        raise AddressError(f"{what} selects a {type(node.value).__name__.lower()}, not a scalar ({node.path()})")
     return node
 
 
@@ -181,15 +179,12 @@ class YamlFilePublisher(Publisher):
             )
         files = config.get("files")
         if not isinstance(files, Mapping) or not files:
-            raise ValueError(
-                "yaml_file publisher: `files` is required, a mapping of <key> → yaml path"
-            )
+            raise ValueError("yaml_file publisher: `files` is required, a mapping of <key> → yaml path")
         paths: dict[str, str] = {}
         for key, raw in files.items():
             if not isinstance(key, str) or not key or ":" in key:
                 raise ValueError(
-                    f"yaml_file publisher: `files` key must be a non-empty string without "
-                    f"`:` (got {key!r})"
+                    f"yaml_file publisher: `files` key must be a non-empty string without `:` (got {key!r})"
                 )
             if not isinstance(raw, str) or not raw.startswith("/"):
                 raise ValueError(
@@ -206,9 +201,7 @@ class YamlFilePublisher(Publisher):
             paths[key] = raw
         apply = config.get("apply")
         if apply is not None and (
-            not isinstance(apply, list)
-            or not apply
-            or not all(isinstance(a, str) and a for a in apply)
+            not isinstance(apply, list) or not apply or not all(isinstance(a, str) and a for a in apply)
         ):
             raise ValueError("yaml_file publisher: `apply` must be a non-empty list of strings")
         self._paths: dict[str, str] = paths
@@ -255,8 +248,7 @@ class YamlFilePublisher(Publisher):
             return
         if key not in self._paths:
             raise AddressError(
-                f"{what}: unknown file key {key!r} (the destination's `files`: "
-                f"{', '.join(self._paths)})"
+                f"{what}: unknown file key {key!r} (the destination's `files`: {', '.join(self._paths)})"
             )
 
     def _handles(self, key: str) -> bool:
@@ -284,9 +276,7 @@ class YamlFilePublisher(Publisher):
                 errors.append("key must be a non-empty env name")
                 continue
             if not isinstance(body, Mapping) or not body:
-                errors.append(
-                    f"[{env!r}] must be a non-empty mapping of local_name → <key>:<query>"
-                )
+                errors.append(f"[{env!r}] must be a non-empty mapping of local_name → <key>:<query>")
                 continue
             for local_name, address in body.items():
                 where = f"[{env!r}][{local_name!r}]"
@@ -355,8 +345,7 @@ class YamlFilePublisher(Publisher):
             n = sum(len(fields) for fields in updates.values())
             if n:
                 sys.stderr.write(
-                    f"  {slug}: {n} secret(s) not written: an earlier "
-                    f"yaml_file write for env={env} failed\n"
+                    f"  {slug}: {n} secret(s) not written: an earlier yaml_file write for env={env} failed\n"
                 )
             return PublishResult(written=0, skipped=skipped + n, failed=fail)
 
@@ -378,9 +367,7 @@ class YamlFilePublisher(Publisher):
                         raise AddressError(f"{what} selects the node {other} also sets")
                     mine[at] = (what, query, value)
                     if dry_run:
-                        sys.stderr.write(
-                            f"  [dry-run] env={env} secrets[{local_name!r}] -> {path}:{query}\n"
-                        )
+                        sys.stderr.write(f"  [dry-run] env={env} secrets[{local_name!r}] -> {path}:{query}\n")
                 ok += len(fields)
             except Exception as err:  # noqa: BLE001  (any failure fails the env)
                 sys.stderr.write(f"  ERROR writing {path} (env={env}): {describe_error(err)}\n")
@@ -457,9 +444,7 @@ class YamlFilePublisher(Publisher):
                             "those files hold the new values, the others the old "
                             "(state indeterminate; re-run the publish)"
                         ) from err
-                    raise RuntimeError(
-                        f"nothing written (originals put back): {describe_error(err)}"
-                    ) from err
+                    raise RuntimeError(f"nothing written (originals put back): {describe_error(err)}") from err
             except BaseException as err:
                 for tmp in tmps.values():
                     fileio.discard(tmp, err)
@@ -489,9 +474,7 @@ class YamlFilePublisher(Publisher):
             raise RuntimeError(f"apply command timed out after {_APPLY_TIMEOUT_S}s") from e
         except subprocess.CalledProcessError as e:
             stderr = (e.stderr or "").strip()
-            raise RuntimeError(
-                f"apply command failed (exit {e.returncode}): {stderr or describe_error(e)}"
-            ) from e
+            raise RuntimeError(f"apply command failed (exit {e.returncode}): {stderr or describe_error(e)}") from e
 
     # --- collect ---
 

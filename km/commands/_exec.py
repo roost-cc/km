@@ -106,9 +106,7 @@ def run(
             have = ", ".join(sorted(secrets)) or "(none)"
             problems.append(f"{path}: no secret {secret!r} in `secrets:` (have: {have})")
         elif not is_scalar(raw := parsed["secrets"][secret]):
-            problems.append(
-                f"{path}: secret {secret!r} must be a scalar (got {type(raw).__name__})"
-            )
+            problems.append(f"{path}: secret {secret!r} must be a scalar (got {type(raw).__name__})")
         elif secrets[secret] == "":
             problems.append(f"{path}: secret {secret!r} is empty")
         elif unfit := _unfit_for_env(secrets[secret]):

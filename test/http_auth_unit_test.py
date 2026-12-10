@@ -38,17 +38,13 @@ def test_header_token_names_a_token_it_cannot_send_and_never_quotes_it(token):
 
 
 def _login_token(httpx_mock: HTTPXMock, token: str) -> None:
-    httpx_mock.add_response(
-        url=f"{H}/api/v3/auth/login", method="POST", json={"accessToken": token}
-    )
+    httpx_mock.add_response(url=f"{H}/api/v3/auth/login", method="POST", json={"accessToken": token})
     with InfisicalAdmin(host=H) as anon:
         anon.login("a@example.com", "pw", "org-1")
 
 
 def _organisation_token(httpx_mock: HTTPXMock, token: str) -> None:
-    httpx_mock.add_response(
-        url=f"{H}/api/v3/auth/login", method="POST", json={"accessToken": "jwt"}
-    )
+    httpx_mock.add_response(url=f"{H}/api/v3/auth/login", method="POST", json={"accessToken": "jwt"})
     httpx_mock.add_response(
         url=f"{H}/api/v3/auth/select-organization",
         method="POST",
@@ -62,9 +58,7 @@ def _organisation_token(httpx_mock: HTTPXMock, token: str) -> None:
 # the token. cloudflare_worker has its own test, and producers/sendgrid.py is
 # under the feature's Deferred.
 _SITES = {
-    "InfisicalClient": lambda _mock, token: InfisicalClient(
-        host=H, token=token, project_id="p", environment="dev"
-    ),
+    "InfisicalClient": lambda _mock, token: InfisicalClient(host=H, token=token, project_id="p", environment="dev"),
     "InfisicalAdmin": lambda _mock, token: InfisicalAdmin(host=H, token=token),
     "InfisicalAdmin.login: login token": _login_token,
     "InfisicalAdmin.login: organisation token": _organisation_token,

@@ -40,8 +40,7 @@ def _uhid_opens() -> bool:
 
 pytestmark = pytest.mark.skipif(
     not _uhid_opens(),
-    reason='/dev/uhid cannot be opened for read and write; see the "Security key" section '
-    "of km's README",
+    reason='/dev/uhid cannot be opened for read and write; see the "Security key" section of km\'s README',
 )
 
 
@@ -130,9 +129,7 @@ def test_register_then_sign_with_the_stored_passkey(project: Path) -> None:
             }
         )
     [assertion] = selection.get_assertions()
-    public_key = serialization.load_pem_private_key(
-        passkey["private_key"].encode(), password=None
-    ).public_key()
+    public_key = serialization.load_pem_private_key(passkey["private_key"].encode(), password=None).public_key()
     response = selection.get_response(0).response
     assertion.verify(response.client_data.hash, ES256.from_cryptography_key(public_key))
     assert assertion.auth_data.is_user_present()

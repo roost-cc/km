@@ -163,18 +163,14 @@ class InfisicalClient:
         if existing is not None:
             res = self._client.patch(self._url(endpoint), json=body)
             if res.status_code >= 400:
-                raise RuntimeError(
-                    f'Failed to update secret "{name}": {res.status_code} {res.text}'
-                )
+                raise RuntimeError(f'Failed to update secret "{name}": {res.status_code} {res.text}')
         else:
             if path != "/":
                 self.create_folder(path)
             body["type"] = "shared"
             res = self._client.post(self._url(endpoint), json=body)
             if res.status_code >= 400:
-                raise RuntimeError(
-                    f'Failed to create secret "{name}": {res.status_code} {res.text}'
-                )
+                raise RuntimeError(f'Failed to create secret "{name}": {res.status_code} {res.text}')
 
     def delete(self, name: str, path: str) -> None:
         endpoint = f"/api/v3/secrets/raw/{quote(name, safe='')}"
@@ -203,9 +199,7 @@ class InfisicalClient:
         url = self._url(f"/api/v1/workspace/{quote(self.project_id, safe='')}")
         res = self._client.get(url)
         if res.status_code >= 400:
-            raise RuntimeError(
-                f"Failed to list workspace environments: {res.status_code} {res.text}"
-            )
+            raise RuntimeError(f"Failed to list workspace environments: {res.status_code} {res.text}")
         data = res.json()
         workspace = data.get("workspace") or data
         envs = workspace.get("environments") or []
@@ -241,14 +235,10 @@ class InfisicalClient:
             )
             if res.status_code >= 400:
                 body = res.text
-                already = (
-                    res.status_code in (400, 409) and ALREADY_EXISTS_RE.search(body) is not None
-                )
+                already = res.status_code in (400, 409) and ALREADY_EXISTS_RE.search(body) is not None
                 if not already:
                     full = f"{directory}{'' if directory.endswith('/') else '/'}{name}"
-                    raise RuntimeError(
-                        f'Failed to create folder "{full}": {res.status_code} {body}'
-                    )
+                    raise RuntimeError(f'Failed to create folder "{full}": {res.status_code} {body}')
             directory = f"/{name}" if directory == "/" else f"{directory}/{name}"
 
     def list_folders(self, path: str) -> list[dict[str, str]]:
@@ -264,9 +254,7 @@ class InfisicalClient:
         if res.status_code >= 400:
             raise RuntimeError(f'Failed to list folders at "{path}": {res.status_code} {res.text}')
         data = res.json()
-        return [
-            {"id": f.get("id") or f.get("_id"), "name": f["name"]} for f in data.get("folders", [])
-        ]
+        return [{"id": f.get("id") or f.get("_id"), "name": f["name"]} for f in data.get("folders", [])]
 
     def delete_folder(self, path: str) -> None:
         """Delete the folder at ``path``. Idempotent: missing folder is success."""
@@ -551,9 +539,7 @@ class InfisicalAdmin:
             )
             batch = data.get("tokens") if isinstance(data, dict) else None
             if not isinstance(batch, list):
-                raise RuntimeError(
-                    f"Infisical's token list of identity {identity_id} has no `tokens` list"
-                )
+                raise RuntimeError(f"Infisical's token list of identity {identity_id} has no `tokens` list")
             out.extend(_token_record(identity_id, t) for t in batch)
             if len(batch) < page:
                 return out
@@ -585,9 +571,7 @@ class InfisicalAdmin:
             f"log in as {email}",
             json={"email": email, "password": password},
         )
-        auth = {
-            "Authorization": f"Bearer {header_token(login['accessToken'], 'the Infisical login token')}"
-        }
+        auth = {"Authorization": f"Bearer {header_token(login['accessToken'], 'the Infisical login token')}"}
         selected = self._call(
             "POST",
             "/api/v3/auth/select-organization",
@@ -597,17 +581,14 @@ class InfisicalAdmin:
         )
         if selected.get("isMfaEnabled"):
             raise RuntimeError(
-                f"{email} has MFA, so Infisical issues km no token; "
-                "km needs an instance admin without MFA"
+                f"{email} has MFA, so Infisical issues km no token; km needs an instance admin without MFA"
             )
         token = selected["token"]
         user = self._call(
             "GET",
             "/api/v1/user",
             f"read the user {email}",
-            headers={
-                "Authorization": f"Bearer {header_token(token, 'the Infisical organisation token')}"
-            },
+            headers={"Authorization": f"Bearer {header_token(token, 'the Infisical organisation token')}"},
         )
         if not (user.get("user") or {}).get("superAdmin"):
             raise RuntimeError(f"{email} is not an instance admin of {self.host}")
@@ -673,8 +654,7 @@ class InfisicalAdmin:
     def add_identity_to_project(self, project_id: str, identity_id: str, role: str) -> None:
         self._call(
             "POST",
-            f"/api/v2/workspace/{quote(project_id, safe='')}/identity-memberships/"
-            f"{quote(identity_id, safe='')}",
+            f"/api/v2/workspace/{quote(project_id, safe='')}/identity-memberships/{quote(identity_id, safe='')}",
             f'add identity to the project as "{role}"',
             json={"role": role},
         )

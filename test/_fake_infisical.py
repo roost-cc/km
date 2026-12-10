@@ -112,9 +112,7 @@ class FakeAdmin:
         self.initialized = True
         self.calls.append(f"bootstrap {email} {organization}")
         self.users[email] = {"password": password, "mfa": False, "super_admin": True}
-        self.identities["admin-id"] = Identity(
-            id="admin-id", name=ADMIN_IDENTITY, auth_methods=["token-auth"]
-        )
+        self.identities["admin-id"] = Identity(id="admin-id", name=ADMIN_IDENTITY, auth_methods=["token-auth"])
         self._record("admin-tok", "admin-id")
         return Bootstrap(org_id="org-1", token="admin-tok")
 
@@ -161,10 +159,7 @@ class FakeAdmin:
 
     def rotate_root_key(self) -> RootKeyRotation:
         if self.hsm:
-            raise RuntimeError(
-                "Failed to create a root-key rotation: 400 This instance wraps its root key "
-                "with an HSM"
-            )
+            raise RuntimeError("Failed to create a root-key rotation: 400 This instance wraps its root key with an HSM")
         self.rotations += 1
         label, key = f"label-{self.rotations}", f"key-{self.rotations}"
         if self.staged is not None:
@@ -215,9 +210,7 @@ class FakeAdmin:
         record = f"rec-{tok}"
         self.tokens[tok] = identity_id
         self.record_of[tok] = record
-        self.records.setdefault(identity_id, []).append(
-            TokenRecord(id=record, name=name, revoked=False)
-        )
+        self.records.setdefault(identity_id, []).append(TokenRecord(id=record, name=name, revoked=False))
         return record
 
     def list_tokens(self, identity_id: str) -> list[TokenRecord]:

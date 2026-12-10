@@ -181,9 +181,7 @@ def test_send_returns_false_when_the_write_fails() -> None:
 def test_output_reaches_on_output_unchanged() -> None:
     # The pty maps "\n" to "\r\n"; km passes the bytes on as they come.
     assert _output("print('hello')") == b"hello\r\n"
-    assert _output("import sys; sys.stderr.write('\\x1b[31mred\\x1b[0m')") == (
-        b"\x1b[31mred\x1b[0m"
-    )
+    assert _output("import sys; sys.stderr.write('\\x1b[31mred\\x1b[0m')") == (b"\x1b[31mred\x1b[0m")
 
 
 def test_the_window_size_is_the_given_size() -> None:
@@ -405,9 +403,7 @@ def test_stop_kills_the_child_when_interrupted(monkeypatch, step: str, error) ->
             )
         else:
             real_wait = process.wait
-            monkeypatch.setattr(
-                process, "wait", lambda timeout=None: fail() if timeout else real_wait()
-            )
+            monkeypatch.setattr(process, "wait", lambda timeout=None: fail() if timeout else real_wait())
         with pytest.raises(error):
             command.stop()
         assert process.returncode == -signal.SIGKILL
@@ -520,9 +516,7 @@ _SLEEPER = _python("import time; time.sleep(30)")
 
 
 @pytest.mark.parametrize("failure", _STARTUP_FAILURES)
-def test_startup_failures_warn_once_and_leave_the_menu_open(
-    monkeypatch, capsys, failure: str
-) -> None:
+def test_startup_failures_warn_once_and_leave_the_menu_open(monkeypatch, capsys, failure: str) -> None:
     monkeypatch.setattr(login_menu, "_at_exit", lambda callback: None)
     children, argv, (rows, columns) = _fail_startup(monkeypatch, failure)
     keys = iter(["u", "x"])
@@ -555,9 +549,7 @@ def _open_fds() -> set[int]:
 
 
 @pytest.mark.parametrize("failure", _STARTUP_FAILURES)
-def test_start_cleans_up_after_preexec_and_constructor_failures(
-    monkeypatch, capsys, failure: str
-) -> None:
+def test_start_cleans_up_after_preexec_and_constructor_failures(monkeypatch, capsys, failure: str) -> None:
     before = _open_fds()
     children, argv, size = _fail_startup(monkeypatch, failure)
     try:

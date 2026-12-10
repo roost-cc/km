@@ -98,9 +98,7 @@ _MANIFESTS: list[tuple[str, str, list[str], str | None]] = [
 
 def _manifest_body(group: str, producer: str, names: list[str], fmt: str | None) -> str:
     secrets_block = "\n".join(f"  {n}: null" for n in names)
-    secret_entries = "\n".join(
-        f"        - name: {n}" + (f"\n          format: {fmt}" if fmt else "") for n in names
-    )
+    secret_entries = "\n".join(f"        - name: {n}" + (f"\n          format: {fmt}" if fmt else "") for n in names)
     return f"""service: s432-bootstrap-{group}
 secrets:
 {secrets_block}

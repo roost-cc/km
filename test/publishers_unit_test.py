@@ -86,9 +86,7 @@ class _FakePublisher(Publisher):
                 continue
             if names is not None and local_name not in names:
                 continue
-            self.publish_calls.append(
-                (env, address, {"value": secrets[local_name], "dry_run": dry_run})
-            )
+            self.publish_calls.append((env, address, {"value": secrets[local_name], "dry_run": dry_run}))
             if not dry_run:
                 self.store[(env, address)] = str(secrets[local_name])
             ok += 1
@@ -196,9 +194,7 @@ def _make_project(tmp_path: Path, config: str = CONFIG, slugs: tuple[str, ...] =
     publishers ``fake`` and ``other``; target ``t`` lists ``slugs``."""
     proj = tmp_path / "proj"
     proj.mkdir()
-    (proj / "config.yaml").write_text(
-        "schema: 2\n" + config.replace("SLUGS", f"[{', '.join(slugs)}]")
-    )
+    (proj / "config.yaml").write_text("schema: 2\n" + config.replace("SLUGS", f"[{', '.join(slugs)}]"))
     (proj / "manifests").mkdir()
     (proj / "mappings").mkdir()
     for publisher in ("fake", "other"):
@@ -208,9 +204,7 @@ def _make_project(tmp_path: Path, config: str = CONFIG, slugs: tuple[str, ...] =
     return proj
 
 
-def _write_manifest(
-    proj: Path, name: str, body: str, sections: Mapping[str, Any] | None = None
-) -> Path:
+def _write_manifest(proj: Path, name: str, body: str, sections: Mapping[str, Any] | None = None) -> Path:
     """Write manifest ``name`` and, for each ``publisher → section`` of
     ``sections``, its entry in ``mappings/<publisher>.yaml``."""
     p = proj / "manifests" / name
@@ -224,8 +218,7 @@ def _patch_destinations(monkeypatch, module, *fakes: _FakePublisher) -> None:
 
     def fake_build(cfg, project, target):
         return [
-            LoadedDestination(destination=d, publisher=fakes[i])
-            for i, d in enumerate(cfg.target(target).destinations)
+            LoadedDestination(destination=d, publisher=fakes[i]) for i, d in enumerate(cfg.target(target).destinations)
         ]
 
     monkeypatch.setattr(module, "build_destinations", fake_build)
@@ -348,9 +341,7 @@ def test_publish_runs_with_a_producer_entry_it_cannot_read(tmp_path, monkeypatch
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(
         tmp_path,
-        "projects:\n  'https://example.test/other/': ./absent\n"
-        + CONFIG
-        + "      - producer: cloudflare\n"
+        "projects:\n  'https://example.test/other/': ./absent\n" + CONFIG + "      - producer: cloudflare\n"
         "        account_id: $KM_TEST_UNSET\n"
         "        api_token: {$ref: 'https://example.test/other/admin.yaml#/secrets/api_token'}\n",
     )
@@ -399,9 +390,7 @@ targets:
     ]
 
 
-def test_a_publish_that_raises_fails_its_destination_and_the_rest_still_run(
-    tmp_path, monkeypatch, capsys
-):
+def test_a_publish_that_raises_fails_its_destination_and_the_rest_still_run(tmp_path, monkeypatch, capsys):
     class _Raising(_FakePublisher):
         def publish(self, **kw):
             self.calls.append((f"{self.label}:publish", kw["env"], kw["dry_run"]))
@@ -512,9 +501,7 @@ rotation:
 C_SECTIONS = {"fake": {"dev": {"tok": "/c/tok", "other": "/c/other"}}}
 
 
-def test_publish_republishes_earlier_destinations_with_values_ensure_recorded(
-    tmp_path, monkeypatch
-):
+def test_publish_republishes_earlier_destinations_with_values_ensure_recorded(tmp_path, monkeypatch):
     renderer, store = _FakePublisher(), _ValueMintingFake()
     log: list[tuple[str, ...]] = []
     renderer.calls = store.calls = log
@@ -609,10 +596,7 @@ def test_concurrent_ensure_creates_and_records_each_external_resource_once(tmp_p
     proj = _make_project(tmp_path, slugs=("c",))
     manifest = _write_manifest(proj, "c.yaml", C_MANIFEST, C_SECTIONS)
     codes: list[int] = []
-    runs = [
-        threading.Thread(target=lambda: codes.append(_publish.run(_publish_args(proj, "dev"))))
-        for _ in range(2)
-    ]
+    runs = [threading.Thread(target=lambda: codes.append(_publish.run(_publish_args(proj, "dev")))) for _ in range(2)]
     for t in runs:
         t.start()
     for t in runs:
@@ -650,9 +634,7 @@ def test_publish_reloads_a_reference_after_another_loader_writes_its_file(tmp_pa
 
 
 @pytest.mark.parametrize("failure", [*PYYAML_FAILURES, "unreadable"])
-def test_publish_reports_a_failed_ensure_when_the_manifest_stops_loading(
-    tmp_path, monkeypatch, capsys, failure
-):
+def test_publish_reports_a_failed_ensure_when_the_manifest_stops_loading(tmp_path, monkeypatch, capsys, failure):
     """An ensure reads the manifest it records in again, under its lock;
     when that read fails, the run reports a failed ensure and its counts,
     and quotes no value of the file."""
@@ -782,9 +764,7 @@ def test_publish_dry_run_mints_nothing_into_the_manifest(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("producer", ["static", "interactive", "sendgrid"])
-def test_publish_fails_on_empty_third_party_secret_before_any_write(
-    tmp_path, monkeypatch, capsys, producer
-):
+def test_publish_fails_on_empty_third_party_secret_before_any_write(tmp_path, monkeypatch, capsys, producer):
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path, slugs=("g", "m", "v"))
@@ -1003,9 +983,7 @@ def test_minting_still_fails_on_a_selected_unmintable_secret(tmp_path, monkeypat
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path)
-    _write_manifest(
-        proj, "g.yaml", G_MANIFEST.replace("client_id: CID", "client_id: ''"), G_SECTIONS
-    )
+    _write_manifest(proj, "g.yaml", G_MANIFEST.replace("client_id: CID", "client_id: ''"), G_SECTIONS)
 
     assert _publish.run(_publish_args(proj, "dev", only=["g:g"])) == 1
     assert "manifests/g.yaml: secret 'client_id' is empty" in capsys.readouterr().err
@@ -1095,9 +1073,7 @@ def test_validate_store_only_is_red(tmp_path, monkeypatch, capsys):
     fake.store[("test", "/by/hand")] = "stray"
     assert _validate.run(_validate_args(proj)) == 1
     payload = json.loads(capsys.readouterr().out)
-    assert payload["publication"]["store_only"] == [
-        {"env": "test", "publisher": "fake", "store_address": "/by/hand"}
-    ]
+    assert payload["publication"]["store_only"] == [{"env": "test", "publisher": "fake", "store_address": "/by/hand"}]
     assert payload["valid"] is False
 
 
@@ -1141,9 +1117,7 @@ def test_publish_and_validate_name_each_manifest_by_its_slug(tmp_path, monkeypat
     assert payload["schema"]["errors"] == [
         {
             "manifest": "mappings/fake.yaml",
-            "errors": [
-                f"mappings/fake.yaml: {slug}: no address" for slug in ("a/local", "b/local")
-            ],
+            "errors": [f"mappings/fake.yaml: {slug}: no address" for slug in ("a/local", "b/local")],
         }
     ]
 
@@ -1173,9 +1147,7 @@ targets:
 """
 
 
-def test_two_targets_that_name_one_mapping_file_each_apply_only_their_own_slugs(
-    tmp_path, monkeypatch, capsys
-):
+def test_two_targets_that_name_one_mapping_file_each_apply_only_their_own_slugs(tmp_path, monkeypatch, capsys):
     """`t` lists `g` and `u` lists `h`; both name `mappings/fake.yaml`, which
     has an entry for each. Each target publishes and validates only the
     entry of its own manifest, and validate reports an entry whose slug
@@ -1213,9 +1185,7 @@ def test_two_targets_that_name_one_mapping_file_each_apply_only_their_own_slugs(
     ]
 
 
-def test_a_manifest_with_publishers_is_reported_by_validate_and_refused_by_publish(
-    tmp_path, monkeypatch, capsys
-):
+def test_a_manifest_with_publishers_is_reported_by_validate_and_refused_by_publish(tmp_path, monkeypatch, capsys):
     """km reads no `publishers:` in a manifest (F-181 D6): the error names
     the mapping file that replaces each section."""
     fake = _FakePublisher()
@@ -1288,13 +1258,9 @@ def test_validate_reports_a_manifest_it_cannot_read(tmp_path, monkeypatch, capsy
     assert message.startswith("manifests/g.yaml: PermissionError: ")
 
 
-@pytest.mark.parametrize(
-    ("value", "kind"), [("{a: CID}", "dict"), ("[CID]", "list"), ("2026-01-02", "date")]
-)
+@pytest.mark.parametrize(("value", "kind"), [("{a: CID}", "dict"), ("[CID]", "list"), ("2026-01-02", "date")])
 @pytest.mark.parametrize("execute", [False, True])
-def test_publish_refuses_a_secret_that_is_not_a_scalar(
-    tmp_path, monkeypatch, capsys, execute, value, kind
-):
+def test_publish_refuses_a_secret_that_is_not_a_scalar(tmp_path, monkeypatch, capsys, execute, value, kind):
     """A secret that is not a scalar is a manifest error (F-200 D2): km
     publish names it, writes nothing and calls no publisher, in a dry run
     too."""
@@ -1305,9 +1271,7 @@ def test_publish_refuses_a_secret_that_is_not_a_scalar(
 
     assert _publish.run(_publish_args(proj, "dev", execute=execute)) == 1
     err = capsys.readouterr().err
-    assert (
-        f"error: manifests/g.yaml: secrets['client_id']: value must be a scalar (got {kind})" in err
-    )
+    assert f"error: manifests/g.yaml: secrets['client_id']: value must be a scalar (got {kind})" in err
     assert "nothing written" in err
     assert fake.calls == [] and fake.store == {}
 
@@ -1465,9 +1429,7 @@ def test_a_target_naming_km_account_fails_to_load_it(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("step", ["ensure", "publish", "apply"])
-def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(
-    tmp_path, monkeypatch, capsys, step
-):
+def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(tmp_path, monkeypatch, capsys, step):
     class _Raising(_FakePublisher):
         def ensure(self, **kw):
             if step == "ensure":
@@ -1501,9 +1463,7 @@ def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(
 
 
 @pytest.mark.parametrize("shape", PYYAML_FAILURES)
-def test_publish_of_a_manifest_that_does_not_parse_prints_no_secret(
-    tmp_path, monkeypatch, capsys, shape
-):
+def test_publish_of_a_manifest_that_does_not_parse_prints_no_secret(tmp_path, monkeypatch, capsys, shape):
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
     proj = _make_project(tmp_path)
@@ -1518,9 +1478,7 @@ def test_publish_of_a_manifest_that_does_not_parse_prints_no_secret(
     assert fake.calls == []
 
 
-def test_publish_prints_the_note_that_names_a_staging_file_km_could_not_remove(
-    tmp_path, monkeypatch, capsys
-):
+def test_publish_prints_the_note_that_names_a_staging_file_km_could_not_remove(tmp_path, monkeypatch, capsys):
     """A publisher's write fails at the replace, and removing its staging
     file fails too: fileio.discard adds a note, and the error line holds it."""
     live = tmp_path / "live.env"
@@ -1592,9 +1550,7 @@ rotation:
 """
 
 
-def test_publish_records_what_ensure_creates_and_renders_it_in_the_same_run(
-    tmp_path, monkeypatch, capsys
-):
+def test_publish_records_what_ensure_creates_and_renders_it_in_the_same_run(tmp_path, monkeypatch, capsys):
     """`km publish local --execute` against an empty Infisical: ensure
     records every value under the `credentials:` node, and the
     `template_file` destination listed before it renders the client env

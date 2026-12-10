@@ -184,9 +184,7 @@ def _write_screen(data: bytes) -> None:
     sys.stderr.buffer.flush()
 
 
-def _menu_lines(
-    label: str, fields: dict[str, tuple[str, str]], exit_label: str, *, command_runs: bool
-) -> list[str]:
+def _menu_lines(label: str, fields: dict[str, tuple[str, str]], exit_label: str, *, command_runs: bool) -> list[str]:
     """The menu's lines: a header, one line per field key, the typing key
     while a command runs, then the exit key."""
     return [
@@ -245,11 +243,7 @@ def run_login_menu(
     def menu_lines(command_runs: bool) -> list[str]:
         return _menu_lines(label, fields, exit_label, command_runs=command_runs)
 
-    region = (
-        run_command
-        and stderr_isatty()
-        and login_screen.fits(menu_lines(command_runs=True), terminal_size())
-    )
+    region = run_command and stderr_isatty() and login_screen.fits(menu_lines(command_runs=True), terminal_size())
 
     command = None
     screen = None

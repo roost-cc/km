@@ -17,10 +17,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--config",
         default=None,
-        help=(
-            "path to config.yaml "
-            "(default: walk up from cwd, fallback to <km install dir>/config.yaml)"
-        ),
+        help=("path to config.yaml (default: walk up from cwd, fallback to <km install dir>/config.yaml)"),
     )
     parser.add_argument(
         "-C",

@@ -138,11 +138,7 @@ def _read_target_manifests(
         if problems := secrets_errors(parsed):
             errors.extend(f"{rel}: {p}" for p in problems)
             continue
-        out.append(
-            _Manifest(
-                path=path, rel=rel, slug=slug, parsed=parsed, secrets=manifest_secrets(parsed)
-            )
-        )
+        out.append(_Manifest(path=path, rel=rel, slug=slug, parsed=parsed, secrets=manifest_secrets(parsed)))
     return out, errors
 
 
@@ -186,9 +182,7 @@ def _plan_mints(
                     why = "is empty and in no rotation group"
                 else:
                     why = f"is empty and its producer {owner[1].get('producer')!r} cannot mint it"
-                errors.append(
-                    f"{m.rel}: secret {name!r} {why}; only a human or the vendor can produce it"
-                )
+                errors.append(f"{m.rel}: secret {name!r} {why}; only a human or the vendor can produce it")
                 continue
             gname, gdata = owner
             by_group.setdefault(gname, _Mint(manifest=m, group=gname, gdata=gdata, names=[]))
@@ -206,9 +200,7 @@ def _mint(mint: _Mint, project: Project, cfg: LoadedConfig, *, dry_run: bool) ->
     """
     m = mint.manifest
     entries = [
-        e
-        for e in group_entries(mint.gdata, group_name=mint.group, manifest_path=m.path)
-        if e.name in mint.names
+        e for e in group_entries(mint.gdata, group_name=mint.group, manifest_path=m.path) if e.name in mint.names
     ]
     try:
         producer = load_producer(mint.gdata["producer"], project, cfg)
@@ -221,10 +213,7 @@ def _mint(mint: _Mint, project: Project, cfg: LoadedConfig, *, dry_run: bool) ->
     result = raw if isinstance(raw, ProduceResult) else ProduceResult(secrets=tuple(raw))
     values = {s.name: s.value for s in result.secrets if isinstance(s, Secret)}
     if set(values) != set(mint.names):
-        return (
-            f"{m.rel}: group {mint.group!r}: producer minted {sorted(values)}, "
-            f"expected {sorted(mint.names)}"
-        )
+        return f"{m.rel}: group {mint.group!r}: producer minted {sorted(values)}, expected {sorted(mint.names)}"
     names = ", ".join(sorted(values))
     if dry_run:
         sys.stderr.write(f"  [dry-run] would mint {m.rel} group={mint.group!r}: {names}\n")
@@ -253,9 +242,7 @@ def _reload(manifests: list[_Manifest], cfg: LoadedConfig) -> dict[str, set[str]
     out: dict[str, set[str]] = {}
     for m in manifests:
         secrets = manifest_secrets(load_manifest(cfg.loader, m.path) or {})
-        changed = {
-            n for n in secrets.keys() | m.secrets.keys() if secrets.get(n) != m.secrets.get(n)
-        }
+        changed = {n for n in secrets.keys() | m.secrets.keys() if secrets.get(n) != m.secrets.get(n)}
         if changed:
             # In place: the run's ManifestRefs hold this dict.
             m.secrets.clear()
@@ -331,9 +318,7 @@ def run(args: argparse.Namespace) -> int:
         # with an ensure: the destinations before it published without them.
         recorded: list[tuple[int, dict[str, set[str]]]] = []
 
-        def drive(
-            ld: LoadedDestination, names_for: Mapping[str, set[str] | None], *, ensure: bool
-        ) -> None:
+        def drive(ld: LoadedDestination, names_for: Mapping[str, set[str] | None], *, ensure: bool) -> None:
             dest, pub = ld.destination, ld.publisher
             assert pub is not None
             refs = [r for r in manifest_refs(dest, pairs) if r.slug in names_for]
@@ -354,9 +339,7 @@ def run(args: argparse.Namespace) -> int:
                         ensured = pub.ensure(env=env, manifests=env_refs, dry_run=dry_run)
                         changed = {} if dry_run else _reload(manifests, cfg)
                     except Exception as err:  # noqa: BLE001
-                        sys.stderr.write(
-                            f"  ERROR ensure failed: {describe_error(err)}; skipping publish\n"
-                        )
+                        sys.stderr.write(f"  ERROR ensure failed: {describe_error(err)}; skipping publish\n")
                         totals["failed"] += 1
                         continue
                     totals["created"] += len(ensured.created)
@@ -379,9 +362,7 @@ def run(args: argparse.Namespace) -> int:
                             names=names_for[ref.slug],
                         )
                     except Exception as err:  # noqa: BLE001
-                        sys.stderr.write(
-                            f"  ERROR publish failed for {ref.slug}: {describe_error(err)}\n"
-                        )
+                        sys.stderr.write(f"  ERROR publish failed for {ref.slug}: {describe_error(err)}\n")
                         failed += 1
                         continue
                     written += result.written
@@ -394,14 +375,9 @@ def run(args: argparse.Namespace) -> int:
                 if written == 0 or not pub.applies():
                     continue
                 if failed:
-                    sys.stderr.write(
-                        f"  apply skipped [{dest.label}] env={env}: {failed} write(s) failed\n"
-                    )
+                    sys.stderr.write(f"  apply skipped [{dest.label}] env={env}: {failed} write(s) failed\n")
                     continue
-                sys.stderr.write(
-                    f"  {'[dry-run] would apply' if dry_run else 'apply'} "
-                    f"[{dest.label}] env={env}\n"
-                )
+                sys.stderr.write(f"  {'[dry-run] would apply' if dry_run else 'apply'} [{dest.label}] env={env}\n")
                 try:
                     pub.apply(env=env, dry_run=dry_run)
                 except Exception as err:  # noqa: BLE001

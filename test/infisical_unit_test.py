@@ -91,9 +91,7 @@ def test_create_folder_multi_segment(client: InfisicalClient, httpx_mock: HTTPXM
     }
 
 
-def test_create_folder_409_already_exists_is_idempotent(
-    client: InfisicalClient, httpx_mock: HTTPXMock
-) -> None:
+def test_create_folder_409_already_exists_is_idempotent(client: InfisicalClient, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         url="http://infisical.test/api/v1/folders",
         status_code=409,
@@ -104,9 +102,7 @@ def test_create_folder_409_already_exists_is_idempotent(
     assert len(httpx_mock.get_requests()) == 2
 
 
-def test_create_folder_400_already_exists_is_idempotent(
-    client: InfisicalClient, httpx_mock: HTTPXMock
-) -> None:
+def test_create_folder_400_already_exists_is_idempotent(client: InfisicalClient, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         url="http://infisical.test/api/v1/folders",
         status_code=400,
@@ -127,9 +123,7 @@ def test_create_folder_403_propagates(client: InfisicalClient, httpx_mock: HTTPX
         client.create_folder("/jwt")
 
 
-def test_create_folder_400_non_idempotent_propagates(
-    client: InfisicalClient, httpx_mock: HTTPXMock
-) -> None:
+def test_create_folder_400_non_idempotent_propagates(client: InfisicalClient, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         url="http://infisical.test/api/v1/folders",
         status_code=400,
@@ -235,9 +229,7 @@ def test_delete_folder_missing_is_noop(client: InfisicalClient, httpx_mock: HTTP
     assert len(httpx_mock.get_requests()) == 1
 
 
-def test_delete_folder_404_on_delete_idempotent(
-    client: InfisicalClient, httpx_mock: HTTPXMock
-) -> None:
+def test_delete_folder_404_on_delete_idempotent(client: InfisicalClient, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         url="http://infisical.test/api/v1/folders?workspaceId=proj-123&environment=dev&path=%2F",
         json={"folders": [{"id": "f", "name": "ghost"}]},
@@ -254,9 +246,7 @@ def test_delete_folder_404_on_delete_idempotent(
 # --- set ---
 
 
-def test_set_missing_secret_creates_folder_chain(
-    client: InfisicalClient, httpx_mock: HTTPXMock
-) -> None:
+def test_set_missing_secret_creates_folder_chain(client: InfisicalClient, httpx_mock: HTTPXMock) -> None:
     # get() — 404
     httpx_mock.add_response(
         url="http://infisical.test/api/v3/secrets/raw/client_id?workspaceId=proj-123&environment=dev&secretPath=%2Foauth_client%2Fapple",
@@ -283,9 +273,7 @@ def test_set_missing_secret_creates_folder_chain(
     assert reqs[3].method == "POST"
 
 
-def test_set_existing_secret_patches_without_createfolder(
-    client: InfisicalClient, httpx_mock: HTTPXMock
-) -> None:
+def test_set_existing_secret_patches_without_createfolder(client: InfisicalClient, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         url="http://infisical.test/api/v3/secrets/raw/n?workspaceId=proj-123&environment=dev&secretPath=%2Fjwt%2Faccount",
         json={"secret": {"secretKey": "n", "secretValue": "v", "updatedAt": ""}},
@@ -378,9 +366,7 @@ def test_admin_bootstrap_twice_raises(admin: InfisicalAdmin, httpx_mock: HTTPXMo
 
 
 def test_admin_create_project(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
-    httpx_mock.add_response(
-        url=f"{H}/api/v2/workspace", method="POST", json={"project": {"id": "p-1"}}
-    )
+    httpx_mock.add_response(url=f"{H}/api/v2/workspace", method="POST", json={"project": {"id": "p-1"}})
     assert admin.create_project("roost") == "p-1"
     assert _body(httpx_mock.get_requests()[0]) == {
         "projectName": "roost",
@@ -393,17 +379,13 @@ def test_admin_list_and_create_environments(admin: InfisicalAdmin, httpx_mock: H
         url=f"{H}/api/v1/workspace/p-1",
         json={"workspace": {"environments": [{"slug": "prod"}, {"slug": "dev"}]}},
     )
-    httpx_mock.add_response(
-        url=f"{H}/api/v1/workspace/p-1/environments", method="POST", json={"environment": {}}
-    )
+    httpx_mock.add_response(url=f"{H}/api/v1/workspace/p-1/environments", method="POST", json={"environment": {}})
     assert admin.list_environments("p-1") == ["dev", "prod"]
     admin.create_environment("p-1", "test")
     assert _body(httpx_mock.get_requests()[1]) == {"name": "test", "slug": "test"}
 
 
-def test_admin_create_environment_conflict_raises(
-    admin: InfisicalAdmin, httpx_mock: HTTPXMock
-) -> None:
+def test_admin_create_environment_conflict_raises(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         url=f"{H}/api/v1/workspace/p-1/environments",
         method="POST",
@@ -434,9 +416,7 @@ def test_admin_list_identities(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> 
 
 
 def test_admin_create_identity(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
-    httpx_mock.add_response(
-        url=f"{H}/api/v1/identities", method="POST", json={"identity": {"id": "i-9"}}
-    )
+    httpx_mock.add_response(url=f"{H}/api/v1/identities", method="POST", json={"identity": {"id": "i-9"}})
     assert admin.create_identity("services", "org-1") == "i-9"
     assert _body(httpx_mock.get_requests()[0]) == {
         "name": "services",
@@ -471,9 +451,7 @@ def test_admin_create_token(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> Non
 
 
 def test_admin_list_tokens_reads_every_page(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
-    first = [
-        {"id": f"t-{i}", "name": "km-local", "isAccessTokenRevoked": i == 0} for i in range(100)
-    ]
+    first = [{"id": f"t-{i}", "name": "km-local", "isAccessTokenRevoked": i == 0} for i in range(100)]
     url = f"{H}/api/v1/auth/token-auth/identities/i-9/tokens"
     httpx_mock.add_response(url=f"{url}?limit=100&offset=0", json={"tokens": first})
     httpx_mock.add_response(
@@ -493,15 +471,11 @@ def test_admin_list_tokens_sees_every_record_or_raises(
     """Infisical accepts an offset of at most 100: km asks for offsets 0
     and 100 only, and raises when it cannot see past the 200th record."""
     url = f"{H}/api/v1/auth/token-auth/identities/i-9/tokens"
-    records = [
-        {"id": f"t-{i}", "name": "km-local", "isAccessTokenRevoked": False} for i in range(count)
-    ]
+    records = [{"id": f"t-{i}", "name": "km-local", "isAccessTokenRevoked": False} for i in range(count)]
     for offset in (0, 100):
         if offset and count < 100:
             break
-        httpx_mock.add_response(
-            url=f"{url}?limit=100&offset={offset}", json={"tokens": records[offset : offset + 100]}
-        )
+        httpx_mock.add_response(url=f"{url}?limit=100&offset={offset}", json={"tokens": records[offset : offset + 100]})
     if count < 200:
         assert [t.id for t in admin.list_tokens("i-9")] == [r["id"] for r in records]
     else:
@@ -529,14 +503,10 @@ _LIVE = {"id": "t-1", "name": "km-local", "isAccessTokenRevoked": False}
         {"tokens": ["t-1"]},
     ],
 )
-def test_admin_list_tokens_rejects_a_malformed_answer(
-    admin: InfisicalAdmin, httpx_mock: HTTPXMock, body
-) -> None:
+def test_admin_list_tokens_rejects_a_malformed_answer(admin: InfisicalAdmin, httpx_mock: HTTPXMock, body) -> None:
     """km revokes from this list, so a list it cannot trust is an error,
     never an empty or a revoked record."""
-    httpx_mock.add_response(
-        url=f"{H}/api/v1/auth/token-auth/identities/i-9/tokens?limit=100&offset=0", json=body
-    )
+    httpx_mock.add_response(url=f"{H}/api/v1/auth/token-auth/identities/i-9/tokens?limit=100&offset=0", json=body)
     with pytest.raises(RuntimeError, match="identity i-9"):
         admin.list_tokens("i-9")
 
@@ -551,9 +521,7 @@ def test_admin_list_tokens_rejects_a_malformed_answer(
         [],
     ],
 )
-def test_admin_root_key_rejects_a_malformed_answer(
-    admin: InfisicalAdmin, httpx_mock: HTTPXMock, body
-) -> None:
+def test_admin_root_key_rejects_a_malformed_answer(admin: InfisicalAdmin, httpx_mock: HTTPXMock, body) -> None:
     httpx_mock.add_response(url=f"{H}/api/v1/admin/encryption/root-key", json=body)
     with pytest.raises(RuntimeError, match="no `rootKey.active`"):
         admin.root_key()
@@ -586,18 +554,14 @@ def test_signed_with_raises_on_a_token_that_is_not_an_hs256_jwt(token: str) -> N
 
 
 def test_admin_revoke_token(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
-    httpx_mock.add_response(
-        url=f"{H}/api/v1/auth/token-auth/tokens/t-1/revoke", method="POST", json={"message": "ok"}
-    )
+    httpx_mock.add_response(url=f"{H}/api/v1/auth/token-auth/tokens/t-1/revoke", method="POST", json={"message": "ok"})
     admin.revoke_token("t-1")
     # Infisical answers 500 to an empty body sent as JSON.
     assert _body(httpx_mock.get_requests()[0]) == {}
 
 
 def _login_routes(httpx_mock: HTTPXMock, *, mfa: bool = False, super_admin: bool = True) -> None:
-    httpx_mock.add_response(
-        url=f"{H}/api/v3/auth/login", method="POST", json={"accessToken": "login-jwt"}
-    )
+    httpx_mock.add_response(url=f"{H}/api/v3/auth/login", method="POST", json={"accessToken": "login-jwt"})
     httpx_mock.add_response(
         url=f"{H}/api/v3/auth/select-organization",
         method="POST",
@@ -668,12 +632,8 @@ def test_admin_root_key(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("removes", "label"), [(None, None), ({"label": "e", "lastResolvedAt": None}, "e")]
-)
-def test_admin_rotate_root_key(
-    admin: InfisicalAdmin, httpx_mock: HTTPXMock, removes, label
-) -> None:
+@pytest.mark.parametrize(("removes", "label"), [(None, None), ({"label": "e", "lastResolvedAt": None}, "e")])
+def test_admin_rotate_root_key(admin: InfisicalAdmin, httpx_mock: HTTPXMock, removes, label) -> None:
     rotation = {"label": "n", "key": "k" * 32}
     if removes:
         rotation["removesExpiringKey"] = removes
@@ -687,9 +647,7 @@ def test_admin_rotate_root_key(
     assert _body(httpx_mock.get_requests()[0]) == {"replaceStaged": True}
 
 
-def test_admin_rotate_root_key_on_an_hsm_instance_raises(
-    admin: InfisicalAdmin, httpx_mock: HTTPXMock
-) -> None:
+def test_admin_rotate_root_key_on_an_hsm_instance_raises(admin: InfisicalAdmin, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         url=f"{H}/api/v1/admin/encryption/root-key/rotations",
         method="POST",

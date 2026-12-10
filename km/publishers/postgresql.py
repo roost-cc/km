@@ -88,20 +88,13 @@ def _read_login_file(env: str, path: str) -> tuple[str, str | None]:
         data = load_yaml(YAML(typ="safe").load, Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError as err:
         raise RuntimeError(
-            f"postgresql publisher: env={env} login_file {path} does not exist "
-            f"(render it first: km publish km)"
+            f"postgresql publisher: env={env} login_file {path} does not exist (render it first: km publish km)"
         ) from err
     except (OSError, YAMLError) as err:
-        raise RuntimeError(
-            f"postgresql publisher: env={env} login_file {path}: {describe_error(err)}"
-        ) from err
+        raise RuntimeError(f"postgresql publisher: env={env} login_file {path}: {describe_error(err)}") from err
     user = data.get("user") if isinstance(data, Mapping) else None
     password = data.get("password") if isinstance(data, Mapping) else None
-    if (
-        not isinstance(user, str)
-        or not user
-        or (password is not None and not isinstance(password, str))
-    ):
+    if not isinstance(user, str) or not user or (password is not None and not isinstance(password, str)):
         raise RuntimeError(
             f"postgresql publisher: env={env} login_file {path} must be a mapping with a "
             f"non-empty string `user:` and a string `password:`"
@@ -122,9 +115,7 @@ class PostgresqlPublisher(Publisher):
         env_cfgs: dict[str, dict[str, Any]] = {}
         for env_name, params in config.items():
             if not isinstance(env_name, str) or not env_name:
-                raise ValueError(
-                    f"postgresql publisher: env name must be a non-empty string (got {env_name!r})"
-                )
+                raise ValueError(f"postgresql publisher: env name must be a non-empty string (got {env_name!r})")
             if not isinstance(params, Mapping):
                 raise ValueError(f"postgresql publisher: config[{env_name!r}] must be a mapping")
             login_file = params.get("login_file")
@@ -143,21 +134,15 @@ class PostgresqlPublisher(Publisher):
             for key in ("host", "database") if login_file else ("host", "database", "user"):
                 v = params.get(key)
                 if not isinstance(v, str) or not v:
-                    raise ValueError(
-                        f"postgresql publisher: config[{env_name!r}].{key} "
-                        f"is required (non-empty string)"
-                    )
+                    raise ValueError(f"postgresql publisher: config[{env_name!r}].{key} is required (non-empty string)")
             port = params.get("port", 5432)
             if not isinstance(port, int) or isinstance(port, bool) or port < 1:
                 raise ValueError(
-                    f"postgresql publisher: config[{env_name!r}].port "
-                    f"must be a positive int (got {port!r})"
+                    f"postgresql publisher: config[{env_name!r}].port must be a positive int (got {port!r})"
                 )
             password = params.get("password")
             if password is not None and not isinstance(password, str):
-                raise ValueError(
-                    f"postgresql publisher: config[{env_name!r}].password must be a string when set"
-                )
+                raise ValueError(f"postgresql publisher: config[{env_name!r}].password must be a string when set")
             env_cfgs[env_name] = {
                 "host": params["host"],
                 "port": port,
@@ -175,9 +160,7 @@ class PostgresqlPublisher(Publisher):
         if env in self._admin_conns:
             return self._admin_conns[env]
         if env not in self._env_cfgs:
-            raise RuntimeError(
-                f"postgresql publisher: no config for env={env!r} (have: {sorted(self._env_cfgs)})"
-            )
+            raise RuntimeError(f"postgresql publisher: no config for env={env!r} (have: {sorted(self._env_cfgs)})")
         params = self._env_cfgs[env]
         user, password = params["user"], params["password"]
         if params["login_file"]:
@@ -227,10 +210,7 @@ class PostgresqlPublisher(Publisher):
                 continue
             for local_name, pg_user in value.items():
                 if not isinstance(local_name, str) or not local_name:
-                    errors.append(
-                        f"[{env_name!r}] key must "
-                        f"be a non-empty local secret name (got {local_name!r})"
-                    )
+                    errors.append(f"[{env_name!r}] key must be a non-empty local secret name (got {local_name!r})")
                     continue
                 if not isinstance(pg_user, str) or not pg_user:
                     errors.append(
@@ -257,11 +237,7 @@ class PostgresqlPublisher(Publisher):
             if not isinstance(env_map, Mapping):
                 continue
             for local_name, pg_user in env_map.items():
-                if (
-                    isinstance(local_name, str)
-                    and isinstance(pg_user, str)
-                    and pg_user not in users
-                ):
+                if isinstance(local_name, str) and isinstance(pg_user, str) and pg_user not in users:
                     users.append(pg_user)
         if not users:
             return EnsureResult()
@@ -275,18 +251,12 @@ class PostgresqlPublisher(Publisher):
                     continue
             label = f"env={env} role {pg_user!r}"
             if dry_run:
-                sys.stderr.write(
-                    f'  [dry-run] would CREATE ROLE "{pg_user}" WITH LOGIN (env={env})\n'
-                )
+                sys.stderr.write(f'  [dry-run] would CREATE ROLE "{pg_user}" WITH LOGIN (env={env})\n')
                 created.append(label)
                 continue
             try:
                 with admin.cursor() as cur:
-                    cur.execute(
-                        sql.SQL("CREATE ROLE {user} WITH LOGIN").format(
-                            user=sql.Identifier(pg_user)
-                        )
-                    )
+                    cur.execute(sql.SQL("CREATE ROLE {user} WITH LOGIN").format(user=sql.Identifier(pg_user)))
                 sys.stderr.write(f"  created {label}\n")
                 created.append(label)
             except Exception as err:  # noqa: BLE001
@@ -320,10 +290,7 @@ class PostgresqlPublisher(Publisher):
             if names is not None and local_name not in names:
                 continue
             if local_name not in secrets:
-                sys.stderr.write(
-                    f"  {slug}: postgresql entry for {local_name!r} "
-                    "has no matching secret; skipped\n"
-                )
+                sys.stderr.write(f"  {slug}: postgresql entry for {local_name!r} has no matching secret; skipped\n")
                 skipped += 1
                 continue
             value = secrets[local_name]
@@ -335,8 +302,7 @@ class PostgresqlPublisher(Publisher):
 
             if dry_run:
                 sys.stderr.write(
-                    f"  [dry-run] env={env} secrets[{local_name!r}] -> "
-                    f'ALTER USER "{pg_user}" WITH PASSWORD <secret>;\n'
+                    f'  [dry-run] env={env} secrets[{local_name!r}] -> ALTER USER "{pg_user}" WITH PASSWORD <secret>;\n'
                 )
                 ok += 1
                 continue
@@ -351,9 +317,7 @@ class PostgresqlPublisher(Publisher):
                     cur.execute(stmt)
                 ok += 1
             except Exception as err:  # noqa: BLE001
-                sys.stderr.write(
-                    f'  ERROR postgresql ALTER USER "{pg_user}" (env={env}): {describe_error(err)}\n'
-                )
+                sys.stderr.write(f'  ERROR postgresql ALTER USER "{pg_user}" (env={env}): {describe_error(err)}\n')
                 fail += 1
 
         return PublishResult(written=ok, skipped=skipped, failed=fail)

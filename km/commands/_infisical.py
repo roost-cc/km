@@ -85,16 +85,11 @@ def run(args: argparse.Namespace) -> int:
             return 2
         if found[0].publisher is None:
             sys.stderr.write(
-                f"error: target {args.target!r} destination {found[0].destination.label}: "
-                f"{found[0].error}\n"
+                f"error: target {args.target!r} destination {found[0].destination.label}: {found[0].error}\n"
             )
             return 2
         assert isinstance(found[0].publisher, InfisicalPublisher)
-        rotate = (
-            _rotate_encryption_key
-            if args.infisical_command == "rotate-encryption-key"
-            else _rotate_auth_secret
-        )
+        rotate = _rotate_encryption_key if args.infisical_command == "rotate-encryption-key" else _rotate_auth_secret
         try:
             found[0].publisher.check_writable()
             return rotate(_Run(args=args, pub=found[0].publisher, project=project, cfg=cfg))
@@ -149,8 +144,7 @@ def _rotate_encryption_key(run: _Run) -> int:
     with pub.admin_login() as admin:
         before = admin.root_key()
         sys.stderr.write(
-            f"root key: active={before.active_label} staged={before.staged_label} "
-            f"expiring={before.expiring_label}\n"
+            f"root key: active={before.active_label} staged={before.staged_label} expiring={before.expiring_label}\n"
         )
         # A run that stopped after the restart left its key recorded and
         # active: finish that run. A new rotation would remove the expiring
@@ -164,18 +158,11 @@ def _rotate_encryption_key(run: _Run) -> int:
             )
         if not args.execute:
             if not resume:
-                replaces = (
-                    f", replacing staged key {before.staged_label}" if before.staged_label else ""
-                )
+                replaces = f", replacing staged key {before.staged_label}" if before.staged_label else ""
                 sys.stderr.write(f"[dry-run] would create a root-key rotation{replaces}\n")
                 if before.expiring_label:
-                    sys.stderr.write(
-                        f"[dry-run] its promotion would remove expiring key "
-                        f"{before.expiring_label}\n"
-                    )
-                sys.stderr.write(
-                    f"[dry-run] would record it as {run.pub.label('encryption_key')}, then:\n"
-                )
+                    sys.stderr.write(f"[dry-run] its promotion would remove expiring key {before.expiring_label}\n")
+                sys.stderr.write(f"[dry-run] would record it as {run.pub.label('encryption_key')}, then:\n")
         rc = _publish_dry_runs(args, [where])
         if rc != 0 or not args.execute:
             return rc
@@ -202,8 +189,7 @@ def _rotate_encryption_key(run: _Run) -> int:
             return 1
         pub.confirm_root_key(after.active_label)
     sys.stderr.write(
-        f"root key {label} is active; {after.expiring_label} stays usable until "
-        f"{after.expiring_expires_at}\n"
+        f"root key {label} is active; {after.expiring_label} stays usable until {after.expiring_expires_at}\n"
     )
     _finish(run, "encryption_key")
     return 0
@@ -222,9 +208,7 @@ def _rotate_auth_secret(run: _Run) -> int:
                     f"{entry.identity.name!r} ({entry.key}) and revoke its "
                     f"{len(entry.old_ids)} old token record(s)\n"
                 )
-            sys.stderr.write(
-                f"[dry-run] would record a new secret as {run.pub.label('auth_secret')}, then:\n"
-            )
+            sys.stderr.write(f"[dry-run] would record a new secret as {run.pub.label('auth_secret')}, then:\n")
         rc = _publish_dry_runs(args, [where, services])
         if rc != 0 or not args.execute:
             return rc
@@ -247,9 +231,7 @@ def _rotate_auth_secret(run: _Run) -> int:
     with pub.admin_login() as admin:  # the earlier login token is now invalid
         if not pub.runs_recorded_auth_secret(admin):
             check = (
-                "check that `apply` restarts it with the rendered file"
-                if published
-                else "fix the publish error above"
+                "check that `apply` restarts it with the rendered file" if published else "fix the publish error above"
             )
             sys.stderr.write(
                 "error: Infisical signs a new login token with another secret, so it does not "
@@ -269,10 +251,7 @@ def _rotate_auth_secret(run: _Run) -> int:
         try:
             pub.check_tokens()
         except (RuntimeError, httpx.HTTPError) as err:
-            sys.stderr.write(
-                f"error: a new token does not read the project: {describe_error(err)}; "
-                "nothing revoked\n"
-            )
+            sys.stderr.write(f"error: a new token does not read the project: {describe_error(err)}; nothing revoked\n")
             return 1
         pub.revoke_old_tokens(admin, plan)
     _finish(run, "auth_secret")

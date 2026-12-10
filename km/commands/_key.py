@@ -112,9 +112,7 @@ def run(
         return _error(logins.unknown_message(cfg.loader, slug, manifests_dir, None, "logins"))
     timeout = args.timeout or cfg.key_timeout_seconds
     if timeout is None:
-        return _error(
-            "config.yaml: key.timeout_seconds is required by km key (a positive number of seconds)"
-        )
+        return _error("config.yaml: key.timeout_seconds is required by km key (a positive number of seconds)")
     path = manifest_path(manifests_dir, slug)
     try:
         with keys() as terminal:

@@ -121,10 +121,7 @@ def _collect_results(
     name_to_value: dict[str, str] = {}
     for r in secrets:
         if not isinstance(r, Secret):
-            sys.stderr.write(
-                f"error: {manifest_path}: group {gname!r}: "
-                f"producer returned a non-Secret result: {r!r}\n"
-            )
+            sys.stderr.write(f"error: {manifest_path}: group {gname!r}: producer returned a non-Secret result: {r!r}\n")
             return None
         if not _validate_name(r.name, allowed_names, manifest_path=manifest_path, gname=gname):
             return None
@@ -162,10 +159,7 @@ def _rotate_one_manifest(
     for gname, gdata in _due_groups(parsed, force=force):
         producer_name = gdata.get("producer")
         if not isinstance(producer_name, str) or not producer_name:
-            sys.stderr.write(
-                f"error: {manifest_path}: group {gname!r}: "
-                "no `producer:` set — required for rotation\n"
-            )
+            sys.stderr.write(f"error: {manifest_path}: group {gname!r}: no `producer:` set — required for rotation\n")
             failed_n += 1
             continue
         if producer_name in skip_producers:
@@ -194,9 +188,7 @@ def _rotate_one_manifest(
         try:
             declared_output_names = producer.output_names(entries, ctx)
         except ProducerContractError as err:
-            sys.stderr.write(
-                f"error: {manifest_path}: group {gname!r}: contract violation: {describe_error(err)}\n"
-            )
+            sys.stderr.write(f"error: {manifest_path}: group {gname!r}: contract violation: {describe_error(err)}\n")
             failed_n += 1
             continue
         allowed_names = {e.name for e in entries} | set(declared_output_names)
@@ -215,8 +207,7 @@ def _rotate_one_manifest(
             )
         except Exception as err:  # noqa: BLE001 -- what the write below would fail on
             sys.stderr.write(
-                f"error: {manifest_path}: group {gname!r}: cannot write the new values: "
-                f"{describe_error(err)}\n"
+                f"error: {manifest_path}: group {gname!r}: cannot write the new values: {describe_error(err)}\n"
             )
             failed_n += 1
             continue
@@ -235,18 +226,14 @@ def _rotate_one_manifest(
             if invalid:
                 failed_n += 1
                 continue
-            sys.stdout.write(
-                f"  [dry-run] would update secrets: {', '.join(sorted(declared_output_names))}\n"
-            )
+            sys.stdout.write(f"  [dry-run] would update secrets: {', '.join(sorted(declared_output_names))}\n")
             rotated_n += 1
             continue
 
         try:
             raw_result = producer.produce(entries, ctx)
         except ProducerContractError as err:
-            sys.stderr.write(
-                f"error: {manifest_path}: group {gname!r}: contract violation: {describe_error(err)}\n"
-            )
+            sys.stderr.write(f"error: {manifest_path}: group {gname!r}: contract violation: {describe_error(err)}\n")
             failed_n += 1
             continue
         except Exception as err:  # noqa: BLE001
@@ -292,11 +279,7 @@ def _rotate_one_manifest(
             )
             failed_n += 1
             continue
-        secrets_block = {
-            n: v
-            for n, v in {**secrets_block, **name_to_value}.items()
-            if n not in set(result.remove)
-        }
+        secrets_block = {n: v for n, v in {**secrets_block, **name_to_value}.items() if n not in set(result.remove)}
         msg_parts = [f"updated {len(name_to_value)} secret(s): {', '.join(sorted(name_to_value))}"]
         if result.remove:
             msg_parts.append(f"removed {len(result.remove)}: {', '.join(sorted(result.remove))}")
@@ -327,17 +310,12 @@ def _run_single(args: argparse.Namespace) -> int:
         sys.stderr.write(f"error: {manifest_path}: top-level must be a mapping\n")
         return 2
     if parsed.get("rotation") is None:
-        sys.stderr.write(
-            f"error: {manifest_path}: login-only manifest, "
-            "no rotation block — did you mean to edit it?\n"
-        )
+        sys.stderr.write(f"error: {manifest_path}: login-only manifest, no rotation block — did you mean to edit it?\n")
         return 2
 
     if args.force is not None:
         if args.force not in rotation_groups(parsed):
-            sys.stderr.write(
-                f"error: {manifest_path}: --force value {args.force!r} matches no rotation group\n"
-            )
+            sys.stderr.write(f"error: {manifest_path}: --force value {args.force!r} matches no rotation group\n")
             return 1
 
     rotated, failed = _rotate_one_manifest(
@@ -356,8 +334,7 @@ def _run_single(args: argparse.Namespace) -> int:
     sys.stdout.write(f"\nrotated: {rotated}, failed: {failed}\n")
     if rotated and not args.dry_run:
         sys.stdout.write(
-            "hint: run `km publish <target> [<env>...] --all --execute` "
-            "to write the new values to each target\n"
+            "hint: run `km publish <target> [<env>...] --all --execute` to write the new values to each target\n"
         )
     return 1 if failed else 0
 
@@ -394,8 +371,7 @@ def _run_batch(args: argparse.Namespace) -> int:
     sys.stdout.write(f"\nbatch rotated: {total_rotated}, failed: {total_failed}\n")
     if total_rotated and not args.dry_run:
         sys.stdout.write(
-            "hint: run `km publish <target> [<env>...] --all --execute` "
-            "to write the new values to each target\n"
+            "hint: run `km publish <target> [<env>...] --all --execute` to write the new values to each target\n"
         )
     return 1 if total_failed else 0
 

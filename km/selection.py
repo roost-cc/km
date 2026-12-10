@@ -68,9 +68,7 @@ def resolve(
                 f"(its `manifests:` lists: {', '.join(sorted(manifests)) or '-'})"
             )
         if slug not in manifests:
-            raise SelectionError(
-                f"--only {raw!r}: no manifest {slug!r} (have: {', '.join(sorted(manifests))})"
-            )
+            raise SelectionError(f"--only {raw!r}: no manifest {slug!r} (have: {', '.join(sorted(manifests))})")
         parsed, secrets = manifests[slug]
         groups = rotation_groups(parsed)
         if name is None:

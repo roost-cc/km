@@ -58,13 +58,9 @@ class _Operator:
 
 
 @contextlib.contextmanager
-def _client(
-    passkey: Passkey | None, operator: _Operator
-) -> Iterator[tuple[Ctap2, list[Result | None]]]:
+def _client(passkey: Passkey | None, operator: _Operator) -> Iterator[tuple[Ctap2, list[Result | None]]]:
     """A `Ctap2` client of a handler; the list gets each request's result."""
-    key = SecurityKey(
-        passkey, confirm=operator.confirm, store=operator.store, check_store=operator.check_store
-    )
+    key = SecurityKey(passkey, confirm=operator.confirm, store=operator.store, check_store=operator.check_store)
     results: list[Result | None] = []
 
     def handle(payload: bytes) -> bytes:
@@ -85,9 +81,7 @@ def _register(client: Ctap2, **kwargs):
 
 
 def _verify(assertion, passkey: Passkey) -> None:
-    assertion.verify(
-        CLIENT_DATA_HASH, ES256.from_cryptography_key(passkey.private_key.public_key())
-    )
+    assertion.verify(CLIENT_DATA_HASH, ES256.from_cryptography_key(passkey.private_key.public_key()))
 
 
 def test_get_info_offers_up_and_no_uv_or_pin() -> None:
@@ -112,9 +106,7 @@ def test_register_makes_and_stores_a_passkey_then_answers_attestation_none() -> 
     assert auth_data.flags == FLAG.UP | FLAG.AT
     assert auth_data.counter == 0
     assert auth_data.credential_data.credential_id == stored.credential_id
-    assert auth_data.credential_data.public_key == ES256.from_cryptography_key(
-        stored.private_key.public_key()
-    )
+    assert auth_data.credential_data.public_key == ES256.from_cryptography_key(stored.private_key.public_key())
     assert operator.asked == [(SITE, "register a new passkey")]
     assert results[-1] == Result(True, f"stored a new passkey for {SITE}")
     assert _passkey_errors(stored.to_login()) == []
@@ -148,9 +140,7 @@ _GA_BODY = {1: SITE, 2: CLIENT_DATA_HASH}
 )
 def test_register_rejects_empty_identity_without_store(cmd: int, body: dict) -> None:
     operator = _Operator()
-    key = SecurityKey(
-        _passkey(), confirm=operator.confirm, store=operator.store, check_store=operator.check_store
-    )
+    key = SecurityKey(_passkey(), confirm=operator.confirm, store=operator.store, check_store=operator.check_store)
     response, result = key.handle(bytes([cmd]) + cbor.encode(body))
     assert response == bytes([ERR.INVALID_PARAMETER])
     assert result == Result(False, "the browser's request is malformed (INVALID_PARAMETER)")
@@ -163,9 +153,7 @@ def test_register_rejects_empty_identity_without_store(cmd: int, body: dict) -> 
     ids=["register", "sign"],
 )
 @pytest.mark.parametrize("length", [0, 1, 31, 33, 64])
-def test_client_data_hash_requires_32_bytes_for_both_commands(
-    cmd: int, body: dict, key: int, length: int
-) -> None:
+def test_client_data_hash_requires_32_bytes_for_both_commands(cmd: int, body: dict, key: int, length: int) -> None:
     operator = _Operator()
     passkey = _passkey()
     security_key = SecurityKey(
@@ -188,9 +176,7 @@ def test_register_replaces_the_stored_passkey_and_names_its_site() -> None:
     note = "register a new passkey, replacing the stored passkey for old.example"
     assert operator.asked == [(SITE, note)]
     assert operator.stored[0].credential_id != old.credential_id
-    assert results[-1] == Result(
-        True, f"stored a new passkey for {SITE}, replacing the stored passkey for old.example"
-    )
+    assert results[-1] == Result(True, f"stored a new passkey for {SITE}, replacing the stored passkey for old.example")
 
 
 def test_register_refused_by_check_store_denies_without_asking() -> None:
@@ -292,9 +278,7 @@ def test_sign_for_another_site_or_credential_gets_no_credentials(
     ],
 )
 @pytest.mark.parametrize("register", [True, False])
-def test_an_answer_other_than_approve_refuses(
-    answer: Answer, code: int, line: str, register: bool
-) -> None:
+def test_an_answer_other_than_approve_refuses(answer: Answer, code: int, line: str, register: bool) -> None:
     stored = _passkey()
     operator = _Operator(answer)
     with _client(stored, operator) as (client, results), pytest.raises(CtapError) as err:
@@ -307,9 +291,7 @@ def test_an_answer_other_than_approve_refuses(
     assert results[-1] == Result(False, line)
 
 
-@pytest.mark.parametrize(
-    "kwargs", [{"options": {"uv": True}}, {"pin_uv_param": b"\0" * 16, "pin_uv_protocol": 1}]
-)
+@pytest.mark.parametrize("kwargs", [{"options": {"uv": True}}, {"pin_uv_param": b"\0" * 16, "pin_uv_protocol": 1}])
 @pytest.mark.parametrize("register", [True, False])
 def test_user_verification_is_unsupported(kwargs: dict, register: bool) -> None:
     operator = _Operator()
@@ -379,9 +361,7 @@ def test_a_request_without_a_required_parameter_is_refused_and_counts(cmd: int) 
 )
 def test_a_body_that_is_not_a_cbor_map_gets_invalid_cbor_and_counts(cmd: int, body: bytes) -> None:
     operator = _Operator()
-    key = SecurityKey(
-        None, confirm=operator.confirm, store=operator.store, check_store=operator.check_store
-    )
+    key = SecurityKey(None, confirm=operator.confirm, store=operator.store, check_store=operator.check_store)
     assert key.handle(bytes([cmd]) + body) == (
         bytes([ERR.INVALID_CBOR]),
         Result(False, "the browser's request is malformed (INVALID_CBOR)"),
@@ -402,9 +382,7 @@ def test_any_cbor_decoder_error_gets_invalid_cbor_and_counts(
     body = cbor.encode(_MC_BODY)
     monkeypatch.setattr(cbor, "decode", decode)
     operator = _Operator()
-    key = SecurityKey(
-        None, confirm=operator.confirm, store=operator.store, check_store=operator.check_store
-    )
+    key = SecurityKey(None, confirm=operator.confirm, store=operator.store, check_store=operator.check_store)
     assert key.handle(bytes([cmd]) + body) == (
         bytes([ERR.INVALID_CBOR]),
         Result(False, "the browser's request is malformed (INVALID_CBOR)"),
@@ -449,9 +427,7 @@ def _ed25519_pem() -> str:
         ("user_handle", "é", "`login.passkey.user_handle` is not base64url"),
     ],
 )
-def test_a_passkey_km_cannot_use_names_the_key_and_not_the_value(
-    key: str, value: str, message: str
-) -> None:
+def test_a_passkey_km_cannot_use_names_the_key_and_not_the_value(key: str, value: str, message: str) -> None:
     login = _passkey().to_login()
     login[key] = _ed25519_pem() if value == "ed25519" else value
     with pytest.raises(PasskeyError) as err:

@@ -34,8 +34,7 @@ def run(args: argparse.Namespace, **menu_io) -> int:
     starts_command = "command" in login and not args.no_open
     if not login_menu.usable_fields(login) and not starts_command:
         return _error(
-            f"{manifest_path(manifests_dir, slug)}: no non-empty string "
-            "`login.id`, `login.password` or `login.mfa`"
+            f"{manifest_path(manifests_dir, slug)}: no non-empty string `login.id`, `login.password` or `login.mfa`"
         )
 
     try:

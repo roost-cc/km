@@ -45,9 +45,7 @@ def _yaml_error(lib: str, text: str) -> Exception:
         (RuntimeError("HTTP 500"), "RuntimeError: HTTP 500"),
     ],
 )
-def test_describe_error_gives_the_type_and_message_but_never_the_text_a_codec_failed_on(
-    err, expected
-):
+def test_describe_error_gives_the_type_and_message_but_never_the_text_a_codec_failed_on(err, expected):
     assert describe_error(err) == expected
 
 
@@ -105,9 +103,7 @@ def test_load_yaml_passes_a_yaml_error_unchanged(lib):
 _LOAD_SITES = {
     "config.load": config.load,
     "logins.load": lambda path: logins.load(refs.Loader(path.parent), path.parent, path.stem),
-    "manifest_io.load_manifest": lambda path: manifest_io.load_manifest(
-        refs.Loader(path.parent), path
-    ),
+    "manifest_io.load_manifest": lambda path: manifest_io.load_manifest(refs.Loader(path.parent), path),
     "manifest_io.write_secrets": lambda path: manifest_io.write_secrets(
         refs.Loader(path.parent), path, "g", {"k": "v"}
     ),
@@ -121,9 +117,7 @@ _LOAD_SITES = {
 
 @pytest.mark.parametrize("site", _LOAD_SITES)
 @pytest.mark.parametrize("shape", TAGGED)
-def test_a_yaml_load_failure_that_is_not_a_yaml_error_prints_no_value(
-    tmp_path, capsys, site, shape
-):
+def test_a_yaml_load_failure_that_is_not_a_yaml_error_prints_no_value(tmp_path, capsys, site, shape):
     path = tmp_path / "f.yaml"
     path.write_text(TAGGED[shape])
     out = None
@@ -242,8 +236,7 @@ def test_an_exception_with_two_notes_gives_each_after_its_message():
     err.add_note("could not remove /p/.f.km-staging: Permission denied")
     err.add_note("second note")
     assert describe_error(err) == (
-        "RuntimeError: replace failed; "
-        "could not remove /p/.f.km-staging: Permission denied; second note"
+        "RuntimeError: replace failed; could not remove /p/.f.km-staging: Permission denied; second note"
     )
 
 

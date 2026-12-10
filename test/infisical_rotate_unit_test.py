@@ -76,9 +76,7 @@ class _Publish:
             return 1
         if args.execute and only in (KEY_SLOT, SECRET_SLOT) and self.restart:
             server = recorded(_manifest(self.proj))
-            self.admin.restart(
-                encryption_key=server["encryption_key"], auth_secret=server["auth_secret"]
-            )
+            self.admin.restart(encryption_key=server["encryption_key"], auth_secret=server["auth_secret"])
         if args.execute and only in self.fail_after_restart:  # `apply` failed after the restart
             self.fail_after_restart.discard(only)
             return 1
@@ -102,9 +100,7 @@ def rig(tmp_path: Path, monkeypatch):
     manifest = credentials_manifest(proj)
     admin = FakeAdmin()
     monkeypatch.setattr(InfisicalPublisher, "_admin", lambda self, token: admin.session(token))
-    monkeypatch.setattr(
-        InfisicalPublisher, "_project_client", lambda self, token, pid, env: admin.reader(token)
-    )
+    monkeypatch.setattr(InfisicalPublisher, "_project_client", lambda self, token, pid, env: admin.reader(token))
     # Ensure sets the instance up as `km publish` does: admin, project, identities.
     pub = InfisicalPublisher(
         {
@@ -120,9 +116,7 @@ def rig(tmp_path: Path, monkeypatch):
     pub._admin = lambda token: admin  # type: ignore[method-assign]
     pub.ensure(env="dev", manifests=[], dry_run=False)
     admin.projects["proj-1"].add("test")
-    refs.Loader(proj).file(manifest).write(
-        {"/secrets/encryption_key": "key-0", "/secrets/auth_secret": "secret-0"}
-    )
+    refs.Loader(proj).file(manifest).write({"/secrets/encryption_key": "key-0", "/secrets/auth_secret": "secret-0"})
     admin.calls.clear()
     recorder = _Publish(admin, proj)
     monkeypatch.setattr(_publish, "run", recorder)
@@ -266,15 +260,11 @@ def test_auth_secret_skips_a_token_the_target_does_not_record(rig, capsys) -> No
 
 
 @pytest.mark.parametrize("existing", [1, 99, 100, 198, 199, 200, 250])
-def test_auth_secret_finishes_or_stops_before_any_change_by_record_count(
-    rig, capsys, existing
-) -> None:
+def test_auth_secret_finishes_or_stops_before_any_change_by_record_count(rig, capsys, existing) -> None:
     """km lists token records only before it mints: up to 199 records it
     finishes (the mint makes 200), from 200 on it stops before any change."""
     proj, admin, recorder = rig
-    admin.records["admin-id"][:0] = [
-        TokenRecord(id=f"old-{n}", name="old", revoked=True) for n in range(existing - 1)
-    ]
+    admin.records["admin-id"][:0] = [TokenRecord(id=f"old-{n}", name="old", revoked=True) for n in range(existing - 1)]
     before = _manifest(proj).read_bytes()
 
     rc = _run(proj, "rotate-auth-secret", execute=True)
@@ -323,9 +313,7 @@ def test_auth_secret_rerun_at_the_record_limit_finishes_after_the_hourly_cleanup
     happens after that mint, the next run stops before any change and
     says to wait for Infisical's hourly cleanup; after it, a rerun finishes."""
     proj, admin, recorder = rig
-    admin.records["admin-id"][:0] = [
-        TokenRecord(id=f"old-{n}", name="old", revoked=True) for n in range(198)
-    ]
+    admin.records["admin-id"][:0] = [TokenRecord(id=f"old-{n}", name="old", revoked=True) for n in range(198)]
     if break_it is not None:
         break_it(monkeypatch, admin, recorder)
     first = _run(proj, "rotate-auth-secret", execute=True)
@@ -369,16 +357,12 @@ _REAL_PUBLISH = _publish.run
         ("rotate-auth-secret", SERVICES_SLOT),
     ],
 )
-def test_rotation_rejects_unlisted_manifest_before_write(
-    rig, monkeypatch, capsys, command, slot
-) -> None:
+def test_rotation_rejects_unlisted_manifest_before_write(rig, monkeypatch, capsys, command, slot) -> None:
     """The real `km publish` dry run of each value runs before any change,
     and refuses a value whose manifest the target does not list."""
     proj, admin, recorder = rig
     (proj / "config.yaml").write_text(_config(manifests="[m]"))
-    monkeypatch.setattr(
-        _publish, "run", lambda args: (_REAL_PUBLISH if args.only == [slot] else recorder)(args)
-    )
+    monkeypatch.setattr(_publish, "run", lambda args: (_REAL_PUBLISH if args.only == [slot] else recorder)(args))
     before = _manifest(proj).read_bytes()
 
     assert _run(proj, command, execute=True) != 0
@@ -404,9 +388,7 @@ def _no_admin_email(proj: Path) -> None:
 def _ref_under_credentials(proj: Path) -> None:
     """A `$ref` where the command writes; it resolves, so only the write
     check finds it."""
-    refs.Loader(proj).file(_manifest(proj)).write(
-        {"/secrets/auth_secret": {"$ref": "#/secrets/org_id"}}
-    )
+    refs.Loader(proj).file(_manifest(proj)).write({"/secrets/auth_secret": {"$ref": "#/secrets/org_id"}})
 
 
 def _credentials_not_secrets(proj: Path) -> None:
@@ -559,9 +541,7 @@ def _fail_root_key_read_after_restart(monkeypatch, admin, recorder) -> None:
     "break_it",
     [_fail_publish_after_restart, _fail_readiness, _fail_root_key_read_after_restart],
 )
-def test_encryption_key_retry_after_restart_preserves_expiring_key(
-    rig, monkeypatch, capsys, break_it
-) -> None:
+def test_encryption_key_retry_after_restart_preserves_expiring_key(rig, monkeypatch, capsys, break_it) -> None:
     """A run fails after Infisical started on its new key: the rerun
     finishes that run, and keeps the expiring key (the way back)."""
     proj, admin, recorder = rig
@@ -656,9 +636,7 @@ def _old_tokens_revoked(monkeypatch, admin: FakeAdmin) -> None:
 
 
 @pytest.mark.parametrize("refuse_old", [None, _old_login_expires, _old_tokens_revoked])
-def test_auth_secret_needs_proof_that_infisical_runs_the_recorded_secret(
-    rig, monkeypatch, capsys, refuse_old
-) -> None:
+def test_auth_secret_needs_proof_that_infisical_runs_the_recorded_secret(rig, monkeypatch, capsys, refuse_old) -> None:
     """Without a restart, no refusal of an old token counts as proof: km
     stops before it mints or revokes, whatever else refuses old tokens."""
     proj, admin, recorder = rig
@@ -726,9 +704,7 @@ def _unrecorded_new_tokens(proj: Path, admin: FakeAdmin, before: set[str]) -> li
 
 
 @pytest.mark.parametrize("key", ["admin_token", "token", "services_token"])
-def test_reissue_token_record_write_failure_has_no_unrecorded_live_token(
-    rig, monkeypatch, capsys, key
-) -> None:
+def test_reissue_token_record_write_failure_has_no_unrecorded_live_token(rig, monkeypatch, capsys, key) -> None:
     """A failed record of a minted token revokes that token; a rerun finishes."""
     proj, admin, _ = rig
     before = set(admin.tokens)
@@ -764,9 +740,7 @@ def _ensure_mints(proj: Path, key: str) -> InfisicalPublisher:
 
 
 @pytest.mark.parametrize("key", ["token", "services_token"])
-def test_ensure_token_record_write_failure_has_no_unrecorded_live_token(
-    rig, monkeypatch, key
-) -> None:
+def test_ensure_token_record_write_failure_has_no_unrecorded_live_token(rig, monkeypatch, key) -> None:
     """Ensure's token creation follows the same rule as the reissue."""
     proj, admin, _ = rig
     pub = _ensure_mints(proj, key)
@@ -798,9 +772,7 @@ def _mint_and_fail(proj: Path, path: str, key: str, capsys) -> str:
 
 
 @pytest.mark.parametrize(("path", "key"), MINTS)
-def test_write_error_after_the_record_keeps_the_recorded_token(
-    rig, monkeypatch, capsys, path, key
-) -> None:
+def test_write_error_after_the_record_keeps_the_recorded_token(rig, monkeypatch, capsys, path, key) -> None:
     """A write that records the token and then reports an error leaves the
     recorded token usable: km reads the file again before it revokes."""
     proj, admin, _ = rig
@@ -809,9 +781,7 @@ def test_write_error_after_the_record_keeps_the_recorded_token(
 
     def write(self, changes, **kw):
         real(self, changes, **kw)
-        if not raised and any(
-            p.endswith(f"/{key}") and v is not refs.DELETE for p, v in changes.items()
-        ):
+        if not raised and any(p.endswith(f"/{key}") and v is not refs.DELETE for p, v in changes.items()):
             raised.append(key)
             raise OSError("fsync failed after the replace")
 
@@ -830,9 +800,7 @@ def test_write_error_after_the_record_keeps_the_recorded_token(
     ids=["timeout", "no-access-token"],
 )
 @pytest.mark.parametrize(("path", "key"), MINTS)
-def test_mint_answer_failure_leaves_no_unrecorded_token(
-    rig, monkeypatch, capsys, path, key, error
-) -> None:
+def test_mint_answer_failure_leaves_no_unrecorded_token(rig, monkeypatch, capsys, path, key, error) -> None:
     """Infisical makes the token, but its answer fails: km revokes each
     token record the identity got during the mint."""
     proj, admin, _ = rig
@@ -889,9 +857,7 @@ def test_auth_secret_rerun_after_the_services_publish_fails(rig, capsys) -> None
     _assert_reissued(proj, admin)
 
 
-def test_auth_secret_revokes_nothing_when_a_new_token_fails_its_check(
-    rig, monkeypatch, capsys
-) -> None:
+def test_auth_secret_revokes_nothing_when_a_new_token_fails_its_check(rig, monkeypatch, capsys) -> None:
     proj, admin, _ = rig
     monkeypatch.setattr(
         InfisicalPublisher,
@@ -903,9 +869,7 @@ def test_auth_secret_revokes_nothing_when_a_new_token_fails_its_check(
     assert not any(c.startswith("revoke") for c in admin.calls)
     assert len(admin.live_records("id-services")) == 2
 
-    monkeypatch.setattr(
-        InfisicalPublisher, "_project_client", lambda self, token, pid, env: admin.reader(token)
-    )
+    monkeypatch.setattr(InfisicalPublisher, "_project_client", lambda self, token, pid, env: admin.reader(token))
     assert _run(proj, "rotate-auth-secret", execute=True) == 0
     _assert_reissued(proj, admin)
 
@@ -930,9 +894,7 @@ def test_auth_secret_checks_every_project_environment(rig, monkeypatch, capsys, 
     assert not any(c.startswith("revoke") for c in admin.calls)
 
 
-def test_auth_secret_revokes_nothing_when_the_project_lists_no_environments(
-    rig, monkeypatch, capsys
-) -> None:
+def test_auth_secret_revokes_nothing_when_the_project_lists_no_environments(rig, monkeypatch, capsys) -> None:
     """A malformed environment list reads as empty: the check must not
     pass by reading nothing."""
     proj, admin, _ = rig
