@@ -265,7 +265,7 @@ class SecurityKey:
         if allow and not _names(allow, stored.credential_id):
             return counted(_no_credentials(f"{rp_id} asked for another passkey; the stored one is for this site"))
         if not probe:
-            answer = self._confirm(rp_id, "sign in with the stored passkey, which is for this site")
+            answer = self._confirm(rp_id, "sign in with the stored passkey")
             if answer is not Answer.APPROVE:
                 return _refused(answer)
         auth_data = AuthenticatorData.create(_rp_id_hash(rp_id), FLAG(0) if probe else FLAG.UP, 0)

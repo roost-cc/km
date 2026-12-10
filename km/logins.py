@@ -39,15 +39,19 @@ def load(loader: refs.Loader, manifests_dir: Path, slug: str) -> dict | None:
 
     Returns None when the slug names no manifest or the manifest has no
     ``login:``. Raises :class:`LoginError` when the manifest cannot be
-    read, is not a YAML mapping, or its login blocks are malformed or
-    hold a ``$ref`` that does not resolve.
+    read (git-crypt ciphertext, or a symlink out of the project too), is
+    not a YAML mapping, or its login blocks are malformed or hold a
+    ``$ref`` that does not resolve.
     """
     path = manifest_path(manifests_dir, slug)
     if path is None:
         return None
-    file = loader.file(path)
     try:
+        # A symlink out of the project, or git-crypt ciphertext.
+        file = loader.file(path)
         data = file.written()
+    except refs.RefError as err:
+        raise LoginError(f"{path}: {describe_error(err)}") from None
     except (OSError, UnicodeDecodeError):
         raise LoginError(f"{path}: cannot read file") from None
     except yaml.YAMLError as err:

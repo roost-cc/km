@@ -395,6 +395,54 @@ def test_run_single_login_only_manifest_writes_only_the_manifest(
     assert not (proj / "accounts").exists()
 
 
+@pytest.mark.parametrize("with_passkey", [True, False], ids=["passkey", "no passkey"])
+def test_rotate_gives_the_producer_a_sign_in_only_k_for_a_passkey_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_passkey: bool
+) -> None:
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from km.commands import _key
+    from km.login_menu import MenuExit
+    from km.producers import interactive as interactive_producer
+    from km.security_key import Passkey
+
+    proj = _make_project(tmp_path)
+    manifest = proj / "manifests" / "apple-user.yaml"
+    data = yaml.safe_load(_LOGIN_ONLY)
+    if with_passkey:
+        key = ec.generate_private_key(ec.SECP256R1())
+        data["login"]["passkey"] = Passkey("apple.com", b"c", b"u", key).to_login()
+    manifest.write_text(yaml.safe_dump(data))
+    given: list = []
+
+    def menu(login, label, **kwargs):
+        given.append(kwargs["security_key"])
+        return MenuExit.DONE
+
+    monkeypatch.setattr(interactive_producer, "run_login_menu", menu)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "NEW_PW")
+    calls: list = []
+    codes = [0, 1]  # a success, then a failure
+
+    def exchange(*args, **kwargs):
+        calls.append((args, kwargs))
+        return codes.pop(0)
+
+    monkeypatch.setattr(_key, "exchange", exchange)
+
+    assert _rotate.run(_make_args(slug=manifest.stem, config=str(_config_path(proj)))) == 0
+    [security_key] = given
+    if not with_passkey:
+        assert security_key is None
+        return
+    say = [].append
+    assert security_key(say) is True
+    assert security_key(say) is False
+    for args, kwargs in calls:
+        assert args[1:] == ((proj / "manifests").resolve(), "apple-user", None)
+        assert kwargs == {"say": say, "register": False}
+
+
 def test_run_single_login_ref_shows_the_referenced_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     proj = _make_project(tmp_path)
     (proj / "manifests" / "apple-user.yaml").write_text(_LOGIN_ONLY)

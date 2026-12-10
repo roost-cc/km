@@ -1,4 +1,5 @@
-"""One-key login menu: copy a login's username, password or MFA code on demand.
+"""One-key login menu: copy a login's username, password or MFA code on demand,
+or answer one security key request (``k``) with the caller's ``km key`` exchange.
 
 Shared by ``km login`` and the interactive producer. It takes an effective
 login (``km.manifest_io.effective_login``) that is already loaded and knows nothing about files, argv or exit
@@ -35,6 +36,8 @@ _ABORT_KEYS = ("\x03", "\x04")  # Ctrl-C and Ctrl-D arrive as bytes with ISIG an
 # While a login's command runs, this key passes the next keys to it, up to
 # and including one of the Enter keys.
 _TYPE_KEY = "i"
+# Runs one ``km key`` exchange for the menu's login (``security_key``).
+_KEY_KEY = "k"
 _ENTER_KEYS = ("\r", "\n")
 # How long to wait for the rest of an escape sequence (an arrow key, say)
 # before treating a lone ESC as the Esc key.
@@ -167,7 +170,7 @@ def menu_terminal_size() -> os.terminal_size:
     return os.terminal_size((80, 24))
 
 
-def _say(line: str) -> None:
+def say_line(line: str) -> None:
     sys.stderr.write(f"{line}\n")
     sys.stderr.flush()
 
@@ -184,12 +187,21 @@ def _write_screen(data: bytes) -> None:
     sys.stderr.buffer.flush()
 
 
-def _menu_lines(label: str, fields: dict[str, tuple[str, str]], exit_label: str, *, command_runs: bool) -> list[str]:
-    """The menu's lines: a header, one line per field key, the typing key
-    while a command runs, then the exit key."""
+def _menu_lines(
+    label: str,
+    fields: dict[str, tuple[str, str]],
+    exit_label: str,
+    *,
+    command_runs: bool,
+    key_label: str | None,
+) -> list[str]:
+    """The menu's lines: a header, one line per field key, the security key
+    entry when ``key_label`` is set, the typing key while a command runs,
+    then the exit key."""
     return [
         f"{label} — press a key:",
         *(f"  {key}  copy {name}" for key, (_, name) in fields.items()),
+        *([f"  {_KEY_KEY}  {key_label}"] if key_label else []),
         *([f"  {_TYPE_KEY}  type to the command"] if command_runs else []),
         f"  x  {exit_label}",
     ]
@@ -201,6 +213,7 @@ def run_login_menu(
     *,
     open_login: bool,
     exit_label: str = "exit",
+    security_key: Callable[[Callable[[str], None]], bool] | None = None,
     read_key: Callable[[], str] = read_key,
     terminal_mode: Callable[[], TerminalMode] = TerminalMode,
     copy: Callable[[str], bool] = clipboard.copy,
@@ -232,6 +245,16 @@ def run_login_menu(
     the clipboard, and the clipboard is cleared when the km process exits
     (see ``clear_clipboard_at_exit``), so a rotation's paste-back still has
     what the operator copied from the site.
+
+    With ``security_key`` set, the menu offers ``k``: called with the menu's
+    status-line writer, ``security_key`` runs one ``km key`` exchange for
+    the login and returns True when it succeeded. Its lines are status
+    lines; then the menu is shown again. In region mode, a command exit
+    during the exchange waits for its end, and then one status line says
+    the exchange's last line and the exit line (``site: …; aws exited with
+    code 0``). In plain mode, km says the exit line at once. The ``k``
+    line says ``use`` when the login has a ``passkey`` or an exchange
+    succeeded, else ``register``.
     """
     if not isatty():
         raise NotATTY("stdin is not a terminal")
@@ -239,9 +262,18 @@ def run_login_menu(
 
     fields = {key: (field, name) for key, field, name in usable_fields(login)}
     run_command = open_login and "command" in login
+    has_passkey = "passkey" in login
 
     def menu_lines(command_runs: bool) -> list[str]:
-        return _menu_lines(label, fields, exit_label, command_runs=command_runs)
+        key_label = None
+        if security_key is not None:
+            key_label = "use security key" if has_passkey else "register security key"
+        return _menu_lines(label, fields, exit_label, command_runs=command_runs, key_label=key_label)
+
+    def show_menu() -> None:
+        """Plain mode: print the menu, one line on stderr each."""
+        for line in menu_lines(command_runs):
+            say_line(line)
 
     region = run_command and stderr_isatty() and login_screen.fits(menu_lines(command_runs=True), terminal_size())
 
@@ -254,6 +286,10 @@ def run_login_menu(
     command_runs = False  # the menu offers the typing key
     typing = False  # keys go to the command
     stopping = False  # the menu is ending: the callbacks leave the command alone
+    # While ``k`` runs in region mode: the command's exit line, held so it
+    # does not replace the approval question on the one status row. After
+    # the exchange, one status line says the exchange's last line, then it.
+    held: list[str] | None = None
 
     def end_command() -> bool:
         """Under ``lock``: mark the command ended and take the typing key
@@ -287,7 +323,7 @@ def run_login_menu(
         else:
             full = terminal_size()
             size = (full.lines, full.columns)
-            say, on_output = _say, _write_output
+            say, on_output = say_line, _write_output
         if run_command:
             argv = login["command"]
 
@@ -296,7 +332,11 @@ def run_login_menu(
                     if stopping:
                         return
                     line = f"{argv[0]} exited with code {code}"
-                    say(f"{line}; typing ended" if end_command() else line)
+                    line = f"{line}; typing ended" if end_command() else line
+                    if held is None:
+                        say(line)
+                    else:
+                        held.append(line)
 
             # Under the lock, so an exit or a resize during the start waits
             # for ``command``: a resize then reaches the pty.
@@ -308,8 +348,7 @@ def run_login_menu(
         elif open_login:
             open_url(login["url"])
         if screen is None:
-            for line in menu_lines(command_runs):
-                _say(line)
+            show_menu()
 
         while True:
             key = read_key()
@@ -334,6 +373,28 @@ def run_login_menu(
                 break
             if key in _ABORT_KEYS:
                 break
+            if key == _KEY_KEY and security_key is not None:
+                if screen is None:
+                    has_passkey = security_key(say) or has_passkey
+                    show_menu()
+                    continue
+                said: list[str] = []
+
+                def say_and_keep(line: str, said: list[str] = said) -> None:
+                    said.append(line)
+                    say(line)
+
+                # Outside the lock: the exchange blocks, and ``on_exit``
+                # needs the lock to hold a command's exit.
+                with lock:
+                    held = []
+                has_passkey = security_key(say_and_keep) or has_passkey
+                with lock:
+                    if held:
+                        say("; ".join(said[-1:] + held))
+                    held = None
+                    screen.set_menu(menu_lines(command_runs))
+                continue
             if key not in fields:
                 continue
             field, name = fields[key]
@@ -398,4 +459,4 @@ def clear_clipboard(clear: Callable[[], bool] = clipboard.clear) -> None:
         cleared = clear()
     except Exception:  # noqa: BLE001
         cleared = False
-    _say("clipboard cleared" if cleared else "clipboard not cleared (no clipboard available)")
+    say_line("clipboard cleared" if cleared else "clipboard not cleared (no clipboard available)")

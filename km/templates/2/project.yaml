@@ -18,8 +18,9 @@ directories: ${directories}
 # [dev, test]).
 environments: []
 
-# `km key`: how many seconds the security key waits for a request that the
-# operator approves (a positive integer). `km key --timeout` overrides it.
+# `km key` and the login menus' `k`: how many seconds the security key waits
+# for a request that the operator approves (a positive integer).
+# `km key --timeout` overrides it.
 key:
   timeout_seconds: 120
 
