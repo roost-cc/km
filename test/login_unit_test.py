@@ -26,6 +26,7 @@ from km.commands import _key, _login
 from km.config import Directories, LoadedConfig
 from km.login_menu import MenuExit, NotATTY, run_login_menu
 from km.project import Project
+from km.refs import GIT_CRYPT_HEADER
 from km.security_key import Passkey
 
 SECRET = base64.b32encode(b"12345678901234567890").decode("ascii")
@@ -1286,6 +1287,44 @@ def test_km_login_k_runs_km_key_for_the_slug(
     assert err.endswith("  k  use security key\n  x  exit\n")
 
 
+def _lock(path: Path, outside: Path) -> str:
+    path.write_bytes(GIT_CRYPT_HEADER + b"x")
+    return "is git-crypt ciphertext"
+
+
+def _leave_the_project(path: Path, outside: Path) -> str:
+    target = outside / "site.yaml"
+    target.write_text(path.read_text())
+    path.unlink()
+    path.symlink_to(target)
+    return "is outside the project directory"
+
+
+@pytest.mark.parametrize("change", [_lock, _leave_the_project], ids=["git-crypt", "symlink"])
+def test_k_on_a_locked_manifest_says_the_error_and_keeps_the_menu(
+    project: Path, tmp_path_factory: pytest.TempPathFactory, change, capsys
+) -> None:
+    """The manifest changes while the menu is open so that km cannot read
+    it; ``k`` then says an ``error:`` line and the menu still answers."""
+    path = project / "aws-sso.yaml"
+    path.write_text(_manifest("{url: u, id: me}"))
+    outside = tmp_path_factory.mktemp("outside")
+    said = []
+
+    def keys():
+        yield "u"
+        said.append(change(path, outside))
+        yield from ("k", "u", "x")
+
+    rc, clip, _ = _login_run(_args(), keys=keys())
+    assert rc == 0
+    assert clip.copies == ["me", "me"]
+    err = capsys.readouterr().err
+    [line] = [line for line in err.splitlines() if line.startswith("error: ")]
+    assert said[0] in line
+    assert err.endswith("  k  register security key\n  x  exit\nusername copied\n")
+
+
 def test_km_login_without_password_offers_the_id_and_the_totp_only(project: Path, capsys) -> None:
     # F-177 D9: `secrets.password` is not the login's password.
     (project / "aws-sso.yaml").write_text(
@@ -1601,6 +1640,15 @@ def test_km_login_read_failure_is_a_controlled_error(
     assert rc == 1
     assert opened.calls == []
     assert capsys.readouterr().err == f"error: {path.resolve()}: cannot read file\n"
+
+
+def test_km_login_on_a_locked_manifest_is_a_controlled_error(project: Path, capsys) -> None:
+    (project / "aws-sso.yaml").write_bytes(GIT_CRYPT_HEADER + b"x")
+    rc, _, opened = _login_run(_args())
+    assert rc == 1
+    assert opened.calls == []
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and "is git-crypt ciphertext" in err
 
 
 def test_cli_registers_login() -> None:
