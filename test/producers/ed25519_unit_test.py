@@ -11,9 +11,7 @@ from km.producers.ed25519 import Ed25519
 
 
 def _entry(name: str, group: str = "g") -> ManifestEntry:
-    return ManifestEntry(
-        name=name, format="ed25519", group_name=group, manifest_path=Path("/m.yaml")
-    )
+    return ManifestEntry(name=name, format="ed25519", group_name=group, manifest_path=Path("/m.yaml"))
 
 
 def _ctx() -> ProduceContext:

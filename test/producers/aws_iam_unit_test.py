@@ -68,9 +68,7 @@ def fake_aws(monkeypatch):
             key = tuple(rest)
             for k, (rc, err) in self.fail.items():
                 if key[: len(k)] == k:
-                    raise subprocess.CalledProcessError(
-                        returncode=rc, cmd=argv, output="", stderr=err
-                    )
+                    raise subprocess.CalledProcessError(returncode=rc, cmd=argv, output="", stderr=err)
             for k, body in self.responses.items():
                 if key[: len(k)] == k:
                     return _Result(stdout=body)
@@ -79,9 +77,7 @@ def fake_aws(monkeypatch):
     fake = FakeAws()
     monkeypatch.setattr(subprocess, "run", fake)
     # Default: sts get-caller-identity succeeds, list-access-keys empty
-    fake.responses[("sts", "get-caller-identity")] = json.dumps(
-        {"Arn": "arn:aws:iam::303106298086:user/roost-svc"}
-    )
+    fake.responses[("sts", "get-caller-identity")] = json.dumps({"Arn": "arn:aws:iam::303106298086:user/roost-svc"})
     fake.responses[("iam", "list-access-keys")] = json.dumps({"AccessKeyMetadata": []})
     return fake
 
@@ -205,9 +201,7 @@ def test_revoke_old_deletes_pre_existing_keys(fake_aws) -> None:
 
 
 def test_revoke_old_default_false_keeps_old_keys(fake_aws) -> None:
-    fake_aws.responses[("iam", "list-access-keys")] = json.dumps(
-        {"AccessKeyMetadata": [{"AccessKeyId": "AKIA_OLD"}]}
-    )
+    fake_aws.responses[("iam", "list-access-keys")] = json.dumps({"AccessKeyMetadata": [{"AccessKeyId": "AKIA_OLD"}]})
     fake_aws.responses[("iam", "create-access-key")] = _ok_create()
     AwsIam({}).produce(
         [

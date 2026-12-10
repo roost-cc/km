@@ -79,9 +79,7 @@ class Sendgrid(Producer):
         try:
             self._timeout = float(config.get("timeout_s", 15.0))
         except (TypeError, ValueError) as e:
-            raise ProducerContractError(
-                "sendgrid producer: config.timeout_s must be a number"
-            ) from e
+            raise ProducerContractError("sendgrid producer: config.timeout_s must be a number") from e
 
     def produce(self, entries, ctx):
         if not entries:
@@ -110,8 +108,7 @@ class Sendgrid(Producer):
             sys.stderr.write(f"sendgrid: GET /v3/api_keys -> {list_resp.status_code}\n")
             if list_resp.status_code != 200:
                 raise ProducerContractError(
-                    f"sendgrid producer: list api_keys failed "
-                    f"({list_resp.status_code}): {_truncate(list_resp.text)}"
+                    f"sendgrid producer: list api_keys failed ({list_resp.status_code}): {_truncate(list_resp.text)}"
                 )
             keys = (list_resp.json() or {}).get("result") or []
             prior_id = _pick_prior_key_id(keys, self._key_name)
@@ -155,9 +152,7 @@ class Sendgrid(Producer):
 
             if ctx.revoke_old and prior_id and prior_id != new_key_id:
                 del_resp = client.delete(f"{_API_ROOT}/api_keys/{prior_id}")
-                sys.stderr.write(
-                    f"sendgrid: DELETE /v3/api_keys/{prior_id} -> {del_resp.status_code}\n"
-                )
+                sys.stderr.write(f"sendgrid: DELETE /v3/api_keys/{prior_id} -> {del_resp.status_code}\n")
                 if del_resp.status_code not in (200, 202, 204):
                     raise ProducerContractError(
                         f"sendgrid producer: delete prior api_key failed "

@@ -207,9 +207,7 @@ def _request(
     client's RuntimeError when it fails. No line or message holds a token
     or any of ``hidden``."""
     label = f"{path}?{urlencode(params)}" if params else path
-    result = client.call(
-        method, path, label=label, json=json, params=params, root=root, secrets=hidden
-    )
+    result = client.call(method, path, label=label, json=json, params=params, root=root, secrets=hidden)
     sys.stderr.write(f"cloudflare: {method} {label} -> ok\n")
     return result
 
@@ -232,9 +230,7 @@ def _permission_id(groups: list[Mapping[str, Any]], name: str, kind: str) -> str
         {
             g["name"]
             for g in groups
-            if scope in _scopes(g)
-            and g.get("is_selectable") is not False
-            and isinstance(g.get("name"), str)
+            if scope in _scopes(g) and g.get("is_selectable") is not False and isinstance(g.get("name"), str)
         }
     )
     # A blank name, ours or Cloudflare's, has no first word.
@@ -263,9 +259,7 @@ def _call(
     try:
         return _request(client, method, path, hidden, json, **kw)
     except RuntimeError as err:
-        raise ProducerContractError(
-            f"{_WHO}: {describe_error(err)}{f'; {hint}' if hint else ''}"
-        ) from None
+        raise ProducerContractError(f"{_WHO}: {describe_error(err)}{f'; {hint}' if hint else ''}") from None
 
 
 @dataclass(frozen=True)
@@ -317,18 +311,14 @@ def _resolve(
         policies.append(
             {
                 "effect": "allow",
-                "permission_groups": [
-                    {"id": _permission_id(groups, name, policy.kind)} for name in policy.permissions
-                ],
+                "permission_groups": [{"id": _permission_id(groups, name, policy.kind)} for name in policy.permissions],
                 "resources": resources,
             }
         )
     return _Resolved(
         body={"name": declaration.name, "policies": policies},
         permission_names={
-            g["id"]: g["name"]
-            for g in groups
-            if isinstance(g.get("id"), str) and isinstance(g.get("name"), str)
+            g["id"]: g["name"] for g in groups if isinstance(g.get("id"), str) and isinstance(g.get("name"), str)
         },
         zone_names={zone_id: zone for zone, zone_id in zone_ids.items()},
     )
@@ -414,9 +404,7 @@ def _differences(token: Any, resolved: _Resolved, account_id: str) -> list[str]:
     lines = []
     name = resolved.body["name"]
     if token.get("name") != name:
-        lines.append(
-            f"name: the token is named {token.get('name')!r}; the declaration says {name!r}"
-        )
+        lines.append(f"name: the token is named {token.get('name')!r}; the declaration says {name!r}")
     declared = [_policy(p, resolved, account_id) for p in resolved.body["policies"]]
     raw = token.get("policies")
     held = [_policy(p, resolved, account_id) for p in (raw if isinstance(raw, list) else [])]
@@ -468,16 +456,12 @@ class Cloudflare(Producer):
         entry = entries[0]
         declaration, problems = parse_declaration(ctx.group)
         if declaration is None:
-            raise ProducerContractError(
-                f"{_WHO}: the rotation group's token declaration: {'; '.join(problems)}"
-            )
+            raise ProducerContractError(f"{_WHO}: the rotation group's token declaration: {'; '.join(problems)}")
         current = ctx.current_secrets.get(entry.name)
         return entry, declaration, current if isinstance(current, str) and current else None
 
     @contextmanager
-    def _clients(
-        self, current: str | None, key: str
-    ) -> Iterator[tuple[cloudflare.Client | None, cloudflare.Client]]:
+    def _clients(self, current: str | None, key: str) -> Iterator[tuple[cloudflare.Client | None, cloudflare.Client]]:
         """The current token's client (None with no current token) and the
         admin token's client, closed at the end. A token km cannot send
         fails before the first call, with a RuntimeError that names the
@@ -506,10 +490,7 @@ class Cloudflare(Producer):
                 return ["no token"]
             token_id, why = self._verify(own, hidden)
             if token_id is None:
-                return [
-                    f"the current token is not an active account token of {self._account_id} "
-                    f"({why})"
-                ]
+                return [f"the current token is not an active account token of {self._account_id} ({why})"]
             token = _call(admin, "GET", f"/tokens/{cloudflare.segment(token_id)}", hidden)
         return _differences(token, resolved, self._account_id)
 
@@ -549,8 +530,7 @@ class Cloudflare(Producer):
             if not isinstance(value, str) or not value:
                 find = f"delete the new token {new_id}" if new_id else only_new
                 raise ProducerContractError(
-                    f"{_WHO}: POST /tokens: the reply has no token value; in the Cloudflare "
-                    f"dashboard, {find}"
+                    f"{_WHO}: POST /tokens: the reply has no token value; in the Cloudflare dashboard, {find}"
                 )
             new_id = new_id or f"named {declaration.name!r}"
             hidden.append(value)

@@ -337,9 +337,7 @@ class Loader:
         self._registry: dict[Path, Loader] = {self.root: self}
 
     @classmethod
-    def open(
-        cls, config: Path, *, url: str | None = None, registry: dict[Path, Loader] | None = None
-    ) -> Loader:
+    def open(cls, config: Path, *, url: str | None = None, registry: dict[Path, Loader] | None = None) -> Loader:
         """The loader of the project whose config file is ``config``. It
         reads ``schema:`` and ``projects:`` as written, before anything
         else, and checks both (F-180 D6.1, D6.2). Raises :class:`RefError`
@@ -391,8 +389,7 @@ class Loader:
         if not self.foreign:
             return RefError(message)
         return RefUnavailable(
-            f"{message}; update the checkout of `{self.url}` at {self.root}, or make the "
-            "file readable"
+            f"{message}; update the checkout of `{self.url}` at {self.root}, or make the file readable"
         )
 
     def ref(self, text: str, base: Path) -> tuple[File, JsonPointer]:
@@ -487,10 +484,7 @@ class File:
                     f"`{self.label}` is git-crypt ciphertext; run `git-crypt unlock` in "
                     f"{self.loader.root}, the checkout of `{self.loader.url}`"
                 )
-            raise RefError(
-                f"`{self.label}` is git-crypt ciphertext; run `git-crypt unlock` in the "
-                "project's repo"
-            )
+            raise RefError(f"`{self.label}` is git-crypt ciphertext; run `git-crypt unlock` in the project's repo")
         return raw.decode("utf-8")
 
     def read(self, pointer: str = "") -> Any:
@@ -619,9 +613,7 @@ class File:
             return keys, self.written()
         return keys, load_yaml(yaml.SafeLoader("").construct_document, root)
 
-    def problems(
-        self, skip: Iterable[str] = (), only: Iterable[str] | None = None
-    ) -> list[Problem]:
+    def problems(self, skip: Iterable[str] = (), only: Iterable[str] | None = None) -> list[Problem]:
         """One :class:`Problem` for each ``$ref`` of the file that km
         refuses or cannot read, each message naming the file and the
         pointer; the ``km validate`` check of F-177 D3 and D10. A problem
@@ -659,10 +651,7 @@ class File:
                     _, errors = self._read(pointer, {self: data}, tolerant=True)
                 except RefError as err:
                     errors = [err]
-                out.extend(
-                    Problem(pointer, describe_error(err), isinstance(err, RefUnavailable))
-                    for err in errors
-                )
+                out.extend(Problem(pointer, describe_error(err), isinstance(err, RefUnavailable)) for err in errors)
             elif isinstance(node, Mapping):
                 for k, v in node.items():
                     walk(v, (*parts, str(k)))
@@ -848,9 +837,7 @@ class _Reader:
         """Raise ``kind`` (:class:`RefError`, or :class:`RefUnavailable`
         for a cause of that class) for ``problem``, naming the chain."""
         via = " → ".join(f"`{node}` ($ref: {text})" for node, text in self.chain)
-        raise kind(
-            f"cannot read `{self.address}`" + (f" through {via}" if via else "") + f": {problem}"
-        )
+        raise kind(f"cannot read `{self.address}`" + (f" through {via}" if via else "") + f": {problem}")
 
     def locate(self, file: File, parts: tuple[str, ...]) -> _Node:
         """The node at ``parts`` of ``file``, with every ``$ref`` on the

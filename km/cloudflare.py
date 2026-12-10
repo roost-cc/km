@@ -53,18 +53,13 @@ def check_config(config: Mapping[str, Any], who: str) -> None:
     unknown = sorted(str(k) for k in set(config) - _KNOWN_KEYS)
     if unknown:
         raise ValueError(
-            f"{who}: config.{', config.'.join(unknown)}: unknown key "
-            f"(known: {', '.join(sorted(_KNOWN_KEYS))})"
+            f"{who}: config.{', config.'.join(unknown)}: unknown key (known: {', '.join(sorted(_KNOWN_KEYS))})"
         )
     if not is_segment(config.get("account_id")):
-        raise ValueError(
-            f"{who}: config.account_id is required (non-empty string, not `.` or `..`)"
-        )
+        raise ValueError(f"{who}: config.account_id is required (non-empty string, not `.` or `..`)")
     token = config.get("api_token")
     if not isinstance(token, str) or not token:
-        raise ValueError(
-            f"{who}: config.api_token is required (a non-empty string, usually {TOKEN_REF})"
-        )
+        raise ValueError(f"{who}: config.api_token is required (a non-empty string, usually {TOKEN_REF})")
 
 
 def _redact(text: str, secrets: Collection[Any]) -> str:

@@ -6,7 +6,8 @@
 # and __pycache__/ noise. The git-walk respects .gitignore.)
 
 [extend]
-useDefault = true
+# The shared baseline keeps gitleaks' default rules (useDefault) and adds its own allowlist.
+path = ".rrepo-shared/gitleaks.toml"
 
 [allowlist]
 description = "PEM header literals used as string constants, not real keys"

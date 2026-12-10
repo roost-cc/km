@@ -42,9 +42,7 @@ def build_destinations(
         try:
             pub = load_publisher(dest, project, cfg, target)
         except Exception as err:  # noqa: BLE001
-            out.append(
-                LoadedDestination(destination=dest, publisher=None, error=describe_error(err))
-            )
+            out.append(LoadedDestination(destination=dest, publisher=None, error=describe_error(err)))
             continue
         out.append(LoadedDestination(destination=dest, publisher=pub))
     return out

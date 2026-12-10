@@ -66,9 +66,7 @@ def client(pipe: Pipe) -> CtapHidDevice:
 
 
 @contextlib.contextmanager
-def serving(
-    framer: ctaphid.Framer, handle: Callable[[bytes], bytes] | None = None
-) -> Iterator[None]:
+def serving(framer: ctaphid.Framer, handle: Callable[[bytes], bytes] | None = None) -> Iterator[None]:
     """Run ``framer`` in a thread until the block ends, answering each
     ``CBOR`` request with ``handle(payload)``."""
     stop = threading.Event()

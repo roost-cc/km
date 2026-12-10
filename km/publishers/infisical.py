@@ -319,10 +319,7 @@ class InfisicalPublisher(Publisher):
         project_id, token = self._get("project_id"), self._get("token")
         missing = [k for k, v in (("project_id", project_id), ("token", token)) if not v]
         if missing:
-            raise RuntimeError(
-                f"infisical publisher: `{self.label()}` has no "
-                f"{' / '.join(missing)} for {self._host}"
-            )
+            raise RuntimeError(f"infisical publisher: `{self.label()}` has no {' / '.join(missing)} for {self._host}")
         return project_id, token
 
     def _client_for(self, env: str) -> InfisicalClient:
@@ -416,11 +413,7 @@ class InfisicalPublisher(Publisher):
                     "admin_token to create them; restore the values from the credentials "
                     "repo, or start from an empty instance"
                 )
-            missing = [
-                k
-                for k, v in (("admin_email", self._admin_email), ("org_name", self._org_name))
-                if not v
-            ]
+            missing = [k for k, v in (("admin_email", self._admin_email), ("org_name", self._org_name)) if not v]
             if missing:
                 raise RuntimeError(
                     f"target {self.target_name!r}: the Infisical at {self._host} has no admin; "
@@ -476,8 +469,7 @@ class InfisicalPublisher(Publisher):
             org_id = self._get("org_id")
             if not org_id:
                 raise RuntimeError(
-                    f"target {self.target_name!r}: `{self.label()}` has no "
-                    "org_id to create identities in"
+                    f"target {self.target_name!r}: `{self.label()}` has no org_id to create identities in"
                 )
             existing = {i.name: i for i in admin.list_identities(org_id)}
             roles = admin.project_identity_roles(project_id)
@@ -489,9 +481,7 @@ class InfisicalPublisher(Publisher):
                     if ident is None:
                         created.append(f"identity {ident_name}")
                     created.append(f"identity {ident_name} token")
-                    sys.stderr.write(
-                        f"  [dry-run] would create a token for identity {ident_name!r}\n"
-                    )
+                    sys.stderr.write(f"  [dry-run] would create a token for identity {ident_name!r}\n")
                     continue
                 if ident is None:
                     ident = Identity(
@@ -511,9 +501,7 @@ class InfisicalPublisher(Publisher):
                 created.append(f"identity {ident_name} token")
         return created
 
-    def _mint_recorded(
-        self, admin: InfisicalAdmin, identity_id: str, key: str, expected: str
-    ) -> bool:
+    def _mint_recorded(self, admin: InfisicalAdmin, identity_id: str, key: str, expected: str) -> bool:
         """Mint a token for the identity and record it as ``key``, so that no
         usable token stays outside the file. The lock of the file covers the
         whole step, so another km run cannot mint or record in between.
@@ -541,8 +529,7 @@ class InfisicalPublisher(Publisher):
             if self._read_fresh(key) != expected:
                 self._revoke_minted(admin, f"another run recorded a new {key}", lambda: [token.id])
                 sys.stderr.write(
-                    f"  another run recorded a new {key}; km keeps it and revoked the token "
-                    "this run minted\n"
+                    f"  another run recorded a new {key}; km keeps it and revoked the token this run minted\n"
                 )
                 return False
             try:
@@ -554,9 +541,7 @@ class InfisicalPublisher(Publisher):
                         f"an error ({describe_error(err)}), but the file records the token; km "
                         "kept it"
                     ) from err
-                cause = (
-                    f"km could not record a new {key} in `{self.label()}`: {describe_error(err)}"
-                )
+                cause = f"km could not record a new {key} in `{self.label()}`: {describe_error(err)}"
                 revoked = self._revoke_minted(admin, cause, lambda: [token.id])
                 raise RuntimeError(f"{self._where()}: {cause}{revoked}") from err
         return True
@@ -572,9 +557,7 @@ class InfisicalPublisher(Publisher):
         with self._file.locked():
             return self._get(key)
 
-    def _revoke_minted(
-        self, admin: InfisicalAdmin, cause: str, find: Callable[[], list[str]]
-    ) -> str:
+    def _revoke_minted(self, admin: InfisicalAdmin, cause: str, find: Callable[[], list[str]]) -> str:
         """Revoke the token records that ``find`` returns. Return
         "; km revoked that token" when there was one, else "". If the revoke
         fails, raise :class:`RuntimeError` with ``cause`` and what to revoke
@@ -591,18 +574,14 @@ class InfisicalPublisher(Publisher):
             ) from revoke_err
         return "; km revoked that token" if record_ids else ""
 
-    def _plan_rest(
-        self, need_project: bool, need_tokens: Iterable[tuple[str, str, str]]
-    ) -> list[str]:
+    def _plan_rest(self, need_project: bool, need_tokens: Iterable[tuple[str, str, str]]) -> list[str]:
         """Dry-run labels for what a fresh project would need."""
         out: list[str] = []
         if need_project:
             sys.stderr.write(f"  [dry-run] would create project {self._project_name!r}\n")
             out.append(f"project {self._project_name}")
         for _key, ident_name, role in need_tokens:
-            sys.stderr.write(
-                f"  [dry-run] would create identity {ident_name!r} ({role}) and its token\n"
-            )
+            sys.stderr.write(f"  [dry-run] would create identity {ident_name!r} ({role}) and its token\n")
             out.append(f"identity {ident_name} token")
         return out
 
@@ -625,9 +604,7 @@ class InfisicalPublisher(Publisher):
                 sys.stderr.write(f"  created environment {env!r}\n")
         return [f"environment {env}"]
 
-    def _ensure_folders(
-        self, env: str, manifests: list[ManifestRef], dry_run: bool
-    ) -> EnsureResult:
+    def _ensure_folders(self, env: str, manifests: list[ManifestRef], dry_run: bool) -> EnsureResult:
         needed: set[str] = set()
         for ref in manifests:
             env_map = ref.section.get(env) if isinstance(ref.section, Mapping) else None
@@ -679,8 +656,7 @@ class InfisicalPublisher(Publisher):
         missing += [f"`{self.label(k)}`" for k in ("admin_password", "org_id") if not state.get(k)]
         if missing:
             raise RuntimeError(
-                f"target {self.target_name!r}: logging in as the instance admin needs "
-                f"{' and '.join(missing)}"
+                f"target {self.target_name!r}: logging in as the instance admin needs {' and '.join(missing)}"
             )
         with self._admin(None) as anon:
             token = anon.login(self._admin_email, state["admin_password"], state["org_id"])  # type: ignore[arg-type]
@@ -748,9 +724,7 @@ class InfisicalPublisher(Publisher):
         for entry in plan:
             if not self._mint_recorded(admin, entry.identity.id, entry.key, entry.recorded):
                 continue
-            sys.stderr.write(
-                f"  minted and recorded {entry.key} (identity {entry.identity.name!r})\n"
-            )
+            sys.stderr.write(f"  minted and recorded {entry.key} (identity {entry.identity.name!r})\n")
 
     def check_tokens(self) -> None:
         """Raise unless km's token reads the project's environments and
@@ -815,15 +789,11 @@ class InfisicalPublisher(Publisher):
                 continue
             for local_name, ipath in value.items():
                 if not isinstance(local_name, str) or not local_name:
-                    errors.append(
-                        f"[{env_name!r}] key must be a "
-                        f"non-empty local secret name (got {local_name!r})"
-                    )
+                    errors.append(f"[{env_name!r}] key must be a non-empty local secret name (got {local_name!r})")
                     continue
                 if not isinstance(ipath, str) or not ipath.startswith("/"):
                     errors.append(
-                        f"[{env_name!r}][{local_name!r}]: "
-                        f"path must be a string starting with '/' (got {ipath!r})"
+                        f"[{env_name!r}][{local_name!r}]: path must be a string starting with '/' (got {ipath!r})"
                     )
                 # A glob key names the secrets it matches, possibly none.
                 if secrets and "*" not in local_name and local_name not in secrets:
@@ -854,10 +824,7 @@ class InfisicalPublisher(Publisher):
             if names is not None and local_name not in names:
                 continue
             if local_name not in secrets:
-                sys.stderr.write(
-                    f"  {slug}: infisical entry for '{local_name}' "
-                    "has no matching secret; skipped\n"
-                )
+                sys.stderr.write(f"  {slug}: infisical entry for '{local_name}' has no matching secret; skipped\n")
                 skipped += 1
                 continue
             value = secrets[local_name]
@@ -867,18 +834,14 @@ class InfisicalPublisher(Publisher):
                 continue
             secret_name, folder = _split_full_path(full_path)
             if dry_run:
-                sys.stderr.write(
-                    f"  [dry-run] would write env={env} path={folder} name={secret_name}\n"
-                )
+                sys.stderr.write(f"  [dry-run] would write env={env} path={folder} name={secret_name}\n")
                 ok += 1
                 continue
             try:
                 self._client_for(env).set(secret_name, str(value), folder)
                 ok += 1
             except Exception as err:
-                sys.stderr.write(
-                    f"  ERROR writing {folder}/{secret_name} (env={env}): {describe_error(err)}\n"
-                )
+                sys.stderr.write(f"  ERROR writing {folder}/{secret_name} (env={env}): {describe_error(err)}\n")
                 fail += 1
 
         return PublishResult(written=ok, skipped=skipped, failed=fail)
@@ -911,9 +874,7 @@ class InfisicalPublisher(Publisher):
                     continue
                 secret_name, folder = _split_full_path(full_path)
                 if dry_run:
-                    sys.stderr.write(
-                        f"  [dry-run] would delete env={env_name} path={folder} name={secret_name}\n"
-                    )
+                    sys.stderr.write(f"  [dry-run] would delete env={env_name} path={folder} name={secret_name}\n")
                     deleted += 1
                     continue
                 try:

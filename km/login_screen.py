@@ -107,9 +107,7 @@ class Screen:
         # it: the status line first, then the menu's last lines. With no
         # room for one, the region is the full screen, even of one row.
         size = self._terminal_size()
-        self._last = min(
-            max(size.lines - _menu_rows(self._menu_lines), _MIN_SCROLL_ROWS), size.lines
-        )
+        self._last = min(max(size.lines - _menu_rows(self._menu_lines), _MIN_SCROLL_ROWS), size.lines)
         self._shown = size.lines - self._last
         self._cols = size.columns
 
@@ -117,14 +115,7 @@ class Screen:
         return _region(self._last) if self._shown else _FULL_REGION
 
     def _row(self, row: int, text: str) -> bytes:
-        return (
-            _SAVE
-            + _move(row)
-            + _RESET_ATTRIBUTES
-            + _ERASE_LINE
-            + _fit(text, self._cols).encode()
-            + _RESTORE
-        )
+        return _SAVE + _move(row) + _RESET_ATTRIBUTES + _ERASE_LINE + _fit(text, self._cols).encode() + _RESTORE
 
     def _menu(self) -> bytes:
         lines = [*self._menu_lines, self._status][-self._shown :] if self._shown else []
@@ -148,10 +139,7 @@ class Screen:
             with self._lock:
                 self._layout()
                 self._write(
-                    b"\n" * _menu_rows(self._menu_lines)
-                    + self._set_region()
-                    + self._menu()
-                    + _move(self._last)
+                    b"\n" * _menu_rows(self._menu_lines) + self._set_region() + self._menu() + _move(self._last)
                 )
                 self._open = True
                 size = self._last, self._cols

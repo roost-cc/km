@@ -208,9 +208,7 @@ def test_publish_gives_the_output_a_plain_open_mode(repo: Path, tmp_path: Path) 
     assert stat.S_IMODE((repo / "secrets" / "infisical.dev.env").stat().st_mode) == 0o644
 
 
-def test_publish_renders_in_full_only_the_files_that_use_a_selected_name(
-    repo: Path, tmp_path: Path
-) -> None:
+def test_publish_renders_in_full_only_the_files_that_use_a_selected_name(repo: Path, tmp_path: Path) -> None:
     """Two files from one manifest; `names` selects the one using `api_key`,
     which is rendered in full (its unselected `db_password` too)."""
     (repo / "templates" / "app.tmpl.env").write_text("API=${api}\nDB=${db}\n")
@@ -410,9 +408,7 @@ def test_ensure_creates_the_output_directories(tmp_path: Path) -> None:
 # --- through km publish: the mapping file (F-181 D3) ---
 
 
-def test_publish_renders_from_a_template_path_expanded_in_the_mapping_file(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_publish_renders_from_a_template_path_expanded_in_the_mapping_file(tmp_path: Path, monkeypatch) -> None:
     """km reads `mappings/template_file.yaml` as it reads a manifest: a
     `$VAR` in an entry is expanded, so the section names the template by
     the expanded path."""
@@ -431,8 +427,7 @@ def test_publish_renders_from_a_template_path_expanded_in_the_mapping_file(
         "    g: {max_age_days: 0, producer: static, secrets: [pw]}\n"
     )
     (proj / "mappings" / "template_file.yaml").write_text(
-        "db:\n  - template: $KM_TEST_TEMPLATES/t.tmpl\n"
-        "    output: db.{env}.env\n    envs: {dev: {pw: password}}\n"
+        "db:\n  - template: $KM_TEST_TEMPLATES/t.tmpl\n    output: db.{env}.env\n    envs: {dev: {pw: password}}\n"
     )
     (proj / "config.yaml").write_text(
         "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [db]\n"

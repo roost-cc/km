@@ -31,9 +31,7 @@ def _manifest(project: Path, slug: str) -> dict:
 
 def _validate(project: Path, slug: str) -> list[str]:
     cfg = load_config(project / "config.yaml")
-    errors, data = _validate_file(
-        project / "manifests" / f"{slug}.yaml", load_project(project), cfg
-    )
+    errors, data = _validate_file(project / "manifests" / f"{slug}.yaml", load_project(project), cfg)
     assert data is not None
     return errors
 
@@ -90,9 +88,7 @@ def _fail_write(monkeypatch: pytest.MonkeyPatch, where: str) -> None:
 
 
 @pytest.mark.parametrize("where", ["write", "link"])
-def test_write_new_failure_leaves_no_final_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
-) -> None:
+def test_write_new_failure_leaves_no_final_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str) -> None:
     path = tmp_path / "a" / "b.yaml"
     _fail_write(monkeypatch, where)
     with pytest.raises(OSError):
@@ -270,9 +266,7 @@ def test_new_quotes_a_slug_that_yaml_would_read_otherwise(project: Path) -> None
 
 
 @pytest.mark.parametrize("slug", ["../x", "a//b", ".hidden", "a\\b"])
-def test_new_refuses_a_text_that_is_not_a_slug(
-    project: Path, slug: str, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_new_refuses_a_text_that_is_not_a_slug(project: Path, slug: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["new", "login", slug]) == 1
     assert "is not a slug" in capsys.readouterr().err
     assert list((project / "manifests").iterdir()) == []
@@ -319,9 +313,7 @@ def test_new_rejects_symlinked_manifest_parent(
     assert list(outside.iterdir()) == []
 
 
-def test_new_reports_symlink_loop_without_traceback(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_new_reports_symlink_loop_without_traceback(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (project / "manifests" / "loop").symlink_to(project / "manifests" / "loop")
     assert main(["new", "login", "loop/x"]) == 1
     assert "Too many levels of symbolic links" in capsys.readouterr().err
@@ -393,14 +385,10 @@ def test_new_refuses_an_existing_file(project: Path, capsys: pytest.CaptureFixtu
     assert path.read_text() == "kept\n"
 
 
-def test_new_uses_the_template_set_of_the_project_schema(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_new_uses_the_template_set_of_the_project_schema(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[int] = []
     render = _scaffold.render
-    monkeypatch.setattr(
-        _scaffold, "render", lambda schema, *a, **k: seen.append(schema) or render(schema, *a, **k)
-    )
+    monkeypatch.setattr(_scaffold, "render", lambda schema, *a, **k: seen.append(schema) or render(schema, *a, **k))
     assert main(["new", "login", "x"]) == 0
     assert seen == [yaml.safe_load((project / "config.yaml").read_text())["schema"]]
 

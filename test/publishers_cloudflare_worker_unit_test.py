@@ -147,9 +147,7 @@ def test_publish_empty_secret_is_skipped(tmp_path: Path, httpx_mock: HTTPXMock) 
     assert (result.written, result.skipped) == (1, 1)
 
 
-def test_dry_run_makes_no_request(
-    tmp_path: Path, httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_dry_run_makes_no_request(tmp_path: Path, httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]) -> None:
     result = _publish(_publisher(), tmp_path, dry_run=True)
     assert result.written == 2
     assert httpx_mock.get_requests() == []
@@ -159,9 +157,7 @@ def test_dry_run_makes_no_request(
     assert "KEY-VALUE" not in err and "JWT-VALUE" not in err and TOKEN not in err
 
 
-def test_failed_write(
-    tmp_path: Path, httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_failed_write(tmp_path: Path, httpx_mock: HTTPXMock, capsys: pytest.CaptureFixture[str]) -> None:
     httpx_mock.add_response(
         method="PUT",
         url=URL,
@@ -178,9 +174,7 @@ def test_failed_write(
 
 
 def test_success_false_with_200_is_a_failed_write(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
-    httpx_mock.add_response(
-        method="PUT", url=URL, json={"success": False, "errors": [{"message": "nope"}]}
-    )
+    httpx_mock.add_response(method="PUT", url=URL, json={"success": False, "errors": [{"message": "nope"}]})
     result = _publish(_publisher(), tmp_path, names={"signing_key"})
     assert result.failed == 1
 
@@ -311,9 +305,7 @@ def _echo_body(request: httpx.Request) -> httpx.Response:
     [f"{TOKEN}\n", "cf-\ntoken", f"{TOKEN} ", f"{TOKEN}é", f"{TOKEN} ", f"{TOKEN}\t"],
 )
 @pytest.mark.parametrize("call", ["dry_run", "publish", "collect"])
-def test_token_that_cannot_be_sent_is_rejected(
-    tmp_path: Path, httpx_mock: HTTPXMock, token: str, call: str
-) -> None:
+def test_token_that_cannot_be_sent_is_rejected(tmp_path: Path, httpx_mock: HTTPXMock, token: str, call: str) -> None:
     """Token cases: a token that is not all visible ASCII fails publish
     (also the dry run) and collect before any request, with an error
     that names the key and holds no token."""
@@ -393,23 +385,17 @@ def test_collect_missing(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(method="GET", url=URL, json=_listed("JWT_KEYS"))
     entries = _collect(_publisher(), tmp_path)
     missing = [e for e in entries if e.state == "manifest_only"]
-    assert [(e.local_name, e.store_address) for e in missing] == [
-        ("signing_key", "paraph-tsa/TSA_SIGNING_KEY")
-    ]
+    assert [(e.local_name, e.store_address) for e in missing] == [("signing_key", "paraph-tsa/TSA_SIGNING_KEY")]
 
 
 def test_collect_unknown(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
-    httpx_mock.add_response(
-        method="GET", url=URL, json=_listed("TSA_SIGNING_KEY", "JWT_KEYS", "STRAY")
-    )
+    httpx_mock.add_response(method="GET", url=URL, json=_listed("TSA_SIGNING_KEY", "JWT_KEYS", "STRAY"))
     entries = _collect(_publisher(), tmp_path)
     stray = [e for e in entries if e.state == "store_only"]
     assert [(e.store_address, e.value) for e in stray] == [("paraph-tsa/STRAY", "")]
 
 
-def test_collect_env_without_mappings_makes_no_request(
-    tmp_path: Path, httpx_mock: HTTPXMock
-) -> None:
+def test_collect_env_without_mappings_makes_no_request(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
     assert _collect(_publisher(), tmp_path, env="dev") == []
     assert httpx_mock.get_requests() == []
 
@@ -431,9 +417,7 @@ def test_collect_env_without_mappings_makes_no_request(
         [{"name": "TSA_SIGNING_KEY"}, None],
     ],
 )
-def test_collect_rejects_invalid_result(
-    tmp_path: Path, httpx_mock: HTTPXMock, result: object
-) -> None:
+def test_collect_rejects_invalid_result(tmp_path: Path, httpx_mock: HTTPXMock, result: object) -> None:
     """Result cases: a successful GET whose result is not a list of
     named secrets is a collect error, never an empty or partial list."""
     httpx_mock.add_response(method="GET", url=URL, json=_ok(result))
@@ -489,9 +473,7 @@ def _manifest(secrets: dict, section: dict) -> tuple[str, dict]:
 TOKEN_REF = '{$ref: "manifests/cloudflare-workers.yaml#/secrets/api_token"}'
 
 
-def _km(
-    tmp_path: Path, manifests: dict[str, tuple[str, dict]], *argv: str, api_token: str = TOKEN_REF
-) -> int:
+def _km(tmp_path: Path, manifests: dict[str, tuple[str, dict]], *argv: str, api_token: str = TOKEN_REF) -> int:
     """``km <argv>`` on a project with target ``t``: ``manifests`` (slug →
     text and section, :func:`_manifest`) and one cloudflare_worker
     destination for prod and dev, whose ``api_token`` is ``api_token`` (a
@@ -503,9 +485,7 @@ def _km(
         "        mapping: mappings/cloudflare_worker.yaml\n"
         f"        account_id: acc\n        api_token: {api_token}\n"
     )
-    (tmp_path / "manifests" / "cloudflare-workers.yaml").write_text(
-        f"secrets:\n  api_token: {TOKEN}\n  empty: ''\n"
-    )
+    (tmp_path / "manifests" / "cloudflare-workers.yaml").write_text(f"secrets:\n  api_token: {TOKEN}\n  empty: ''\n")
     for slug, (text, section) in manifests.items():
         (tmp_path / "manifests" / f"{slug}.yaml").write_text(text)
         write_mapping(tmp_path, slug, {"cloudflare_worker": section})
@@ -544,10 +524,7 @@ def test_publish_rejects_a_second_value_for_one_address(
     manifests = {"one": _manifest(secrets, one), "two": _manifest(secrets, two)}
     rc = _km(tmp_path, manifests, "publish", "t", "--all", *(["--execute"] if execute else []))
     err = capsys.readouterr().err
-    sent = [
-        (r.url.path.rsplit("/", 2)[-2], json.loads(r.content)["name"])
-        for r in httpx_mock.get_requests()
-    ]
+    sent = [(r.url.path.rsplit("/", 2)[-2], json.loads(r.content)["name"]) for r in httpx_mock.get_requests()]
     if collides:
         assert rc == 1
         assert "ERROR cloudflare_worker w/SHARED (env=prod): address w/SHARED (env=prod)" in err
@@ -577,9 +554,7 @@ def test_collect_failed_list(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
         _collect(_publisher(), tmp_path)
 
 
-def test_api_token_ref_reaches_the_publisher_as_a_string(
-    tmp_path: Path, httpx_mock: HTTPXMock
-) -> None:
+def test_api_token_ref_reaches_the_publisher_as_a_string(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(method="PUT", json=_ok(), is_reusable=True)
     manifests = {"one": _manifest({"a": "A"}, {"prod": {"a": "w/A"}})}
     assert _km(tmp_path, manifests, "publish", "t", "--all", "--execute") == 0

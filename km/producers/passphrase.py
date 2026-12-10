@@ -74,20 +74,17 @@ def _resolve_format(entry: ManifestEntry) -> tuple[int, str]:
         return DEFAULT_LENGTH, ALPHANUMERIC
     if not isinstance(fmt, Mapping):
         raise ProducerContractError(
-            f"passphrase: secret {entry.name!r}: `format:` must be a string or "
-            f"mapping (got {type(fmt).__name__})"
+            f"passphrase: secret {entry.name!r}: `format:` must be a string or mapping (got {type(fmt).__name__})"
         )
     length = fmt.get("length", DEFAULT_LENGTH)
     if not isinstance(length, int) or isinstance(length, bool) or length < 1:
         raise ProducerContractError(
-            f"passphrase: secret {entry.name!r}: `format.length` must be a "
-            f"positive int (got {length!r})"
+            f"passphrase: secret {entry.name!r}: `format.length` must be a positive int (got {length!r})"
         )
     alphabet_raw = fmt.get("alphabet", "alphanumeric")
     if not isinstance(alphabet_raw, str) or not alphabet_raw:
         raise ProducerContractError(
-            f"passphrase: secret {entry.name!r}: `format.alphabet` must be a "
-            f"non-empty string (got {alphabet_raw!r})"
+            f"passphrase: secret {entry.name!r}: `format.alphabet` must be a non-empty string (got {alphabet_raw!r})"
         )
     if alphabet_raw in ALPHABETS:
         chars = ALPHABETS[alphabet_raw]

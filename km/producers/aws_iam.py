@@ -70,9 +70,7 @@ def _aws(args: list[str], *, profile: str | None) -> dict:
     try:
         return json.loads(out)
     except json.JSONDecodeError as e:
-        raise ProducerContractError(
-            f"aws-iam producer: `aws {' '.join(args)}` returned non-JSON: {out!r}"
-        ) from e
+        raise ProducerContractError(f"aws-iam producer: `aws {' '.join(args)}` returned non-JSON: {out!r}") from e
 
 
 def _require_session(profile: str | None) -> None:
@@ -176,9 +174,7 @@ class AwsIam(Producer):
         new_id = key.get("AccessKeyId")
         new_secret = key.get("SecretAccessKey")
         if not isinstance(new_id, str) or not isinstance(new_secret, str):
-            raise ProducerContractError(
-                f"aws-iam producer: create-access-key returned malformed payload: {created!r}"
-            )
+            raise ProducerContractError(f"aws-iam producer: create-access-key returned malformed payload: {created!r}")
         sys.stderr.write(f"aws-iam: minted new access key id={new_id}\n")
 
         if ctx.revoke_old:

@@ -110,10 +110,7 @@ DEFAULT_DIRECTORIES: dict[str, str] = {
 # ``directories:`` keys that no longer exist, with what replaced them.
 RETIRED_DIRECTORIES: dict[str, str] = {
     "accounts": "a login is its manifest's `login:` block (F-56 D2)",
-    "files": (
-        "rendered files leave the project; each `template_file` destination names "
-        "its `root:` (F-56 D4)"
-    ),
+    "files": ("rendered files leave the project; each `template_file` destination names its `root:` (F-56 D4)"),
     "targets": (
         "km keeps no target values file and lays nothing over a manifest; what km "
         "creates on a system is a credential in that instance's manifest (F-177 D13), "
@@ -331,10 +328,7 @@ class LoadedConfig:
         unknown = [e for e in envs if e not in self.environments]
         if unknown:
             declared = ", ".join(self.environments) or "(none)"
-            _error(
-                f"unknown environment(s) {', '.join(unknown)}; "
-                f"{self.path.name} declares: {declared}"
-            )
+            _error(f"unknown environment(s) {', '.join(unknown)}; {self.path.name} declares: {declared}")
             raise SystemExit(2)
         not_accepted = [e for e in envs if e not in accepted]
         if not_accepted:
@@ -388,17 +382,12 @@ def load(config_path: str | Path) -> LoadedConfig:
     as_written = frozenset({"targets", "projects"})
     raw = _expand_env_vars(raw, "config", skip_keys=as_written)
     try:
-        raw = {
-            k: v if k in as_written else file.resolve(v, refs.join_pointer((str(k),)))
-            for k, v in raw.items()
-        }
+        raw = {k: v if k in as_written else file.resolve(v, refs.join_pointer((str(k),))) for k, v in raw.items()}
     except refs.RefError as e:
         _fail(path, describe_error(e))
     project_dir = path.parent
 
-    raw_targets, producer_entries, unresolved, mapping_problems = _read_targets(
-        raw.get("targets", {}), file
-    )
+    raw_targets, producer_entries, unresolved, mapping_problems = _read_targets(raw.get("targets", {}), file)
     directories = _parse_directories(raw.get("directories", {}), path)
     environments = _parse_environments(raw.get("environments", []), path)
     key_timeout_seconds = _parse_key(raw, path)
@@ -638,8 +627,7 @@ def _read_mapping(name: Any, loader: refs.Loader, listed: list[str]) -> MappingF
         names = _undefined_env_vars(written[slug])
         if names:
             raise _MappingError(
-                f"mapping `{file.label}`: {slug}: undefined env var(s): "
-                + ", ".join(f"${n}" for n in names)
+                f"mapping `{file.label}`: {slug}: undefined env var(s): " + ", ".join(f"${n}" for n in names)
             )
         expanded = _expand_env_vars(written[slug], f"{file.label}.{slug}")
         try:
@@ -726,15 +714,10 @@ def _parse_targets(
         if unknown_keys:
             _fail(
                 path,
-                f"targets.{tname}: unknown key(s) {', '.join(unknown_keys)} "
-                f"(a target is {_TARGET_SHAPE})",
+                f"targets.{tname}: unknown key(s) {', '.join(unknown_keys)} (a target is {_TARGET_SHAPE})",
             )
         manifests = body.get("manifests")
-        if (
-            not isinstance(manifests, list)
-            or not manifests
-            or not all(isinstance(m, str) and m for m in manifests)
-        ):
+        if not isinstance(manifests, list) or not manifests or not all(isinstance(m, str) and m for m in manifests):
             _fail(path, f"targets.{tname}.manifests is required (non-empty list of slugs)")
         if len(set(manifests)) != len(manifests):
             _fail(path, f"targets.{tname}.manifests lists a slug twice")
@@ -768,8 +751,7 @@ def _parse_targets(
             if unknown:
                 _fail(
                     path,
-                    f"{where}.envs: {', '.join(unknown)} not in `environments:` "
-                    f"({', '.join(environments)})",
+                    f"{where}.envs: {', '.join(unknown)} not in `environments:` ({', '.join(environments)})",
                 )
             config = _resolve_relative_paths(
                 {k: v for k, v in entry.items() if k not in _DESTINATION_KEYS}, project_dir

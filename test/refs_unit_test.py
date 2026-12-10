@@ -94,31 +94,23 @@ _AUTHORITIES = [
 
 
 @pytest.mark.parametrize(("authority", "problem"), _AUTHORITIES)
-def test_parse_ref_rejects_missing_host_and_invalid_ports(
-    tmp_path: Path, authority: str, problem: str
-) -> None:
+def test_parse_ref_rejects_missing_host_and_invalid_ports(tmp_path: Path, authority: str, problem: str) -> None:
     """A `$ref` follows the authority rule of a `projects:` key."""
     text = f"{authority}m.yaml#/a"
     with pytest.raises(RefError, match=re.escape(f"`{text}` {problem}")):
         parse_ref(text, tmp_path / "base.yaml")
 
 
-@pytest.mark.parametrize(
-    "authority", ["https://example.test/", "https://example.test:8443/", "https://u@[::1]:0/"]
-)
+@pytest.mark.parametrize("authority", ["https://example.test/", "https://example.test:8443/", "https://u@[::1]:0/"])
 def test_a_host_and_a_valid_port_pass_both_url_inputs(tmp_path: Path, authority: str) -> None:
     assert parse_ref(f"{authority}m.yaml", tmp_path / "base.yaml")[0] == f"{authority}m.yaml"
     assert refs._check_projects({authority: "x"}, "config.yaml") == {authority: "x"}
 
 
-@pytest.mark.parametrize(
-    "text", ["a%00b.yaml#/v", "file:///a%00b.yaml#/v", "https://example.test/other/a%00b.yaml#/v"]
-)
+@pytest.mark.parametrize("text", ["a%00b.yaml#/v", "file:///a%00b.yaml#/v", "https://example.test/other/a%00b.yaml#/v"])
 def test_a_nul_in_a_reference_path_is_a_ref_error(tmp_path: Path, text: str) -> None:
     _files(tmp_path, {"other/config.yaml": "schema: 2\n"})
-    _files(
-        tmp_path, {"config.yaml": "schema: 2\nprojects: {'https://example.test/other/': other}\n"}
-    )
+    _files(tmp_path, {"config.yaml": "schema: 2\nprojects: {'https://example.test/other/': other}\n"})
     loader = Loader.open(tmp_path / "config.yaml")
     with pytest.raises(RefError, match="is not a file name"):
         loader.ref(text, tmp_path / "m.yaml")
@@ -335,9 +327,7 @@ rotation:
 
 def test_write_sets_two_pointers_and_keeps_comments_and_order(tmp_path: Path) -> None:
     loader = _files(tmp_path, {"m.yaml": _MANIFEST})
-    loader.file("m.yaml").write(
-        {"/secrets/b": "NEW_B", "/rotation/groups/g/last_rotated": "2026-12-03"}
-    )
+    loader.file("m.yaml").write({"/secrets/b": "NEW_B", "/rotation/groups/g/last_rotated": "2026-12-03"})
     text = (tmp_path / "m.yaml").read_text()
     assert "# top comment" in text and "# keep me" in text
     assert text.index("b: NEW_B") < text.index("a: OLD_A")
@@ -347,9 +337,7 @@ def test_write_sets_two_pointers_and_keeps_comments_and_order(tmp_path: Path) ->
 
 def test_write_deletes_and_creates(tmp_path: Path) -> None:
     loader = _files(tmp_path, {"m.yaml": _MANIFEST})
-    loader.file("m.yaml").write(
-        {"/secrets/a": DELETE, "/secrets/absent": DELETE, "/new/block/k": "v", "/list": [1]}
-    )
+    loader.file("m.yaml").write({"/secrets/a": DELETE, "/secrets/absent": DELETE, "/new/block/k": "v", "/list": [1]})
     data = yaml.safe_load((tmp_path / "m.yaml").read_text())
     assert data["secrets"] == {"b": "OLD_B"}
     assert data["new"] == {"block": {"k": "v"}}
@@ -375,9 +363,7 @@ _AMBIGUOUS = ["yes", "Yes", "YES", "on", "On", "no", "No", "off", "OFF", "12:30"
 @pytest.mark.parametrize("value", _AMBIGUOUS)
 def test_a_written_string_reads_back_as_the_same_string(tmp_path: Path, value: str) -> None:
     loader = _files(tmp_path, {"m.yaml": "kept: yes\n"})
-    loader.file("m.yaml").write(
-        {"/secrets/a": value, "/login/passkey": {"user_handle": value}, "/list": [value]}
-    )
+    loader.file("m.yaml").write({"/secrets/a": value, "/login/passkey": {"user_handle": value}, "/list": [value]})
     data = yaml.safe_load((tmp_path / "m.yaml").read_text())
     assert data["secrets"]["a"] == value
     assert data["login"]["passkey"]["user_handle"] == value
@@ -543,9 +529,7 @@ def test_a_plain_misread_key_is_refused(tmp_path: Path, case: str) -> None:
     before, call, *named = _MISREAD_KEYS[case]
     key = re.escape(named[0] if named else "on")
     loader = _files(tmp_path, {"m.yaml": before})
-    with pytest.raises(
-        RefError, match=rf"the key `{key}` of `/secrets` is plain.*quote it \(`'{key}':`\)"
-    ):
+    with pytest.raises(RefError, match=rf"the key `{key}` of `/secrets` is plain.*quote it \(`'{key}':`\)"):
         call(loader.file("m.yaml"))
     assert (tmp_path / "m.yaml").read_text() == before
 
@@ -734,9 +718,7 @@ def test_resolve_keeps_the_callers_change_and_follows_each_ref(tmp_path: Path) -
         ),
     ],
 )
-def test_problems_reports_bad_key_and_other_bad_refs(
-    tmp_path: Path, text: str, expected: list[str]
-) -> None:
+def test_problems_reports_bad_key_and_other_bad_refs(tmp_path: Path, text: str, expected: list[str]) -> None:
     """Each bad reference of a file is reported, even when a mapping key is
     a `$ref`; a reference that resolves is not."""
     loader = _files(tmp_path, {"m.yaml": text, "o.yaml": "back: {$ref: 'm.yaml#/n/ok'}\n"})
@@ -757,8 +739,7 @@ def test_problems_reports_bad_key_and_other_bad_refs(
         ("secrets: {a: {$ref: '#/missing'}}\n", []),
         # Under `notes:`, which is not skipped, each is reported.
         (
-            "secrets:\n  ? {$ref: '#/x'}\n  : y\nnotes:\n  ? {$ref: '#/x'}\n  : y\n"
-            "  bad: {$ref: '#/missing'}\n",
+            "secrets:\n  ? {$ref: '#/x'}\n  : y\nnotes:\n  ? {$ref: '#/x'}\n  : y\n  bad: {$ref: '#/missing'}\n",
             ["`m.yaml#/notes` has a `$ref` as a key", "`m.yaml#/notes/bad`"],
         ),
         # A key at the top is not under a skipped node.
@@ -767,9 +748,7 @@ def test_problems_reports_bad_key_and_other_bad_refs(
         ("secrets2:\n  ? {$ref: '#/x'}\n  : y\n", ["`m.yaml#/secrets2` has a `$ref` as a key"]),
     ],
 )
-def test_problems_skips_ref_keys_under_skipped_nodes(
-    tmp_path: Path, text: str, expected: list[str]
-) -> None:
+def test_problems_skips_ref_keys_under_skipped_nodes(tmp_path: Path, text: str, expected: list[str]) -> None:
     """`skip` hides a `$ref` key under a skipped node like any other
     reference there, and nothing outside it."""
     problems = _files(tmp_path, {"m.yaml": text}).file("m.yaml").problems(skip=["/secrets"])
@@ -796,9 +775,7 @@ def test_problems_skips_ref_keys_under_skipped_nodes(
         ("- {$ref: '#/missing'}\n", ["`m.yaml#/0`"]),
     ],
 )
-def test_problems_checks_only_the_kept_top_level_keys(
-    tmp_path: Path, text: str, expected: list[str]
-) -> None:
+def test_problems_checks_only_the_kept_top_level_keys(tmp_path: Path, text: str, expected: list[str]) -> None:
     """`only` checks the nodes under the top-level keys it names, as a
     `skip` of every other top-level key does."""
     problems = _files(tmp_path, {"m.yaml": text}).file("m.yaml").problems(only=["notes"])
@@ -926,9 +903,7 @@ def test_a_url_without_a_matching_prefix_names_the_url(tmp_path: Path) -> None:
         ("- 2\n", "top-level must be a mapping"),
     ],
 )
-def test_a_hop_into_an_unsupported_schema_names_the_config_file(
-    tmp_path: Path, schema: str, problem: str
-) -> None:
+def test_a_hop_into_an_unsupported_schema_names_the_config_file(tmp_path: Path, schema: str, problem: str) -> None:
     home = _projects(
         tmp_path,
         f"{{'{OTHER}': ../other}}",
@@ -1008,8 +983,7 @@ def test_an_unset_variable_fails_only_the_refs_through_its_entry(
         f"{{'{OTHER}': $KM_TEST_SET, 'https://example.test/gone/': '${{KM_TEST_UNSET}}/x'}}",
         {
             "home/m.yaml": (
-                f"ok: {{$ref: '{OTHER}m.yaml#/v'}}\n"
-                "gone: {$ref: 'https://example.test/gone/m.yaml#/v'}\n"
+                f"ok: {{$ref: '{OTHER}m.yaml#/v'}}\ngone: {{$ref: 'https://example.test/gone/m.yaml#/v'}}\n"
             ),
             "other/m.yaml": "v: 1\n",
         },
@@ -1067,9 +1041,7 @@ def test_projects_reject_malformed_url_and_null(tmp_path: Path, projects: str, n
 
 
 @pytest.mark.parametrize(("authority", "problem"), _AUTHORITIES)
-def test_projects_reject_missing_host_and_invalid_ports(
-    tmp_path: Path, authority: str, problem: str
-) -> None:
+def test_projects_reject_missing_host_and_invalid_ports(tmp_path: Path, authority: str, problem: str) -> None:
     """A `projects:` key follows the authority rule of a `$ref`."""
     named = f"`projects:` key `{authority}` " + (
         "is not an absolute `https://` URL" if problem == "names no file" else problem
@@ -1116,17 +1088,13 @@ def _unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> L
         (tmp_path / "loop").symlink_to(tmp_path / "loop")
         monkeypatch.setenv("KM_TEST_OTHER", str(tmp_path / "loop"))
     elif case in ("loop", "loop-config"):
-        looped = (
-            tmp_path / "other" / ("config.yaml" if case == "loop-config" else "manifests/user.yaml")
-        )
+        looped = tmp_path / "other" / ("config.yaml" if case == "loop-config" else "manifests/user.yaml")
         looped.unlink()
         looped.symlink_to(looped)
     elif case in ("denied", "denied-config"):
         _deny(
             monkeypatch,
-            tmp_path
-            / "other"
-            / ("config.yaml" if case == "denied-config" else "manifests/user.yaml"),
+            tmp_path / "other" / ("config.yaml" if case == "denied-config" else "manifests/user.yaml"),
         )
     return home
 
@@ -1171,9 +1139,7 @@ def test_a_file_of_another_project_km_cannot_read_is_ref_unavailable(
     with pytest.raises(refs.RefUnavailable) as ei:
         home.file("m.yaml").read("/login")
     message = str(ei.value)
-    assert message.startswith(
-        f"cannot read `m.yaml#/login` through `m.yaml#/login` ($ref: {REF_TEXT})"
-    )
+    assert message.startswith(f"cannot read `m.yaml#/login` through `m.yaml#/login` ($ref: {REF_TEXT})")
     assert f"`{OTHER}" in message and _FIXES[case] in message, message
     if case in ("no-checkout", "no-config", "denied-config", "loop-checkout", "loop-config"):
         assert "put a checkout of that project at" in message
@@ -1198,12 +1164,7 @@ def test_a_file_of_the_home_project_km_cannot_open_is_a_plain_ref_error(
 ) -> None:
     loader = _files(
         tmp_path,
-        {
-            "m.yaml": (
-                "a: {$ref: 'gone.yaml#/v'}\nb: {$ref: 'denied.yaml#/v'}\n"
-                "c: {$ref: 'loop.yaml#/v'}\n"
-            )
-        },
+        {"m.yaml": ("a: {$ref: 'gone.yaml#/v'}\nb: {$ref: 'denied.yaml#/v'}\nc: {$ref: 'loop.yaml#/v'}\n")},
     )
     (tmp_path / "denied.yaml").write_text("v: 1\n")
     _deny(monkeypatch, tmp_path / "denied.yaml")
@@ -1244,9 +1205,7 @@ def test_problems_names_the_pointer_and_marks_an_unreadable_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = _unreadable(tmp_path, monkeypatch, "unset")
-    (home.root / "m.yaml").write_text(
-        f"login: {{$ref: '{REF_TEXT}'}}\nnotes: {{a: {{$ref: '#/nope'}}}}\n"
-    )
+    (home.root / "m.yaml").write_text(f"login: {{$ref: '{REF_TEXT}'}}\nnotes: {{a: {{$ref: '#/nope'}}}}\n")
     problems = home.file("m.yaml").problems()
     assert [(p.pointer, p.unavailable) for p in problems] == [
         ("/login", True),

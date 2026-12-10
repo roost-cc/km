@@ -1,8 +1,7 @@
 {
   "source": "roost-cc/shared-config",
-  "rev": "v0.1.2",
+  "rev": "v0.2.0",
   "files": [
-    ".gitleaks.toml",
     ".pre-commit-hooks.yaml",
     "bin/file_hygiene.py",
     "bin/run-commitlint.js",
@@ -12,6 +11,7 @@
     "bin/run-ruff",
     "bin/run-ruff-format",
     "commitlint.config.cjs",
+    "gitleaks.toml",
     "prettier.config.cjs",
     "ruff.toml"
   ]

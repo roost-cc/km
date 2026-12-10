@@ -99,14 +99,10 @@ class Passkey:
             if not decoded[key] or websafe_encode(decoded[key]) != value[key]:
                 raise PasskeyError(f"`login.passkey.{key}` is not base64url")
         try:
-            private_key = serialization.load_pem_private_key(
-                value["private_key"].encode("utf-8"), password=None
-            )
+            private_key = serialization.load_pem_private_key(value["private_key"].encode("utf-8"), password=None)
         except (ValueError, TypeError, UnicodeEncodeError, UnsupportedAlgorithm):
             private_key = None
-        if not isinstance(private_key, ec.EllipticCurvePrivateKey) or not isinstance(
-            private_key.curve, ec.SECP256R1
-        ):
+        if not isinstance(private_key, ec.EllipticCurvePrivateKey) or not isinstance(private_key.curve, ec.SECP256R1):
             raise PasskeyError("`login.passkey.private_key` is not a PEM P-256 private key")
         return cls(value["rp_id"], decoded["credential_id"], decoded["user_handle"], private_key)
 
@@ -200,9 +196,7 @@ class SecurityKey:
                 return self._register(params)
             return self._sign(params)
         except _BadRequest as bad:
-            return _error(bad.code), Result(
-                False, f"the browser's request is malformed ({bad.code.name})"
-            )
+            return _error(bad.code), Result(False, f"the browser's request is malformed ({bad.code.name})")
 
     def _register(self, params: dict) -> Response:
         _client_data_hash(params, _MC_CLIENT_DATA_HASH)  # attestation `none` signs nothing
@@ -212,9 +206,7 @@ class SecurityKey:
         if _wants_uv(params, _MC_OPTIONS, _MC_PIN_AUTH):
             return _uv_required(rp_id)
         if not any(
-            isinstance(a, dict)
-            and a.get("type") == "public-key"
-            and a.get("alg") == ES256.ALGORITHM
+            isinstance(a, dict) and a.get("type") == "public-key" and a.get("alg") == ES256.ALGORITHM
             for a in algorithms
         ):
             return _error(ERR.UNSUPPORTED_ALGORITHM), Result(
@@ -222,9 +214,7 @@ class SecurityKey:
             )
         old = self._passkey
         if old is not None and _names(_optional(params, _MC_EXCLUDE, list), old.credential_id):
-            return _error(ERR.CREDENTIAL_EXCLUDED), Result(
-                False, f"{rp_id} already has this login's passkey"
-            )
+            return _error(ERR.CREDENTIAL_EXCLUDED), Result(False, f"{rp_id} already has this login's passkey")
         if rp_id == _TOUCH_CHECK_RP_ID:
             # Checked after every check of the request, so a touch check that
             # another site would get an error for gets the same error. Chrome
@@ -248,9 +238,7 @@ class SecurityKey:
         try:
             self._store(passkey)
         except Exception as err:  # noqa: BLE001 -- the site never gets a passkey km did not store
-            return _error(ERR.OPERATION_DENIED), Result(
-                False, f"cannot store the passkey: {describe_error(err)}"
-            )
+            return _error(ERR.OPERATION_DENIED), Result(False, f"cannot store the passkey: {describe_error(err)}")
         return _attestation(rp_id, passkey.credential_id, private_key), Result(
             True, f"stored a new passkey for {rp_id}{replaces}"
         )
@@ -272,17 +260,10 @@ class SecurityKey:
             return counted(_no_credentials(f"{rp_id} asked for a passkey; this login has none"))
         if stored.rp_id != rp_id:
             return counted(
-                _no_credentials(
-                    f"{rp_id} asked for a passkey; the stored one is for {stored.rp_id}, "
-                    "not this site"
-                )
+                _no_credentials(f"{rp_id} asked for a passkey; the stored one is for {stored.rp_id}, not this site")
             )
         if allow and not _names(allow, stored.credential_id):
-            return counted(
-                _no_credentials(
-                    f"{rp_id} asked for another passkey; the stored one is for this site"
-                )
-            )
+            return counted(_no_credentials(f"{rp_id} asked for another passkey; the stored one is for this site"))
         if not probe:
             answer = self._confirm(rp_id, "sign in with the stored passkey, which is for this site")
             if answer is not Answer.APPROVE:
@@ -351,9 +332,7 @@ def _rp_id_hash(rp_id: str) -> bytes:
     return hashlib.sha256(rp_id.encode("utf-8")).digest()
 
 
-def _attestation(
-    rp_id: str, credential_id: bytes, private_key: ec.EllipticCurvePrivateKey
-) -> bytes:
+def _attestation(rp_id: str, credential_id: bytes, private_key: ec.EllipticCurvePrivateKey) -> bytes:
     """The makeCredential response for a new key: attestation `none`, flags
     UP and AT, counter 0."""
     credential = AttestedCredentialData.create(

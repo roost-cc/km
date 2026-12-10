@@ -143,9 +143,9 @@ def _project(tmp_path: Path, instance) -> Path:
     keys = dict(line.split("=", 1) for line in instance.server_env.read_text().splitlines() if line)
     for name, body in MANIFESTS.items():
         (proj / "manifests" / name).write_text(
-            body.replace(
-                "encryption_key: ''", f"encryption_key: '{keys['ENCRYPTION_KEY']}'"
-            ).replace("auth_secret: ''", f"auth_secret: '{keys['AUTH_SECRET']}'")
+            body.replace("encryption_key: ''", f"encryption_key: '{keys['ENCRYPTION_KEY']}'").replace(
+                "auth_secret: ''", f"auth_secret: '{keys['AUTH_SECRET']}'"
+            )
         )
     for name, body in MAPPINGS.items():
         (proj / "mappings" / name).write_text(body)
@@ -154,9 +154,7 @@ def _project(tmp_path: Path, instance) -> Path:
 
 def _rotate(proj: Path, command: str, *, execute: bool) -> int:
     return _infisical.run(
-        argparse.Namespace(
-            config=str(proj / "config.yaml"), target="t", infisical_command=command, execute=execute
-        )
+        argparse.Namespace(config=str(proj / "config.yaml"), target="t", infisical_command=command, execute=execute)
     )
 
 
@@ -241,9 +239,7 @@ def test_rotate_both_master_keys(infisical_instance, tmp_path, capsys) -> None:
     assert _rotate(proj, "rotate-auth-secret", execute=False) == 0
     assert "would mint token 'km-t' for identity 'services'" in capsys.readouterr().err
     assert manifest.read_bytes() == snapshot
-    with InfisicalClient(
-        host=host, token=old_tokens["token"], project_id=project_id, environment="dev"
-    ) as c:
+    with InfisicalClient(host=host, token=old_tokens["token"], project_id=project_id, environment="dev") as c:
         c.list("/")  # the dry run left the old secret in place
 
     assert _rotate(proj, "rotate-auth-secret", execute=True) == 0, capsys.readouterr().err
@@ -254,9 +250,7 @@ def test_rotate_both_master_keys(infisical_instance, tmp_path, capsys) -> None:
     new_tokens = _tokens(values)
     for key, token in new_tokens.items():
         assert token != old_tokens[key], key
-    assert rendered_client.read_text() == (
-        f"TOKEN={new_tokens['services_token']}\nPROJECT={project_id}\n"
-    )
+    assert rendered_client.read_text() == (f"TOKEN={new_tokens['services_token']}\nPROJECT={project_id}\n")
     # The new secret invalidates every old token's signature. v0.165.16 answers
     # 403 "invalid signature" (a TokenError), not 401.
     for token in old_tokens.values():
@@ -270,9 +264,7 @@ def test_rotate_both_master_keys(infisical_instance, tmp_path, capsys) -> None:
     assert {"dev", "test"} <= set(project_envs)
     for token in new_tokens.values():
         for env in project_envs:  # as check_tokens: every env of the project
-            with InfisicalClient(
-                host=host, token=token, project_id=project_id, environment=env
-            ) as c:
+            with InfisicalClient(host=host, token=token, project_id=project_id, environment=env) as c:
                 c.list("/")
     with _admin(host, values) as admin:
         org_id = values["org_id"]
@@ -283,7 +275,5 @@ def test_rotate_both_master_keys(infisical_instance, tmp_path, capsys) -> None:
 
     # --- 4. every secret reads back with the new services' token; validate ---
     for env in ("dev", "test"):
-        assert _read_all(host, new_tokens["services_token"], project_id, env) == {
-            "/db/password": password
-        }
+        assert _read_all(host, new_tokens["services_token"], project_id, env) == {"/db/password": password}
     _validate_green(proj, capsys)

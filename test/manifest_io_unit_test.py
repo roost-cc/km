@@ -98,9 +98,7 @@ def test_write_secrets_atomic_no_tmp_left_behind(tmp_path: Path) -> None:
     assert sorted(p.name for p in tmp_path.iterdir()) == ["acme.yaml"]
 
 
-def test_write_secrets_cleans_up_tmp_on_dump_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_write_secrets_cleans_up_tmp_on_dump_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text(SAMPLE_MANIFEST)
 
@@ -172,9 +170,7 @@ def test_load_manifest_leaves_out_the_skipped_nodes_before_it_resolves(tmp_path:
         load_manifest(Loader(tmp_path), d / "x.yaml")
 
 
-def test_load_manifest_leaves_login_and_notes_unexpanded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_load_manifest_leaves_login_and_notes_unexpanded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # `$` may legitimately be part of a login field or a note.
     monkeypatch.delenv("FOO", raising=False)
     d = _manifests(
@@ -245,13 +241,9 @@ def test_load_manifest_refuses_a_publishers_key_naming_its_mapping_files(
     ["../other.yaml", "../other.yaml#", "chain.yaml"],
     ids=["file", "file-with-empty-pointer", "two-hops"],
 )
-def test_load_manifest_refuses_publishers_read_through_a_whole_file_ref(
-    tmp_path: Path, ref: str
-) -> None:
+def test_load_manifest_refuses_publishers_read_through_a_whole_file_ref(tmp_path: Path, ref: str) -> None:
     """A manifest that is a whole-file `$ref` is checked through it."""
-    (tmp_path / "other.yaml").write_text(
-        "service: x\nsecrets: {k: v}\npublishers:\n  infisical: {dev: {}}\n"
-    )
+    (tmp_path / "other.yaml").write_text("service: x\nsecrets: {k: v}\npublishers:\n  infisical: {dev: {}}\n")
     d = _manifests(tmp_path, x=f"{{$ref: '{ref}'}}\n", chain="{$ref: '../other.yaml'}\n")
     with pytest.raises(ValueError, match=r"^`publishers:` is no longer read .*infisical\.yaml"):
         load_manifest(Loader(tmp_path), d / "x.yaml")
@@ -281,9 +273,7 @@ def test_no_login_is_none_and_valid(tmp_path: Path) -> None:
 
 
 def test_login_is_the_block_as_written(tmp_path: Path) -> None:
-    file = _manifest_file(
-        tmp_path, "login:\n  url: https://x/\n  id: me\n  mfa: ABC\n  password: pw\n"
-    )
+    file = _manifest_file(tmp_path, "login:\n  url: https://x/\n  id: me\n  mfa: ABC\n  password: pw\n")
     assert login_errors(file) == []
     assert effective_login(file) == {
         "url": "https://x/",
@@ -350,9 +340,7 @@ def test_a_login_ref_reads_the_named_login_and_its_refs(tmp_path: Path) -> None:
     assert effective_login(file) == {"url": "https://appleid/", "id": "me", "password": "theirs"}
 
 
-def test_a_login_ref_reads_the_named_manifest_unexpanded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_login_ref_reads_the_named_manifest_unexpanded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("BAR", raising=False)
     file = _manifest_file(
         tmp_path,
@@ -367,8 +355,7 @@ def test_a_value_not_set_yet_is_left_out(tmp_path: Path) -> None:
     # Before the first rotation a secret is null: the login has no such field.
     file = _manifest_file(
         tmp_path,
-        "login: {url: u, id: {$ref: '#/secrets/k'}, password: {$ref: '#/secrets/s'}, mfa: ~}\n"
-        "secrets: {k: ~, s: ~}\n",
+        "login: {url: u, id: {$ref: '#/secrets/k'}, password: {$ref: '#/secrets/s'}, mfa: ~}\nsecrets: {k: ~, s: ~}\n",
     )
     assert login_errors(file) == []
     assert effective_login(file) == {"url": "u"}
@@ -376,9 +363,7 @@ def test_a_value_not_set_yet_is_left_out(tmp_path: Path) -> None:
 
 def test_notes_may_be_empty_and_hold_anything(tmp_path: Path) -> None:
     assert login_errors(_manifest_file(tmp_path, "notes: {}\n")) == []
-    file = _manifest_file(
-        tmp_path, "login: {url: u, id: me}\nnotes:\n  backup_codes: [1, 2]\n  sso: {a: b}\n"
-    )
+    file = _manifest_file(tmp_path, "login: {url: u, id: me}\nnotes:\n  backup_codes: [1, 2]\n  sso: {a: b}\n")
     assert login_errors(file) == []
     # km reads nothing from notes:
     assert effective_login(file) == {"url": "u", "id": "me"}
@@ -538,12 +523,8 @@ def test_a_null_passkey_is_absent(tmp_path: Path) -> None:
         ),
     ],
 )
-def test_passkey_rejections_name_keys_never_values(
-    tmp_path: Path, passkey: str, message: str
-) -> None:
-    file = _manifest_file(
-        tmp_path, f"login: {{url: u, passkey: {passkey}}}\nsecrets: {{k: HUNTER2}}\n"
-    )
+def test_passkey_rejections_name_keys_never_values(tmp_path: Path, passkey: str, message: str) -> None:
+    file = _manifest_file(tmp_path, f"login: {{url: u, passkey: {passkey}}}\nsecrets: {{k: HUNTER2}}\n")
     errors = login_errors(file)
     assert errors == [message]
     with pytest.raises(ValueError, match=re.escape(message)):
@@ -573,11 +554,7 @@ _NAMED_LOGIN_MANIFEST = (
 _ID_AND_PASSWORD = "{id: {$ref: '#/secrets/k'}, password: {$ref: 's3.yaml#/secrets/s'}}"
 # Another manifest: its login's password reads back into s3.yaml, and its
 # `k` is not s3.yaml's `k`.
-_OTHER_LOGIN = (
-    "login: {password: {$ref: 's3.yaml#/secrets/s'}}\n"
-    "back: {$ref: 's3.yaml#/alias'}\n"
-    "secrets: {k: K2}\n"
-)
+_OTHER_LOGIN = "login: {password: {$ref: 's3.yaml#/secrets/s'}}\nback: {$ref: 's3.yaml#/alias'}\nsecrets: {k: K2}\n"
 _ID = "`s3.yaml#/login/id` ($ref: #/secrets/k)"
 _PASSWORD = "`s3.yaml#/login/password` ($ref: s3.yaml#/secrets/s)"
 _CHAIN = "`s3.yaml#/chain` ($ref: #/secrets/s)"
@@ -657,19 +634,14 @@ def test_remove_and_helper_login_write_share_a_consistent_state(
 
     (tmp_path / "manifests").mkdir()
     manifest = tmp_path / "manifests" / "x.yaml"
-    manifest.write_text(
-        f"login: {login}\nsecrets: {{old: O}}\nrotation: {{groups: {{g: {{last_rotated: null}}}}}}\n"
-    )
+    manifest.write_text(f"login: {login}\nsecrets: {{old: O}}\nrotation: {{groups: {{g: {{last_rotated: null}}}}}}\n")
     for name, text in helpers.items():
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(text)
     # A helper that holds the login starts to read the secret being
     # removed; one whose login is a `$ref` gets another change.
     old = {"$ref": "../manifests/x.yaml#/secrets/old"}
-    changes = {
-        name: {"/touched": True} if "$ref" in text else {"/login/id": old}
-        for name, text in helpers.items()
-    }
+    changes = {name: {"/touched": True} if "$ref" in text else {"/login/id": old} for name, text in helpers.items()}
     real_check = mio._check_secrets_write
     writers: list[threading.Thread] = []
 
@@ -731,8 +703,7 @@ def test_concurrent_write_secrets_preserves_both_updates(tmp_path: Path) -> None
     ctx = multiprocessing.get_context("fork")
     barrier = ctx.Barrier(2, timeout=2)
     procs = [
-        ctx.Process(target=_write_after_both_read, args=(manifest, name, barrier))
-        for name in ("api_key", "api_secret")
+        ctx.Process(target=_write_after_both_read, args=(manifest, name, barrier)) for name in ("api_key", "api_secret")
     ]
     for p in procs:
         p.start()
@@ -744,9 +715,7 @@ def test_concurrent_write_secrets_preserves_both_updates(tmp_path: Path) -> None
     assert sorted(p.name for p in tmp_path.iterdir()) == ["acme.yaml"]
 
 
-def test_write_secrets_keeps_replace_error_when_cleanup_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_write_secrets_keeps_replace_error_when_cleanup_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import os
 
     manifest = tmp_path / "acme.yaml"
