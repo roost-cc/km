@@ -19,8 +19,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "key",
         help=(
-            "act as a USB security key for one register or sign-in request, with the "
-            "passkey of manifest <slug>'s login"
+            "act as a USB security key for one register or sign-in request, with the passkey of manifest <slug>'s login"
         ),
     )
     p.add_argument(

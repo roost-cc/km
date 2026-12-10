@@ -55,9 +55,7 @@ def _write(proj: Project, name: str, body: str) -> Path:
     return p
 
 
-def _errs(
-    p: Path, project: Project, cfg: LoadedConfig, sections: dict[str, Any] | None = None
-) -> list[str]:
+def _errs(p: Path, project: Project, cfg: LoadedConfig, sections: dict[str, Any] | None = None) -> list[str]:
     """The schema errors of manifest ``p`` and of its ``sections``
     (publisher → section), each section in ``mappings/<publisher>.yaml``
     and checked by a destination of that publisher, as `km validate`
@@ -138,8 +136,7 @@ def test_a_login_ref_to_a_manifest_with_a_login_is_valid(tmp_path: Path) -> None
     proj, cfg = _project(tmp_path)
     d = _manifests(
         proj,
-        apple_user="service: apple\nlogin: {url: u, id: me, password: {$ref: '#/secrets/pw'}}\n"
-        "secrets: {pw: x}\n",
+        apple_user="service: apple\nlogin: {url: u, id: me, password: {$ref: '#/secrets/pw'}}\nsecrets: {pw: x}\n",
         apple_api="service: apple\nlogin: {$ref: 'apple-user.yaml#/login'}\n",
         chained="service: apple\nlogin: {$ref: 'apple-api.yaml#/login'}\n",
     )
@@ -181,13 +178,11 @@ _LOGIN_ERRORS = [
         "`login.passkey` is missing private_key",
     ),
     (
-        "login: {url: u, passkey: {rp_id: a, credential_id: b, user_handle: c, private_key: d,"
-        " hint: HUNTER2}}\n",
+        "login: {url: u, passkey: {rp_id: a, credential_id: b, user_handle: c, private_key: d, hint: HUNTER2}}\n",
         "`login.passkey` has unknown key(s) hint",
     ),
     (
-        "login: {url: u, passkey: {rp_id: [HUNTER2], credential_id: b, user_handle: c,"
-        " private_key: d}}\n",
+        "login: {url: u, passkey: {rp_id: [HUNTER2], credential_id: b, user_handle: c, private_key: d}}\n",
         "`login.passkey.rp_id` must be a non-empty string",
     ),
 ]
@@ -205,15 +200,11 @@ def test_a_login_with_a_passkey_is_valid(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("block", "message"), _LOGIN_ERRORS)
-def test_login_and_notes_schema_errors_name_the_manifest(
-    tmp_path: Path, block: str, message: str
-) -> None:
+def test_login_and_notes_schema_errors_name_the_manifest(tmp_path: Path, block: str, message: str) -> None:
     proj, cfg = _project(tmp_path)
     d = _manifests(proj, no_login="service: none\n", bad="service: bad\n" + block)
     errs = _errs(d / "bad.yaml", proj, cfg)
-    assert [e for e in errs if message in e] == [
-        e for e in errs if e.startswith("manifests/bad.yaml: ")
-    ]
+    assert [e for e in errs if message in e] == [e for e in errs if e.startswith("manifests/bad.yaml: ")]
     assert any(message in e for e in errs), errs
     assert not any("HUNTER2" in e for e in errs)
 
@@ -283,10 +274,9 @@ def test_validate_checks_login_schema_for_every_manifest(
         assert rc == 0, out
         return
     assert rc == 1, out
-    assert any(
-        line.strip().startswith("manifests/unlisted.yaml: ") and message in line
-        for line in out.splitlines()
-    ), out
+    assert any(line.strip().startswith("manifests/unlisted.yaml: ") and message in line for line in out.splitlines()), (
+        out
+    )
     assert "HUNTER2" not in out
 
 
@@ -347,9 +337,7 @@ def test_validate_reports_a_manifest_that_does_not_parse_without_its_secret(
     """F-176: listed or not, the error gives the YAML error's type and line."""
     text, ending = text_and_ending(shape)
     manifests = {"x": _YAML_FILE_MANIFEST, slug: text}
-    rc, output = _validate_yaml_file_target(
-        tmp_path, monkeypatch, capsys, manifests, "k: v\n", schema_only=True
-    )
+    rc, output = _validate_yaml_file_target(tmp_path, monkeypatch, capsys, manifests, "k: v\n", schema_only=True)
     assert rc == 1, output
     assert SECRET not in output
     assert f"manifests/{slug}.yaml: YAML parse error: " in output
@@ -363,9 +351,7 @@ def test_validate_reports_a_yaml_file_target_file_that_does_not_parse_without_it
     """F-176: `collect` reads the target file, and its YAML error gives its
     type and line, never the text it quotes."""
     text, ending = text_and_ending(shape)
-    rc, output = _validate_yaml_file_target(
-        tmp_path, monkeypatch, capsys, {"x": _YAML_FILE_MANIFEST}, text
-    )
+    rc, output = _validate_yaml_file_target(tmp_path, monkeypatch, capsys, {"x": _YAML_FILE_MANIFEST}, text)
     assert rc != 0, output
     assert SECRET not in output
     assert "collect failed — " in output
@@ -402,10 +388,7 @@ def test_a_destination_naming_an_unknown_publisher_is_a_schema_error(
     )
     out = capsys.readouterr().out
     assert rc == 1, out
-    assert (
-        f"config.yaml: target 'local' destination 0:{name}: RuntimeError: "
-        f"no publisher {name!r} found"
-    ) in out
+    assert (f"config.yaml: target 'local' destination 0:{name}: RuntimeError: no publisher {name!r} found") in out
 
 
 def test_login_only_with_secrets_and_no_rotation_is_invalid(tmp_path: Path) -> None:
@@ -450,9 +433,7 @@ def test_unknown_producer_is_rejected(tmp_path: Path) -> None:
 
 def test_partial_rotation_block_no_groups_is_rejected(tmp_path: Path) -> None:
     proj, cfg = _project(tmp_path)
-    p = _write(
-        proj, "x.yaml", "service: x\nsecrets:\n  k: v\nrotation:\n  runbook: runbooks/r.md\n"
-    )
+    p = _write(proj, "x.yaml", "service: x\nsecrets:\n  k: v\nrotation:\n  runbook: runbooks/r.md\n")
     errs = _errs(p, proj, cfg, {"infisical": {"dev": {"k": "/x/k"}}})
     assert any("must be a non-empty mapping" in e for e in errs)
 
@@ -489,8 +470,7 @@ def test_publisher_validate_catches_bad_path(tmp_path: Path) -> None:
     p = _write(proj, "x.yaml", _ROTATED_K)
     errs = _errs(p, proj, cfg, {"infisical": {"dev": {"k": "not-an-absolute-path"}}})
     assert errs == [
-        "mappings/infisical.yaml: x: ['dev']['k']: "
-        "path must be a string starting with '/' (got 'not-an-absolute-path')"
+        "mappings/infisical.yaml: x: ['dev']['k']: path must be a string starting with '/' (got 'not-an-absolute-path')"
     ]
 
 
@@ -533,10 +513,7 @@ def test_validate_reports_a_mapping_entry_for_a_manifest_with_no_secrets(
     p = _write(proj, "x.yaml", manifest)
     assert _errs(p, proj, cfg) == []
     errs = _errs(p, proj, cfg, {publisher: _K_SECTIONS[publisher]})
-    assert (
-        f"mappings/{publisher}.yaml: x: the manifest has no `secrets:`, so it has no section"
-        in (errs)
-    )
+    assert f"mappings/{publisher}.yaml: x: the manifest has no `secrets:`, so it has no section" in (errs)
     # The same section of a manifest that has the secret passes.
     p.write_text(_ROTATED_K)
     assert _errs(p, proj, cfg, {publisher: _K_SECTIONS[publisher]}) == []
@@ -557,9 +534,7 @@ def _setup_env_template(tmp_path: Path) -> tuple[Project, LoadedConfig]:
     return proj, cfg
 
 
-_PASSWORD = _ROTATED_K.replace("k: v", "infisical_password: pw").replace(
-    "name: k", "name: infisical_password"
-)
+_PASSWORD = _ROTATED_K.replace("k: v", "infisical_password: pw").replace("name: k", "name: infisical_password")
 
 
 def _template_spec(template: str, var: str) -> dict[str, Any]:
@@ -742,9 +717,7 @@ def test_validate_reads_a_ref_in_secrets_and_in_a_mapping_file_as_plain_data(
     assert "SHARED-SECRET" not in out
 
 
-def test_validate_reports_every_ref_that_does_not_resolve(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_reports_every_ref_that_does_not_resolve(tmp_path: Path, monkeypatch, capsys) -> None:
     manifest = _REF_MANIFEST.format(k="v").replace(
         "#/secrets/s'}", "#/secrets/nope'}\n  other: {$ref: 'absent.yaml#/x'}"
     )
@@ -766,19 +739,12 @@ def test_validate_reports_every_ref_that_does_not_resolve(
 
 def test_validate_reports_a_ref_as_a_mapping_key(tmp_path: Path, monkeypatch, capsys) -> None:
     """The key and every other reference that does not resolve."""
-    manifest = (
-        _REF_MANIFEST.format(k="v")
-        + "notes:\n  ? {$ref: '#/secrets/k'}\n  : v\n  bad: {$ref: '#/nope'}\n"
-    )
+    manifest = _REF_MANIFEST.format(k="v") + "notes:\n  ? {$ref: '#/secrets/k'}\n  : v\n  bad: {$ref: '#/nope'}\n"
     rc, out = _validate_refs(tmp_path, monkeypatch, capsys, manifest)
     assert rc == 1, out
     lines = [line.strip() for line in out.splitlines()]
-    assert (
-        "manifests/x.yaml: `manifests/x.yaml#/notes` has a `$ref` as a key; a `$ref` is a value"
-    ) in lines
-    assert any(
-        "`manifests/x.yaml#/notes/bad`" in line and "has no `nope`" in line for line in lines
-    )
+    assert ("manifests/x.yaml: `manifests/x.yaml#/notes` has a `$ref` as a key; a `$ref` is a value") in lines
+    assert any("`manifests/x.yaml#/notes/bad`" in line and "has no `nope`" in line for line in lines)
 
 
 @pytest.mark.parametrize("broken", ["", "notes: {bad: {$ref: '#/nope'}}\n"])
@@ -809,8 +775,7 @@ _ROTATED_REF = _REF_MANIFEST.format(k="{$ref: '#/secrets/shared'}")
         (_ROTATED_REF + "    other: {$ref: '#/nope'}\n", "has no `nope`"),
         # Another group's secrets list is one.
         (
-            _ROTATED_REF
-            + "    other: {max_age_days: 0, producer: static, secrets: {$ref: '#/nope'}}\n",
+            _ROTATED_REF + "    other: {max_age_days: 0, producer: static, secrets: {$ref: '#/nope'}}\n",
             "has no `nope`",
         ),
         # The same group's producer is one.
@@ -892,10 +857,9 @@ def test_validate_reports_each_broken_ref_in_unlisted_login(
     assert rc == 1, out
     lines = [line.strip() for line in out.splitlines()]
     for missing in ("missing_id", "missing_password"):
-        assert any(
-            line.startswith("manifests/unlisted.yaml: ") and f"has no `{missing}`" in line
-            for line in lines
-        ), out
+        assert any(line.startswith("manifests/unlisted.yaml: ") and f"has no `{missing}`" in line for line in lines), (
+            out
+        )
 
 
 @pytest.mark.parametrize("listed", [False, True], ids=["unlisted", "listed"])
@@ -932,9 +896,7 @@ def test_validate_reports_a_manifest_that_links_outside_the_project(
     )
     out = capsys.readouterr().out
     assert rc == 1, out
-    assert any(
-        line.strip().startswith("manifests/linked.yaml: RefError: ") for line in out.splitlines()
-    ), out
+    assert any(line.strip().startswith("manifests/linked.yaml: RefError: ") for line in out.splitlines()), out
 
 
 @pytest.mark.parametrize(
@@ -965,9 +927,7 @@ def test_validate_reports_publishers_in_a_manifest_no_target_lists(
     proj, _cfg_ = _project(tmp_path)
     _manifests(proj, published=_LISTED, other_z=body)
     (proj.dir / "shared").mkdir()
-    (proj.dir / "shared" / "z.yaml").write_text(
-        "service: z\nlogin: {url: x}\npublishers:\n  template_file: []\n"
-    )
+    (proj.dir / "shared" / "z.yaml").write_text("service: z\nlogin: {url: x}\npublishers:\n  template_file: []\n")
     manifests = "[published, other-z]" if listed else "[published]"
     (proj.dir / "config.yaml").write_text(
         f"schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: {manifests}\n"
@@ -1009,9 +969,7 @@ def test_validate_refuses_a_ref_at_schema(tmp_path: Path, monkeypatch, capsys) -
     assert "`config.yaml#/schema` is a `$ref`" in capsys.readouterr().err
 
 
-def test_validate_reports_every_ref_of_the_target_in_the_config(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_reports_every_ref_of_the_target_in_the_config(tmp_path: Path, monkeypatch, capsys) -> None:
     """The target's own references that do not resolve are reported, each
     naming the file and pointer; another target's are not checked."""
     extra = (
@@ -1052,8 +1010,7 @@ def test_validate_reports_every_ref_of_the_target_in_the_config(
         ),
         (
             "secrets: {$ref: '../../shared/values.yaml#/secrets'}\n",
-            "`manifests/infisical/local.yaml#/secrets` is a reference "
-            "($ref: ../../shared/values.yaml#/secrets)",
+            "`manifests/infisical/local.yaml#/secrets` is a reference ($ref: ../../shared/values.yaml#/secrets)",
         ),
     ],
 )
@@ -1071,9 +1028,7 @@ def test_validate_reports_a_ref_at_or_above_a_key_under_credentials(
     (proj.dir / "shared").mkdir()
     (proj.dir / "shared" / "values.yaml").write_text("secrets: {s: SHARED-SECRET}\n")
     (proj.dir / "manifests" / "infisical").mkdir()
-    (proj.dir / "manifests" / "infisical" / "local.yaml").write_text(
-        "service: infisical\n" + secrets
-    )
+    (proj.dir / "manifests" / "infisical" / "local.yaml").write_text("service: infisical\n" + secrets)
     (proj.dir / "config.yaml").write_text(
         "schema: 2\nenvironments: [dev]\ntargets:\n  local:\n    manifests: [x]\n"
         "    destinations:\n      - publisher: infisical\n"
@@ -1096,9 +1051,7 @@ def test_validate_reports_a_ref_at_or_above_a_key_under_credentials(
     lines = [line.strip() for line in out.splitlines() if line.startswith("  config.yaml: ")]
     assert lines, out
     assert all(
-        line.startswith(
-            "config.yaml: target 'local' destination 0:infisical: RefError: cannot write"
-        )
+        line.startswith("config.yaml: target 'local' destination 0:infisical: RefError: cannot write")
         and named in line
         and "km never writes through one" in line
         for line in lines
@@ -1139,18 +1092,14 @@ _WHY_YAML_FILE = "target 'local': destinations[0]: mapping `mappings/yaml_file.y
             {"yaml_file": "? {$ref: 'a.yaml'}\n: 1\n"},
             {
                 "config.yaml": [_WHY_YAML_FILE],
-                "mappings/yaml_file.yaml": [
-                    "`mappings/yaml_file.yaml#` has a `$ref` as a key; a `$ref` is a value"
-                ],
+                "mappings/yaml_file.yaml": ["`mappings/yaml_file.yaml#` has a `$ref` as a key; a `$ref` is a value"],
             },
         ),
         (
             {"yaml_file": "x:\n  ? {$ref: 'a.yaml'}\n  : 1\n"},
             {
                 "config.yaml": [_WHY_YAML_FILE],
-                "mappings/yaml_file.yaml": [
-                    "`mappings/yaml_file.yaml#/x` has a `$ref` as a key; a `$ref` is a value"
-                ],
+                "mappings/yaml_file.yaml": ["`mappings/yaml_file.yaml#/x` has a `$ref` as a key; a `$ref` is a value"],
             },
         ),
     ],
@@ -1399,9 +1348,7 @@ _WORKERS = f"service: workers\nlogin: {{$ref: '{_LOGIN_REF}'}}\n" + _LISTED.spli
 
 
 @pytest.mark.parametrize("case", ["unset", "no-checkout", "locked"])
-def test_validate_warns_for_a_login_in_a_project_it_cannot_read(
-    tmp_path: Path, monkeypatch, capsys, case: str
-) -> None:
+def test_validate_warns_for_a_login_in_a_project_it_cannot_read(tmp_path: Path, monkeypatch, capsys, case: str) -> None:
     rc = _other_project(tmp_path, monkeypatch, case, _WORKERS)
     out, err = capsys.readouterr()
     assert rc == 0, out + err
@@ -1413,9 +1360,7 @@ def test_validate_warns_for_a_login_in_a_project_it_cannot_read(
 
 
 @pytest.mark.parametrize("case", ["no-file", "denied"])
-def test_foreign_manifest_io_warns_but_missing_pointer_errors(
-    tmp_path: Path, monkeypatch, capsys, case: str
-) -> None:
+def test_foreign_manifest_io_warns_but_missing_pointer_errors(tmp_path: Path, monkeypatch, capsys, case: str) -> None:
     """A file of another project that km cannot open is a warning; a
     pointer missing from a file km can read stays an error."""
     rc = _other_project(tmp_path, monkeypatch, case, _WORKERS)
@@ -1440,9 +1385,7 @@ def test_foreign_config_permission_warns(tmp_path: Path, monkeypatch, capsys) ->
     assert "PermissionError" in warns[0] and "put a checkout of that project at" in warns[0], err
 
 
-def test_validate_still_reports_the_other_errors_of_that_manifest(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_still_reports_the_other_errors_of_that_manifest(tmp_path: Path, monkeypatch, capsys) -> None:
     manifest = _WORKERS.replace("runbook: r.md\n", "") + "notes: [x]\n"
     rc = _other_project(tmp_path, monkeypatch, "unset", manifest)
     out, err = capsys.readouterr()
@@ -1453,9 +1396,7 @@ def test_validate_still_reports_the_other_errors_of_that_manifest(
     assert "login" not in out
 
 
-def test_validate_reads_the_login_of_a_project_it_can_read(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_reads_the_login_of_a_project_it_can_read(tmp_path: Path, monkeypatch, capsys) -> None:
     rc = _other_project(tmp_path, monkeypatch, "ok", _WORKERS)
     out, err = capsys.readouterr()
     assert rc == 0 and "warn:" not in err, out + err
@@ -1468,9 +1409,7 @@ def test_validate_reads_the_login_of_a_project_it_can_read(
     assert "warn:" not in err
 
 
-def test_validate_warns_for_an_unlisted_login_in_a_project_it_cannot_read(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_warns_for_an_unlisted_login_in_a_project_it_cannot_read(tmp_path: Path, monkeypatch, capsys) -> None:
     unlisted = f"service: user\nlogin: {{$ref: '{_LOGIN_REF}'}}\nnotes: [x]\n"
     rc = _other_project(tmp_path, monkeypatch, "unset", _LISTED, unlisted=unlisted)
     out, err = capsys.readouterr()
@@ -1485,9 +1424,7 @@ def _producer_entry(ref: str, extra: str = "") -> str:
     return f"      - producer: cloudflare\n        api_token: {{$ref: '{ref}'}}\n{extra}"
 
 
-def test_validate_warns_for_a_producer_entry_in_a_project_it_cannot_read(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_warns_for_a_producer_entry_in_a_project_it_cannot_read(tmp_path: Path, monkeypatch, capsys) -> None:
     """F-178 D10: km reads a producer entry when its producer loads, so a
     `$ref` in one that km cannot read is a warning, and the rest of the
     target is checked."""
@@ -1504,15 +1441,11 @@ def test_validate_warns_for_a_producer_entry_in_a_project_it_cannot_read(
     assert "valid: 1 manifest(s) checked" in out
 
 
-def test_validate_reports_the_errors_of_a_producer_entry(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_reports_the_errors_of_a_producer_entry(tmp_path: Path, monkeypatch, capsys) -> None:
     """A missing path in a file km can read, and an unset variable, in a
     producer entry are errors, and the rest of the target is checked."""
     monkeypatch.delenv("KM_TEST_UNSET", raising=False)
-    entry = _producer_entry(
-        f"{_OTHER}manifests/user.yaml#/nope", "        account_id: $KM_TEST_UNSET\n"
-    )
+    entry = _producer_entry(f"{_OTHER}manifests/user.yaml#/nope", "        account_id: $KM_TEST_UNSET\n")
     manifest = _LISTED.replace("runbook: r.md\n", "")
     rc = _other_project(tmp_path, monkeypatch, "ok", manifest, entry)
     out, err = capsys.readouterr()
@@ -1523,9 +1456,7 @@ def test_validate_reports_the_errors_of_a_producer_entry(
         "`config.yaml#/targets/local/destinations/1/api_token`"
     ) in out
     assert f"`{_OTHER}manifests/user.yaml#` has no `nope`" in out
-    assert (
-        "config.yaml: target 'local' producer 'cloudflare': undefined env var(s): $KM_TEST_UNSET"
-    ) in out
+    assert ("config.yaml: target 'local' producer 'cloudflare': undefined env var(s): $KM_TEST_UNSET") in out
     assert "manifests/workers.yaml: `rotation.runbook` is required" in out
 
 
@@ -1545,15 +1476,13 @@ _ENTRY_AT = "target 'local' producer 'cloudflare'"
     [
         (
             "ok",
-            _producer_entry(f"{_OTHER}manifests/user.yaml#/login/id")
-            + "        account_id: $KM_TEST_UNSET\n",
+            _producer_entry(f"{_OTHER}manifests/user.yaml#/login/id") + "        account_id: $KM_TEST_UNSET\n",
             f"config.yaml: {_ENTRY_AT}: undefined env var(s): $KM_TEST_UNSET",
         ),
         (
             "ok",
             _producer_entry(f"{_OTHER}manifests/user.yaml#/nope"),
-            f"config.yaml: {_ENTRY_AT}: RefError: cannot read "
-            "`config.yaml#/targets/local/destinations/2/api_token`",
+            f"config.yaml: {_ENTRY_AT}: RefError: cannot read `config.yaml#/targets/local/destinations/2/api_token`",
         ),
         (
             "unset",
@@ -1731,9 +1660,7 @@ def test_validate_reports_non_list_secrets_of_a_cloudflare_group_without_a_crash
     """F-207 A8: for a `secrets:` that is not a list, the schema gate
     reports only that it must be a list: no crash, and no count of
     secrets."""
-    manifest = _DECLARED.replace(
-        "      secrets:\n        - name: api_token\n", f"      secrets: {value}\n"
-    )
+    manifest = _DECLARED.replace("      secrets:\n        - name: api_token\n", f"      secrets: {value}\n")
     rc, out = _validate_declared(tmp_path, monkeypatch, capsys, manifest, schema_only=schema_only)
     assert rc == 1, out
     assert "  manifests/ioc.yaml: group 'ioc': secrets must be a list\n" in out
@@ -1793,8 +1720,7 @@ def test_validate_warns_for_an_unreadable_ref_in_a_token_declaration(
     assert rc == 0, out
     assert "schema       ok" in out
     assert (
-        f"warn: manifests/ioc.yaml: RefUnavailable: cannot read `manifests/ioc.yaml#/rotation/groups/ioc/{node}`"
-        in out
+        f"warn: manifests/ioc.yaml: RefUnavailable: cannot read `manifests/ioc.yaml#/rotation/groups/ioc/{node}`" in out
     )
     if not schema_only:
         assert (
@@ -1805,9 +1731,7 @@ def test_validate_warns_for_an_unreadable_ref_in_a_token_declaration(
     assert httpx_mock.get_requests() == []
 
 
-def test_validate_fails_a_target_whose_ref_it_cannot_read(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_fails_a_target_whose_ref_it_cannot_read(tmp_path: Path, monkeypatch, capsys) -> None:
     """F-180 D2 addition: a target's `$ref` into a file km cannot read
     leaves the target unresolved, and `km validate` exits with the error."""
     extra = f"        account: {{$ref: '{_OTHER}values.yaml#/a'}}\n"
@@ -1930,11 +1854,7 @@ def _validate_checked(
         "        mapping: mappings/template_file.yaml\n        envs: [dev]\n"
         f"        root: {tmp_path / 'out'}\n"
     )
-    others = (
-        f"  staging:\n    manifests: [checked]\n{destinations}{staging.format(record=record)}"
-        if staging
-        else ""
-    )
+    others = f"  staging:\n    manifests: [checked]\n{destinations}{staging.format(record=record)}" if staging else ""
     (proj.dir / "config.yaml").write_text(
         f"schema: 2\nprojects:\n  '{_OTHER}': $KM_TEST_OTHER\nenvironments: [dev]\n"
         f"targets:\n  local:\n    manifests: [checked]\n{destinations}"
@@ -1955,9 +1875,7 @@ def _validate_checked(
     return rc, [json.loads(line) for line in lines]
 
 
-def test_validate_calls_each_groups_check_with_the_rotate_context(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_calls_each_groups_check_with_the_rotate_context(tmp_path: Path, monkeypatch, capsys) -> None:
     """F-207 D5: the publication gate builds each group's producer and
     calls `check` with the group's entries and the context `km rotate`
     gives `produce`, with `revoke_old` false. A check with no problem
@@ -1980,17 +1898,13 @@ def test_validate_calls_each_groups_check_with_the_rotate_context(
     ]
 
 
-def test_validate_reports_a_check_problem_under_producer_problems(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_reports_a_check_problem_under_producer_problems(tmp_path: Path, monkeypatch, capsys) -> None:
     """F-207 D5: a line from `check` names the manifest and the group, and
     makes the result invalid (exit 1)."""
     rc, _ = _validate_checked(tmp_path, monkeypatch, "        mode: problem\n")
     out, err = capsys.readouterr()
     assert rc == 1, out + err
-    assert (
-        "producers    1 problem(s)\n  checked :: group 'keys': the token's grants differ\n" in out
-    )
+    assert "producers    1 problem(s)\n  checked :: group 'keys': the token's grants differ\n" in out
     assert "invalid: 1 issue(s)" in out
 
 
@@ -2006,9 +1920,7 @@ def test_validate_reports_a_check_problem_in_json(tmp_path: Path, monkeypatch, c
     ]
 
 
-def test_validate_reports_a_check_that_raises_as_a_reach_error(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_reports_a_check_that_raises_as_a_reach_error(tmp_path: Path, monkeypatch, capsys) -> None:
     """F-207 A8: a check that fails is a reach error (exit 2), as a
     publisher's `collect()` is."""
     rc, _ = _validate_checked(tmp_path, monkeypatch, "        mode: raise\n")
@@ -2020,15 +1932,11 @@ def test_validate_reports_a_check_that_raises_as_a_reach_error(
     ) in out
 
 
-def test_validate_reports_a_producer_that_fails_to_load_as_a_reach_error(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_reports_a_producer_that_fails_to_load_as_a_reach_error(tmp_path: Path, monkeypatch, capsys) -> None:
     """An unset variable in the producer entry is a schema error, and a
     reach error of the check, which never runs."""
     monkeypatch.delenv("KM_TEST_UNSET", raising=False)
-    rc, records = _validate_checked(
-        tmp_path, monkeypatch, "        mode: none\n        account: $KM_TEST_UNSET\n"
-    )
+    rc, records = _validate_checked(tmp_path, monkeypatch, "        mode: none\n        account: $KM_TEST_UNSET\n")
     out, err = capsys.readouterr()
     assert rc == 2, out + err
     assert records == []
@@ -2049,10 +1957,7 @@ def test_validate_warns_and_skips_the_check_of_an_unreadable_producer_entry(
     out, err = capsys.readouterr()
     assert rc == 0, out + err
     assert records == []
-    assert (
-        "warn: manifests/checked.yaml: group 'keys': producer 'checking': check skipped: "
-        "RefUnavailable: "
-    ) in err
+    assert ("warn: manifests/checked.yaml: group 'keys': producer 'checking': check skipped: RefUnavailable: ") in err
     assert "producers    1 not checked\n  checked :: group 'keys'\n" in out
     assert "producers    ok" not in out
 
@@ -2090,16 +1995,12 @@ def test_validate_reports_a_check_that_did_not_run_as_not_checked(
         assert "producers    ok" not in out
 
 
-def test_validate_runs_the_check_when_the_login_ref_is_unreadable(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_validate_runs_the_check_when_the_login_ref_is_unreadable(tmp_path: Path, monkeypatch, capsys) -> None:
     """F-207 D4, D5: a `login:` with a `$ref` km cannot read does not skip
     the check. The schema gate warns about the `$ref`, and `check` gets
     the context with `login` None."""
     manifest = _checked_manifest(login=f"{{$ref: '{_LOGIN_REF}'}}")
-    rc, records = _validate_checked(
-        tmp_path, monkeypatch, "        mode: problem\n", manifest=manifest
-    )
+    rc, records = _validate_checked(tmp_path, monkeypatch, "        mode: problem\n", manifest=manifest)
     out, err = capsys.readouterr()
     assert rc == 1, out + err
     assert [r["login"] for r in records if "login" in r] == [None]
@@ -2122,8 +2023,7 @@ def test_validate_runs_the_check_when_the_login_ref_is_unreadable(
         ),
         pytest.param(
             "plain\n",
-            f"      - producer: plain\n        record: {{record}}\n"
-            f"        x: {{{{$ref: '{_OTHER}admin.yaml#/t'}}}}\n",
+            f"      - producer: plain\n        record: {{record}}\n        x: {{{{$ref: '{_OTHER}admin.yaml#/t'}}}}\n",
             id="project-producer-unreadable-ref",
         ),
         pytest.param(
@@ -2158,9 +2058,7 @@ def test_validate_builds_no_producer_that_has_no_check(
 
 def test_validate_schema_only_builds_no_producer(tmp_path: Path, monkeypatch, capsys) -> None:
     """F-207 A5, D5: `--schema-only` builds no producer and calls no check."""
-    rc, records = _validate_checked(
-        tmp_path, monkeypatch, "        mode: problem\n", schema_only=True
-    )
+    rc, records = _validate_checked(tmp_path, monkeypatch, "        mode: problem\n", schema_only=True)
     out, err = capsys.readouterr()
     assert rc == 0, out + err
     assert records == []

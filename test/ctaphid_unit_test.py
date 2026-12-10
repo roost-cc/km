@@ -142,9 +142,7 @@ def test_cancel_reaches_the_caller_only_for_the_request_in_progress() -> None:
     assert raw.send(_init_packet(first, CTAPHID.CANCEL, 0)) is None
     raw.send(_init_packet(first, CTAPHID.CBOR, 1, b"\x01"))
     assert raw.send(_init_packet(second, CTAPHID.CANCEL, 0)) is None
-    assert raw.send(_init_packet(first, CTAPHID.CANCEL, 0)) == ctaphid.Request(
-        first, CTAPHID.CANCEL, b""
-    )
+    assert raw.send(_init_packet(first, CTAPHID.CANCEL, 0)) == ctaphid.Request(first, CTAPHID.CANCEL, b"")
     assert raw.replies() == []  # CANCEL gets no reply
 
 
@@ -165,9 +163,7 @@ def test_init_on_a_channel_drops_its_message_in_parts() -> None:
     ("event", "cancels"),
     [("INIT on its channel", True), ("INIT on another channel", False), ("CBOR again", False)],
 )
-def test_init_during_approval_cannot_answer_a_replacement_request(
-    event: str, cancels: bool
-) -> None:
+def test_init_during_approval_cannot_answer_a_replacement_request(event: str, cancels: bool) -> None:
     """While the caller waits on a request (an approval), no event lets a
     second request on that channel through before the caller's reply, and
     the caller's reply reaches the host only for a request still open."""
@@ -187,18 +183,14 @@ def test_init_during_approval_cannot_answer_a_replacement_request(
     assert raw.replies() == [(first, CTAPHID.ERROR, bytes([ERR.CHANNEL_BUSY]))]
     raw.framer.send(first, CTAPHID.CBOR, b"\x2d")  # the old request's answer
     assert raw.replies() == ([] if cancels else [(first, CTAPHID.CBOR, b"\x2d")])
-    assert raw.send(_init_packet(first, CTAPHID.CBOR, 3, b"new")) == ctaphid.Request(
-        first, CTAPHID.CBOR, b"new"
-    )
+    assert raw.send(_init_packet(first, CTAPHID.CBOR, 3, b"new")) == ctaphid.Request(first, CTAPHID.CBOR, b"new")
 
 
 def test_init_after_a_cancel_is_answered_does_not_cancel_again() -> None:
     raw = _Raw()
     cid = raw.channel()
     raw.send(_init_packet(cid, CTAPHID.CBOR, 3, b"old"))
-    assert raw.send(_init_packet(cid, CTAPHID.CANCEL, 0)) == ctaphid.Request(
-        cid, CTAPHID.CANCEL, b""
-    )
+    assert raw.send(_init_packet(cid, CTAPHID.CANCEL, 0)) == ctaphid.Request(cid, CTAPHID.CANCEL, b"")
     raw.framer.send(cid, CTAPHID.CBOR, b"\x2d")
     assert raw.replies() == [(cid, CTAPHID.CBOR, b"\x2d")]
     assert raw.send(_init_packet(cid, CTAPHID.INIT, 8, b"n" * 8)) is None
@@ -259,9 +251,7 @@ _B = ctaphid.BROADCAST
         "channel INIT without a nonce",
     ],
 )
-def test_framer_rejects_unallocated_channel_and_invalid_init_length(
-    packet, reply_cid: int | None, code: str
-) -> None:
+def test_framer_rejects_unallocated_channel_and_invalid_init_length(packet, reply_cid: int | None, code: str) -> None:
     raw = _Raw()
     cid = raw.channel()
     assert cid != _UNALLOCATED

@@ -101,20 +101,15 @@ class Interactive(Producer):
                 raise ProducerContractError("interactive producer: login aborted")
 
         results: list[Secret] = []
-        sys.stdout.write(
-            f"\nPaste new values for group '{entries[0].group_name}' ({manifest_path.name}):\n"
-        )
+        sys.stdout.write(f"\nPaste new values for group '{entries[0].group_name}' ({manifest_path.name}):\n")
         for e in entries:
             try:
                 value = input(f"  Enter new {e.name}: ").strip()
             except EOFError as exc:
-                raise ProducerContractError(
-                    f"interactive producer: stdin closed before {e.name!r} entered"
-                ) from exc
+                raise ProducerContractError(f"interactive producer: stdin closed before {e.name!r} entered") from exc
             if not value:
                 raise ProducerContractError(
-                    f"interactive producer: empty value for {e.name!r} — "
-                    "aborting group (no partial-rotate writes)"
+                    f"interactive producer: empty value for {e.name!r} — aborting group (no partial-rotate writes)"
                 )
             results.append(Secret(name=e.name, value=value))
         return results

@@ -39,9 +39,7 @@ def _load_dotenv(path: Path) -> None:
         key, _, value = line.partition("=")
         key = key.strip()
         value = value.strip()
-        if (value.startswith('"') and value.endswith('"')) or (
-            value.startswith("'") and value.endswith("'")
-        ):
+        if (value.startswith('"') and value.endswith('"')) or (value.startswith("'") and value.endswith("'")):
             value = value[1:-1]
         os.environ.setdefault(key, value)
 
@@ -82,8 +80,7 @@ def infisical_instance(request, tmp_path_factory):
     name = f"km-{request.module.__name__.replace('_', '-')}-{os.getpid()}"
     server_env = tmp_path_factory.mktemp("infisical") / "infisical-server.env"
     server_env.write_text(
-        f"ENCRYPTION_KEY={secrets.token_hex(16)}\n"
-        f"AUTH_SECRET={base64.b64encode(secrets.token_bytes(32)).decode()}\n"
+        f"ENCRYPTION_KEY={secrets.token_hex(16)}\nAUTH_SECRET={base64.b64encode(secrets.token_bytes(32)).decode()}\n"
     )
     compose = [
         "env",
@@ -107,12 +104,8 @@ def infisical_instance(request, tmp_path_factory):
             except httpx.HTTPError:
                 pass
             if time.monotonic() > deadline:
-                logs = subprocess.run(
-                    [*compose, "logs", "--tail", "60", "infisical"], capture_output=True, text=True
-                )
-                pytest.fail(
-                    f"Infisical did not start in {INFISICAL_STARTUP_TIMEOUT_S}s:\n{logs.stdout}"
-                )
+                logs = subprocess.run([*compose, "logs", "--tail", "60", "infisical"], capture_output=True, text=True)
+                pytest.fail(f"Infisical did not start in {INFISICAL_STARTUP_TIMEOUT_S}s:\n{logs.stdout}")
             time.sleep(2)
         yield ThrowawayInfisical(host=host, compose=compose, server_env=server_env)
     finally:

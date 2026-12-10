@@ -1059,6 +1059,18 @@ uv run pytest -m 'not integration'     # unit only (no network, no creds)
 uv run pytest test/infisical_int_test.py
 ```
 
+The pytest marker `integration` splits the tests into two tiers, which
+`.ci-cd.json` declares as two stages. The `unit` stage runs
+`-m 'not integration'`, and the `integration` stage runs `-m integration`.
+Each stage writes a JUnit report and an LCOV coverage report under
+`reports/`. `uv run pytest` runs both tiers, and is the pre-push gate.
+The [`ci`](https://github.com/roost-cc/ci-cd) runner can run the stages
+(`ci gate`), but km does not need it.
+
+`ensure_int_test.py` and `infisical_rotate_int_test.py` start a
+throwaway Infisical from `test/infisical-empty.compose.yml` with docker
+compose, and remove it when they finish.
+
 The three integration tests (`infisical_int_test.py`,
 `publishers_infisical_int_test.py`, `bootstrap_int_test.py`) all read
 the same two env vars:
@@ -1086,6 +1098,10 @@ Without that access it skips, and the skip reason names that section, so
 ## Prerequisites
 
 - Python ≥ 3.12
+- [uv](https://docs.astral.sh/uv/): installs km and its test tools, and
+  runs every stage in `.ci-cd.json`
+- docker with the compose plugin, for the `integration` tests (see
+  [Tests](#tests))
 - `git-crypt` unlocked (manifest yamls under `projects/*/manifests/`
   are encrypted at rest)
 - A file-name limit of at least 22 bytes in every directory km writes

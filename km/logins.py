@@ -74,9 +74,7 @@ def has_string(field: str) -> Callable[[dict], bool]:
     return predicate
 
 
-def login_slugs(
-    loader: refs.Loader, manifests_dir: Path, predicate: Callable[[dict], bool] | None = None
-) -> list[str]:
+def login_slugs(loader: refs.Loader, manifests_dir: Path, predicate: Callable[[dict], bool] | None = None) -> list[str]:
     """The sorted slugs of manifests with a ``login:`` whose effective
     login satisfies ``predicate`` (any, when None). Manifests that do
     not load or whose login blocks are malformed are skipped."""

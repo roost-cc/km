@@ -23,11 +23,11 @@ indent_size = 2
 trim_trailing_whitespace = false
 max_line_length = 120
 
-# Python files (matches the shared ruff.toml: line length 100)
+# Python files (matches the shared ruff.toml: line length 120)
 [*.py]
 indent_style = space
 indent_size = 4
-max_line_length = 100
+max_line_length = 120
 
 # Go files
 [*.go]
@@ -38,4 +38,4 @@ indent_size = 4
 [*.rs]
 indent_style = space
 indent_size = 4
-max_line_length = 100
+max_line_length = 120

@@ -74,9 +74,7 @@ def test_publish_parses_target_envs_and_selection() -> None:
     )
     args = build_parser().parse_args(["publish", "local", "--all", "--execute"])
     assert (args.envs, args.execute) == ([], True)
-    args = build_parser().parse_args(
-        ["publish", "local", "dev", "--only", "synapse:roost_bot", "--only", "jwt"]
-    )
+    args = build_parser().parse_args(["publish", "local", "dev", "--only", "synapse:roost_bot", "--only", "jwt"])
     assert (args.all, args.only, args.envs) == (False, ["synapse:roost_bot", "jwt"], ["dev"])
 
 
@@ -89,9 +87,7 @@ def test_publish_parses_target_envs_and_selection() -> None:
         (["publish"], "target"),
     ],
 )
-def test_publish_without_exactly_one_selection_or_target_is_a_usage_error(
-    capsys, argv, says
-) -> None:
+def test_publish_without_exactly_one_selection_or_target_is_a_usage_error(capsys, argv, says) -> None:
     with pytest.raises(SystemExit) as exc:
         build_parser().parse_args(argv)
     assert exc.value.code == 2
@@ -139,6 +135,4 @@ def test_undeclared_target_or_env_is_a_usage_error(tmp_path, capsys, command) ->
     with pytest.raises(SystemExit) as exc:
         main(["-C", str(proj), command, "local", "prod", *extra])
     assert exc.value.code == 2
-    assert "unknown environment(s) prod; config.yaml declares: dev, test" in (
-        capsys.readouterr().err
-    )
+    assert "unknown environment(s) prod; config.yaml declares: dev, test" in (capsys.readouterr().err)

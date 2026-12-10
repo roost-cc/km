@@ -360,11 +360,7 @@ class _FolderAdapter(_FakeAdapter):
 
     def list_folders(self, path: str) -> list[dict[str, str]]:
         prefix = "" if path == "/" else path
-        return [
-            {"id": f, "name": f.rsplit("/", 1)[1]}
-            for f in sorted(self.folders)
-            if f.rsplit("/", 1)[0] == prefix
-        ]
+        return [{"id": f, "name": f.rsplit("/", 1)[1]} for f in sorted(self.folders) if f.rsplit("/", 1)[0] == prefix]
 
     def create_folder(self, path: str) -> None:
         self.created.append(path)
@@ -477,8 +473,7 @@ def test_ensure_keeps_the_other_keys_and_comments_of_the_manifest(tmp_path: Path
     manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
     manifest.parent.mkdir(parents=True)
     manifest.write_text(
-        "# the local Infisical\nservice: infisical\nsecrets:\n"
-        "  encryption_key: KEY  # rotated by km infisical\n"
+        "# the local Infisical\nservice: infisical\nsecrets:\n  encryption_key: KEY  # rotated by km infisical\n"
     )
     _ensure_pub(tmp_path, FakeAdmin()).ensure(env="dev", manifests=[], dry_run=False)
     text = manifest.read_text()
@@ -683,9 +678,7 @@ def test_ensure_reuses_an_identity_whose_token_was_lost(tmp_path: Path) -> None:
     admin = FakeAdmin(initialized=True)
     admin.projects["proj-1"] = {"dev"}
     for name, role in (("km", "admin"), ("services", "viewer")):
-        admin.identities[f"id-{name}"] = Identity(
-            id=f"id-{name}", name=name, auth_methods=["token-auth"]
-        )
+        admin.identities[f"id-{name}"] = Identity(id=f"id-{name}", name=name, auth_methods=["token-auth"])
         admin.roles[("proj-1", f"id-{name}")] = [role]
     pub = _ensure_pub(tmp_path, admin, config=_HOST_ONLY)
     pub.ensure(env="dev", manifests=[], dry_run=False)
@@ -710,9 +703,7 @@ def test_ensure_on_a_bootstrapped_instance_without_recorded_credentials_fails(
 
 def test_ensure_on_an_empty_instance_with_old_credentials_fails(tmp_path: Path) -> None:
     """The instance was rebuilt: the recorded tokens belong to the old one."""
-    manifest = credentials_manifest(
-        tmp_path, {"project_id": "proj-1", "token": "km-tok", "services_token": "s"}
-    )
+    manifest = credentials_manifest(tmp_path, {"project_id": "proj-1", "token": "km-tok", "services_token": "s"})
     before = manifest.read_bytes()
     admin = FakeAdmin()
     pub = _ensure_pub(tmp_path, admin, config=_HOST_ONLY)
@@ -822,15 +813,12 @@ def test_provides_names_what_ensure_records_and_leaves_out_the_master_keys(
     pub = InfisicalPublisher(_ENSURE_CONFIG)
     bind(pub, tmp_path)
     assert pub.provides() == {
-        (manifest, f"/secrets/{k}")
-        for k in ("admin_password", "admin_token", "org_id", "project_id", "token")
+        (manifest, f"/secrets/{k}") for k in ("admin_password", "admin_token", "org_id", "project_id", "token")
     } | {(manifest, "/secrets/services_token")}
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_ensure_refuses_a_ref_under_credentials_before_the_instance_changes(
-    tmp_path: Path, dry_run: bool
-) -> None:
+def test_ensure_refuses_a_ref_under_credentials_before_the_instance_changes(tmp_path: Path, dry_run: bool) -> None:
     # Bootstrap would succeed and the write of admin_token be refused:
     # the instance would then hold a credential km never recorded.
     manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
@@ -853,20 +841,15 @@ def test_ensure_refuses_a_ref_under_credentials_before_the_instance_changes(
         ({"secrets": None}, []),
         (
             {"secrets": {"token": {"$ref": "other.yaml#/token"}}},
-            [
-                "`manifests/infisical/t.yaml#/secrets/token` is a reference ($ref: other.yaml#/token)"
-            ],
+            ["`manifests/infisical/t.yaml#/secrets/token` is a reference ($ref: other.yaml#/token)"],
         ),
         (
             {"secrets": {"$ref": "other.yaml#/secrets"}},
-            ["`manifests/infisical/t.yaml#/secrets` is a reference ($ref: other.yaml#/secrets)"]
-            * 10,
+            ["`manifests/infisical/t.yaml#/secrets` is a reference ($ref: other.yaml#/secrets)"] * 10,
         ),
     ],
 )
-def test_destination_problems_name_a_ref_at_or_above_a_key_under_credentials(
-    tmp_path: Path, written, problems
-) -> None:
+def test_destination_problems_name_a_ref_at_or_above_a_key_under_credentials(tmp_path: Path, written, problems) -> None:
     """F-177 D3: km writes each key under the node, and a write never
     follows a `$ref`."""
     manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
@@ -889,9 +872,7 @@ def test_destination_problems_name_a_ref_at_or_above_a_key_under_credentials(
     ],
     ids=["duplicate-key", "duplicate-secret", "duplicate-merge"],
 )
-def test_destination_problems_name_a_manifest_the_write_cannot_load(
-    tmp_path: Path, text: str
-) -> None:
+def test_destination_problems_name_a_manifest_the_write_cannot_load(tmp_path: Path, text: str) -> None:
     """F-178: PyYAML loads a duplicate key and the write's ruamel load
     refuses it, so the check loads the file as the write does."""
     manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
@@ -912,9 +893,7 @@ _OPERATIONS = {"ensure": infisical._ENSURED, "rotate": infisical._ROTATED}
     ("operation", "key"),
     [(op, key) for op in sorted(_OPERATIONS) for key in (*infisical._RECORDED, "new_key")],
 )
-def test_a_write_under_credentials_records_only_its_operations_keys(
-    tmp_path: Path, operation: str, key: str
-) -> None:
+def test_a_write_under_credentials_records_only_its_operations_keys(tmp_path: Path, operation: str, key: str) -> None:
     """Each key an operation records is one that `provides` (ensure's keys)
     or `destination_problems` (every key) covers; any other key is refused
     and nothing is written."""
@@ -972,9 +951,7 @@ def test_admin_login_names_each_missing_piece(tmp_path: Path, config, state, mis
     assert admin.user_tokens == set()
 
 
-def test_reissue_tokens_records_each_token_right_after_it_is_minted(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_reissue_tokens_records_each_token_right_after_it_is_minted(tmp_path: Path, monkeypatch) -> None:
     manifest = credentials_manifest(tmp_path)
     admin = FakeAdmin()
     pub = _ensure_pub(tmp_path, admin)

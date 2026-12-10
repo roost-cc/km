@@ -10,9 +10,7 @@ from km.producers.contract import ManifestEntry, ProduceContext
 
 
 def _entry(name: str) -> ManifestEntry:
-    return ManifestEntry(
-        name=name, format="base64-32", group_name="g", manifest_path=Path("/m.yaml")
-    )
+    return ManifestEntry(name=name, format="base64-32", group_name="g", manifest_path=Path("/m.yaml"))
 
 
 def _ctx() -> ProduceContext:

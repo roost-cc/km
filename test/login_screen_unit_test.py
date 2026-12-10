@@ -124,19 +124,10 @@ def _resize(last: int) -> bytes:
     """The bytes a resize writes before the menu rows: scroll the output up
     over the full screen (index once per menu row, then back up), set the
     region, and erase the old menu rows below the cursor."""
-    return (
-        b"\x1b7\x1b[r\x1b8"
-        + b"\x1bD" * 5
-        + b"\x1b[5A"
-        + b"\x1b7"
-        + f"\x1b[1;{last}r".encode()
-        + b"\x1b8\x1b[J"
-    )
+    return b"\x1b7\x1b[r\x1b8" + b"\x1bD" * 5 + b"\x1b[5A" + b"\x1b7" + f"\x1b[1;{last}r".encode() + b"\x1b8\x1b[J"
 
 
-@pytest.mark.parametrize(
-    ("columns", "lines", "last"), [(80, 30, 25), (60, 12, 7)], ids=["more-rows", "fewer-rows"]
-)
+@pytest.mark.parametrize(("columns", "lines", "last"), [(80, 30, 25), (60, 12, 7)], ids=["more-rows", "fewer-rows"])
 def test_resize_sets_the_region_and_redraws(screen, columns: int, lines: int, last: int) -> None:
     screen.open()
     screen.status("username copied")
@@ -151,13 +142,9 @@ def _drawn_rows(data: bytes) -> list[int]:
     return [int(row) for row in re.findall(rb"\x1b\[(\d+);1H", data)]
 
 
-@pytest.mark.parametrize(
-    ("lines", "shown"), [(8, 5), (7, 5), (6, 4), (4, 2), (3, 1), (2, 0), (1, 0)]
-)
+@pytest.mark.parametrize(("lines", "shown"), [(8, 5), (7, 5), (6, 4), (4, 2), (3, 1), (2, 0), (1, 0)])
 @pytest.mark.parametrize("redraw", ["resize", "set_menu"])
-def test_resize_below_minimum_keeps_menu_accessible(
-    screen, lines: int, shown: int, redraw: str
-) -> None:
+def test_resize_below_minimum_keeps_menu_accessible(screen, lines: int, shown: int, redraw: str) -> None:
     """After a resize to any size, the region is one a terminal takes
     (2 rows or more, or the full screen) and every menu row drawn is on
     the screen, with the status line on the bottom row."""

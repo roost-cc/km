@@ -111,9 +111,7 @@ def test_writers_accept_valid_long_basenames(
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []
 
 
-@pytest.mark.parametrize(
-    "name", ["f.yaml", "a" * 135 + ".yaml", "a" * 250 + ".yaml", "é" * 125 + ".yaml"]
-)
+@pytest.mark.parametrize("name", ["f.yaml", "a" * 135 + ".yaml", "a" * 250 + ".yaml", "é" * 125 + ".yaml"])
 @pytest.mark.parametrize("name_max", [143, 255, None])
 def test_stage_name_fits_destination_name_limit(name: str, name_max: int | None) -> None:
     """None is the remote stage's case: the limit is unknown, the name fits."""
@@ -126,9 +124,7 @@ def test_stage_name_fits_destination_name_limit(name: str, name_max: int | None)
     assert staged != fileio.stage_name(name, name_max)
 
 
-def test_stage_beside_closes_fd_when_fdopen_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_stage_beside_closes_fd_when_fdopen_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[int] = []
 
     def fdopen(fd: int, *_a, **_k):
@@ -214,9 +210,7 @@ def test_stage_beside_keeps_primary_error_when_close_fails(
 
 
 @pytest.mark.parametrize("fails", ["flock", "body"])
-def test_locked_keeps_flock_error_when_close_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
-) -> None:
+def test_locked_keeps_flock_error_when_close_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str) -> None:
     def flock(*_a, **_k) -> None:
         raise OSError("flock failed")
 

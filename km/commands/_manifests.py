@@ -82,9 +82,7 @@ def secrets_errors(parsed: Mapping[str, Any]) -> list[str]:
     if not isinstance(raw, Mapping):
         return ["`secrets:` must be a mapping"]
     return [
-        f"secrets['{k}']: value must be a scalar (got {type(v).__name__})"
-        for k, v in raw.items()
-        if not is_scalar(v)
+        f"secrets['{k}']: value must be a scalar (got {type(v).__name__})" for k, v in raw.items() if not is_scalar(v)
     ]
 
 

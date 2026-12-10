@@ -42,9 +42,7 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _remote_pub(repo: Path, remote: Path, **extra) -> TemplateFilePublisher:
-    pub = TemplateFilePublisher(
-        {"transport": ["sh", str(FAKE_TRANSPORT)], "remote_dir": str(remote), **extra}
-    )
+    pub = TemplateFilePublisher({"transport": ["sh", str(FAKE_TRANSPORT)], "remote_dir": str(remote), **extra})
     pub.templates_root = (repo / "templates").resolve()
     return pub
 
@@ -58,9 +56,7 @@ def _publish(pub: TemplateFilePublisher, secrets: dict, section: list, dry_run: 
 
 
 def _collect(pub: TemplateFilePublisher, secrets: dict, section: list) -> list[str]:
-    result = pub.collect(
-        env="dev", manifests=[ManifestRef(slug="m", secrets=secrets, section=section)]
-    )
+    result = pub.collect(env="dev", manifests=[ManifestRef(slug="m", secrets=secrets, section=section)])
     return [e.state for e in result.entries]
 
 
@@ -101,9 +97,7 @@ def test_bad_configuration_is_an_error(config: dict, message: str) -> None:
 # --- publish through the transport ---
 
 
-def test_publish_writes_through_the_transport_and_nothing_locally(
-    repo: Path, tmp_path: Path, log: Path
-) -> None:
+def test_publish_writes_through_the_transport_and_nothing_locally(repo: Path, tmp_path: Path, log: Path) -> None:
     remote = tmp_path / "remote"
     pub = _remote_pub(repo, remote)
     before = _tree(repo)
@@ -280,21 +274,14 @@ def test_parallel_publishes_use_independent_stages(
         assert (local / "svc" / "a.dev.env").read_text() in ("A=A\n", "A=B\n")
     if writer == "template_file_remote":
         assert (remote / "svc" / "a.dev.env").read_text() in ("A=A\n", "A=B\n")
-        stages = {
-            word
-            for line in log.read_text().splitlines()
-            for word in line.split()
-            if word.endswith(".tmp")
-        }
+        stages = {word for line in log.read_text().splitlines() for word in line.split() if word.endswith(".tmp")}
         assert len(stages) == 2, stages
         assert not list(remote.rglob("*.tmp"))
     assert not list(local.rglob("*.tmp"))
 
 
 @pytest.mark.parametrize("out", ["/etc/a.{env}.env", "../a.{env}.env"])
-def test_remote_destination_rejects_an_output_outside_remote_dir(
-    repo: Path, tmp_path: Path, out: str
-) -> None:
+def test_remote_destination_rejects_an_output_outside_remote_dir(repo: Path, tmp_path: Path, out: str) -> None:
     pub = _remote_pub(repo, tmp_path / "remote")
     errs = pub.validate(slug="m", section=_section(out=out))
     assert any("destination's root" in e for e in errs)

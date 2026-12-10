@@ -268,20 +268,14 @@ def run_login_menu(
         key_label = None
         if security_key is not None:
             key_label = "use security key" if has_passkey else "register security key"
-        return _menu_lines(
-            label, fields, exit_label, command_runs=command_runs, key_label=key_label
-        )
+        return _menu_lines(label, fields, exit_label, command_runs=command_runs, key_label=key_label)
 
     def show_menu() -> None:
         """Plain mode: print the menu, one line on stderr each."""
         for line in menu_lines(command_runs):
             say_line(line)
 
-    region = (
-        run_command
-        and stderr_isatty()
-        and login_screen.fits(menu_lines(command_runs=True), terminal_size())
-    )
+    region = run_command and stderr_isatty() and login_screen.fits(menu_lines(command_runs=True), terminal_size())
 
     command = None
     screen = None

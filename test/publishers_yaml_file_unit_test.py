@@ -202,9 +202,7 @@ def test_publish_sets_the_node_a_filter_selects(files: Path) -> None:
     out = (files / "config.yaml").read_text()
     assert "password: 'new_admin'" in out
     assert "- publisher: template_file   # renders the env files" in out
-    assert _collect(_pub(files), secrets={"admin": "new_admin"}, section=section) == {
-        "admin": "same"
-    }
+    assert _collect(_pub(files), secrets={"admin": "new_admin"}, section=section) == {"admin": "same"}
 
 
 def test_publish_writes_only_the_selected_names(files: Path) -> None:
@@ -285,9 +283,7 @@ def _bound(pub: YamlFilePublisher, *other_keys: str) -> YamlFilePublisher:
 def test_a_key_another_destination_names_is_skipped(files: Path) -> None:
     """postgresql-admin writes `config:` through the km target; local's
     yaml_file destination (homeserver, appservice) leaves it alone."""
-    pub = YamlFilePublisher(
-        {"files": {"homeserver": str(files / "synapse" / "homeserver.{env}.yaml")}}
-    )
+    pub = YamlFilePublisher({"files": {"homeserver": str(files / "synapse" / "homeserver.{env}.yaml")}})
     _bound(pub, "config")
     section = {"dev": {"admin": FILTER, "db_password": "homeserver:$.database.args.password"}}
     secrets = {"admin": "new_admin", "db_password": "new_db"}
@@ -325,9 +321,7 @@ def test_a_failed_write_leaves_the_file_whole(files: Path, monkeypatch, capsys) 
         raise OSError("disk full")
 
     monkeypatch.setattr(yaml_file_mod, "_dump", _dump_then_fail)
-    with pytest.raises(
-        RuntimeError, match=r"nothing written: \S+/homeserver\.dev\.yaml: OSError: disk full"
-    ):
+    with pytest.raises(RuntimeError, match=r"nothing written: \S+/homeserver\.dev\.yaml: OSError: disk full"):
         _publish(_pub(files), names={"macaroon_secret"})
     assert (files / "synapse" / "homeserver.dev.yaml").read_text() == HOMESERVER_YAML
     assert sorted(p.name for p in (files / "synapse").iterdir()) == [
@@ -433,9 +427,7 @@ def _publish_to(pub: YamlFilePublisher, section: dict, secrets: dict, slug: str 
     return pub.publish(slug=slug, env="dev", secrets=secrets, section=section, dry_run=False)
 
 
-def test_publish_is_atomic_across_all_files_and_manifest_calls(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
+def test_publish_is_atomic_across_all_files_and_manifest_calls(tmp_path: Path, monkeypatch, capsys) -> None:
     from km.publishers import yaml_file as yaml_file_mod
 
     both = {"dev": {"first": "one:$.value", "second": "two:$.value"}}
@@ -472,17 +464,13 @@ def test_publish_is_atomic_across_all_files_and_manifest_calls(
         return real_replace(src, dst)
 
     monkeypatch.setattr(yaml_file_mod.os, "replace", fail_second)
-    with pytest.raises(
-        RuntimeError, match=r"nothing written \(originals put back\): OSError: injected"
-    ):
+    with pytest.raises(RuntimeError, match=r"nothing written \(originals put back\): OSError: injected"):
         pub.apply(env="dev", dry_run=False)
     assert (one.read_text(), two.read_text()) == ("value: old-one\n", "value: old-two\n")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["one.yaml", "two.yaml"]
 
 
-def test_a_target_file_that_does_not_parse_drops_the_earlier_manifest_update(
-    tmp_path: Path, capsys
-) -> None:
+def test_a_target_file_that_does_not_parse_drops_the_earlier_manifest_update(tmp_path: Path, capsys) -> None:
     pub, one, two = _two_files(tmp_path)
     two.write_text(SHAPES["unclosed quote"][0])
     assert _publish_to(pub, {"dev": {"first": "one:$.value"}}, {"first": "new-one"}).failed == 0
@@ -540,9 +528,7 @@ _UNREADABLE = {
 
 
 @pytest.mark.parametrize("raw", _UNREADABLE.values(), ids=_UNREADABLE.keys())
-def test_a_target_file_that_does_not_parse_is_named_in_apply_and_collect_errors(
-    tmp_path: Path, raw: bytes
-) -> None:
+def test_a_target_file_that_does_not_parse_is_named_in_apply_and_collect_errors(tmp_path: Path, raw: bytes) -> None:
     both = {"dev": {"first": "one:$.value", "second": "two:$.value"}}
     pub, one, two = _two_files(tmp_path)
     _publish_to(pub, both, {"first": "new-one", "second": "new-two"})
@@ -574,9 +560,7 @@ def test_a_target_file_that_stops_parsing_before_apply_writes_nothing(tmp_path: 
     assert sorted(p.name for p in tmp_path.iterdir()) == ["one.yaml", "two.yaml"]
 
 
-def test_yaml_publish_preserves_special_mode_on_commit_and_rollback(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_yaml_publish_preserves_special_mode_on_commit_and_rollback(tmp_path: Path, monkeypatch) -> None:
     import stat
 
     from km.publishers import yaml_file as yaml_file_mod
@@ -835,9 +819,7 @@ def _atomic_project(tmp_path: Path, bad_address: str) -> tuple[Path, Path, Path]
             "broken": "a: [unclosed\n",
         },
         {
-            "a": "service: a\nsecrets:\n  a: new\n  a2: new\n"
-            + _GROUP
-            + "        - name: a\n        - name: a2\n",
+            "a": "service: a\nsecrets:\n  a: new\n  a2: new\n" + _GROUP + "        - name: a\n        - name: a2\n",
             "b": "service: b\nsecrets:\n  b: new\n" + _GROUP + "        - name: b\n",
         },
         {"a": {"dev": {"a": "s:$.a", "a2": "t:$.a"}}, "b": {"dev": {"b": bad_address}}},
@@ -898,9 +880,7 @@ def _one_secret_project(tmp_path: Path, target_text: str, value: str = "new"):
 
 
 @pytest.mark.parametrize("shape", FAILURES)
-def test_publish_to_a_target_file_that_does_not_parse_prints_no_secret(
-    tmp_path: Path, shape: str, capsys
-) -> None:
+def test_publish_to_a_target_file_that_does_not_parse_prints_no_secret(tmp_path: Path, shape: str, capsys) -> None:
     text, ending = text_and_ending(shape)
     proj, out, marker = _one_secret_project(tmp_path, text)
 
@@ -914,9 +894,7 @@ def test_publish_to_a_target_file_that_does_not_parse_prints_no_secret(
     assert not marker.exists()
 
 
-def test_publish_of_a_value_utf_8_cannot_encode_prints_only_the_codec_reason(
-    tmp_path: Path, capsys
-) -> None:
+def test_publish_of_a_value_utf_8_cannot_encode_prints_only_the_codec_reason(tmp_path: Path, capsys) -> None:
     """``_commit`` wraps the codec error a lone surrogate raises; the
     wrapper's text gives the reason, not the character or its position.
     The node is a literal block: ruamel keeps its style and emits the
@@ -951,9 +929,7 @@ def test_collect_reports_a_missing_file_or_node_as_manifest_only(files: Path) ->
     pub = _pub(files)
     _publish(pub)
     (files / "synapse" / "roost-bot.dev.yaml").unlink()
-    (files / "synapse" / "homeserver.dev.yaml").write_text(
-        "registration_shared_secret: new_shared\n"
-    )
+    (files / "synapse" / "homeserver.dev.yaml").write_text("registration_shared_secret: new_shared\n")
     assert _collect(pub) == {
         "registration_shared_secret": "same",
         "macaroon_secret": "manifest_only",
@@ -979,16 +955,12 @@ def test_publish_reads_a_ref_in_secrets_and_in_a_mapping_file_as_plain_data(
     """F-177 D3: a `$ref` in a manifest's `secrets:` or in a mapping file's
     entry reaches the publisher as the plain data it names."""
     (tmp_path / "proj").mkdir()
-    (tmp_path / "proj" / "shared.yaml").write_text(
-        "a: from-shared\nyaml_file:\n  dev:\n    a: s:$.a\n    b: s:$.b\n"
-    )
+    (tmp_path / "proj" / "shared.yaml").write_text("a: from-shared\nyaml_file:\n  dev:\n    a: s:$.a\n    b: s:$.b\n")
     proj, out, _marker = _project(
         tmp_path,
         {"s": "a: old\nb: old\n"},
         {
-            "a": "service: a\nsecrets:\n  a: {$ref: '../shared.yaml#/a'}\n  b: own\n"
-            + _GROUP
-            + "        - name: b\n",
+            "a": "service: a\nsecrets:\n  a: {$ref: '../shared.yaml#/a'}\n  b: own\n" + _GROUP + "        - name: b\n",
         },
         {"a": {"$ref": "../shared.yaml#/yaml_file"}},
     )

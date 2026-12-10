@@ -60,9 +60,7 @@ def test_segment_keeps_one_segment() -> None:
 
 
 def test_call_returns_result(httpx_mock: HTTPXMock) -> None:
-    httpx_mock.add_response(
-        method="POST", url=URL, json={"success": True, "errors": [], "result": {"id": "n"}}
-    )
+    httpx_mock.add_response(method="POST", url=URL, json={"success": True, "errors": [], "result": {"id": "n"}})
     client = _client()
     assert _call(client, json={"name": "x"}) == {"id": "n"}
     (req,) = httpx_mock.get_requests()
@@ -133,9 +131,7 @@ def test_call_transport_error(httpx_mock: HTTPXMock) -> None:
     ],
     ids=["http-error", "success-false", "not-json"],
 )
-def test_call_a_reply_that_is_not_a_success_is_a_reply_error(
-    httpx_mock: HTTPXMock, reply: dict
-) -> None:
+def test_call_a_reply_that_is_not_a_success_is_a_reply_error(httpx_mock: HTTPXMock, reply: dict) -> None:
     httpx_mock.add_response(method="POST", url=URL, **reply)
     with pytest.raises(cloudflare.ReplyError, match=r"^POST lbl: HTTP \d+: "):
         _call(_client())

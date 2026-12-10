@@ -202,9 +202,7 @@ class Framer:
             new_cid = cid
             if self._partial is not None and self._partial.cid == cid:
                 self._partial = None
-        reply = nonce + struct.pack(
-            ">IB3BB", new_cid, _PROTOCOL_VERSION, *_DEVICE_VERSION, _CAPABILITIES
-        )
+        reply = nonce + struct.pack(">IB3BB", new_cid, _PROTOCOL_VERSION, *_DEVICE_VERSION, _CAPABILITIES)
         self.send(cid, CTAPHID.INIT, reply)
         if cid == self._active and not self._reset:
             self._reset = True

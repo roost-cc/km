@@ -86,9 +86,7 @@ def group_secrets(group: Mapping[str, Any]) -> list[tuple[str, Any]]:
     return out
 
 
-def group_entries(
-    group: Mapping[str, Any], *, group_name: str, manifest_path: Path
-) -> list[ManifestEntry]:
+def group_entries(group: Mapping[str, Any], *, group_name: str, manifest_path: Path) -> list[ManifestEntry]:
     """The :class:`ManifestEntry` of each secret of :func:`group_secrets`
     (F-207 D6)."""
     return [
@@ -202,7 +200,5 @@ class Producer(ABC):
         return []
 
     @abstractmethod
-    def produce(
-        self, entries: list[ManifestEntry], ctx: ProduceContext
-    ) -> ProduceResult | list[Secret]:
+    def produce(self, entries: list[ManifestEntry], ctx: ProduceContext) -> ProduceResult | list[Secret]:
         """Mint fresh values for ``entries``."""

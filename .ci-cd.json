@@ -1,0 +1,43 @@
+{
+  "version": 2,
+  "project": { "name": "km" },
+  "targets": { "local": {} },
+  "platforms": ["linux/amd64"],
+  "promotion": "pre-push-gate",
+  "quarantine": "ci/quarantine.json",
+  "stages": {
+    "setup": {
+      "required_tools": ["uv"],
+      "commands": ["uv sync --frozen"],
+      "lockfiles": ["uv.lock"]
+    },
+    "lint": {
+      "required_tools": ["uv"],
+      "commands": ["uv run ruff check", "uv run ruff format --check"]
+    },
+    "typecheck": {
+      "skip": "km has no type checker"
+    },
+    "unit": {
+      "required_tools": ["uv"],
+      "commands": [
+        "mkdir -p reports",
+        "uv run pytest -m 'not integration' --junitxml=reports/unit.xml --cov --cov-report=term --cov-report=lcov:reports/unit.lcov"
+      ],
+      "reports": { "junit": "reports/unit.xml", "coverage": "reports/unit.lcov" }
+    },
+    "integration": {
+      "required_tools": ["uv", "docker"],
+      "commands": [
+        "mkdir -p reports",
+        "uv run pytest -m integration --junitxml=reports/integration.xml --cov --cov-report=term --cov-report=lcov:reports/integration.lcov"
+      ],
+      "reports": { "junit": "reports/integration.xml", "coverage": "reports/integration.lcov" }
+    },
+    "e2e": {
+      "skip": "km has no end-to-end tests"
+    },
+    "coverage": { "changed_lines": 70, "floor": 88, "exclude": [".venv/**"] },
+    "vulns": { "fail_on": "high" }
+  }
+}

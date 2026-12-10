@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# shared-config `file-hygiene` hook: generic file checks (trailing whitespace,
-# end-of-file, merge-conflict markers, YAML/JSON validity, large files).
+# shared-config `file-hygiene` and `large-files` hooks. `file-hygiene`: generic
+# file checks (trailing whitespace, end-of-file, merge-conflict markers,
+# YAML/JSON validity). `large-files` (--size-only): new or newly large files.
 # Requires python3 with PyYAML on PATH (see README "Prerequisites").
 set -euo pipefail
 

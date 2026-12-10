@@ -150,8 +150,7 @@ def new(args: argparse.Namespace) -> int:
     path = slug_path(cfg.project_dir / cfg.directories.manifests, args.slug)
     if path is None:
         return _error(
-            f"`{args.slug}` is not a slug: `/`-separated segments, none empty or "
-            "starting with `.`, and no `\\`"
+            f"`{args.slug}` is not a slug: `/`-separated segments, none empty or starting with `.`, and no `\\`"
         )
     try:
         # The loader's containment check: a manifest path that leaves the

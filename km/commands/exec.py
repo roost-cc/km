@@ -23,10 +23,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "exec",
         usage="%(prog)s [-h] --env NAME=SECRET [--env NAME=SECRET ...] slug -- COMMAND [ARG ...]",
-        help=(
-            "run COMMAND with secrets of manifest <slug> in its environment; "
-            "km exits with the command's exit code"
-        ),
+        help=("run COMMAND with secrets of manifest <slug> in its environment; km exits with the command's exit code"),
     )
     p.add_argument(
         "slug",

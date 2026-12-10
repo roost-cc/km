@@ -16,9 +16,7 @@ def test_open_url_launches_xdg_open(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == [["xdg-open", "https://example.test/login"]]
 
 
-def test_open_url_without_xdg_open_warns_and_returns_false(
-    monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:
+def test_open_url_without_xdg_open_warns_and_returns_false(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     def missing(argv, **kw):
         raise FileNotFoundError("xdg-open")
 

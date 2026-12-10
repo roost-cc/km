@@ -43,9 +43,7 @@ def _config() -> dict:
 def publisher(tmp_path: Path):
     pub = InfisicalPublisher(_config())
     # The instance's credentials, under the destination's `credentials:` node.
-    credentials_manifest(
-        tmp_path, {"project_id": PROJECT_ID, "token": os.environ["INFISICAL_TEST_TOKEN"]}
-    )
+    credentials_manifest(tmp_path, {"project_id": PROJECT_ID, "token": os.environ["INFISICAL_TEST_TOKEN"]})
     bind(pub, tmp_path)
     yield pub
     # Best-effort cleanup: drop everything we wrote at TEST_PATH.

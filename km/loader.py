@@ -54,8 +54,7 @@ def _find_subclass[T: (Producer, Publisher)](module, base: type[T]) -> type[T]:
     if len(candidates) > 1:
         names = ", ".join(sorted(c.__name__ for c in candidates))
         raise RuntimeError(
-            f"{module.__name__}: multiple {base.__name__} subclasses ({names}); "
-            "each module must define exactly one"
+            f"{module.__name__}: multiple {base.__name__} subclasses ({names}); each module must define exactly one"
         )
     return candidates[0]
 
@@ -87,10 +86,7 @@ def _resolve_class[T: (Producer, Publisher)](
     elif builtin_path.is_file():
         module = importlib.import_module(f"km.{builtin_subdir}.{stem}")
     else:
-        raise RuntimeError(
-            f"no {base.__name__.lower()} {name!r} found "
-            f"(looked in {project_path} and {builtin_path})"
-        )
+        raise RuntimeError(f"no {base.__name__.lower()} {name!r} found (looked in {project_path} and {builtin_path})")
 
     cls = _find_subclass(module, base)
     _class_cache[cache_key] = cls

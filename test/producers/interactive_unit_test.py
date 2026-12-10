@@ -148,9 +148,7 @@ def test_login_menu_runs_when_url_present(tmp_path: Path, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("security_key", [Mock(), None], ids=["set", "unset"])
-def test_the_menu_gets_the_context_s_security_key(
-    tmp_path: Path, monkeypatch, security_key
-) -> None:
+def test_the_menu_gets_the_context_s_security_key(tmp_path: Path, monkeypatch, security_key) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text("service: acme\n")
     given: list = []
@@ -226,9 +224,7 @@ def test_login_menu_never_prints_a_value_that_failed_to_copy(
         (NotATTY("stdin is not a terminal"), "needs an interactive terminal"),
     ],
 )
-def test_login_menu_abort_or_no_tty_aborts_group(
-    tmp_path: Path, monkeypatch, menu_outcome, message: str
-) -> None:
+def test_login_menu_abort_or_no_tty_aborts_group(tmp_path: Path, monkeypatch, menu_outcome, message: str) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text("service: acme\n")
 
@@ -257,9 +253,7 @@ def test_print_runbook_resolves_via_project_dir(
     (project / "config.yaml").write_text("schema: 2\n")
     runbooks = project / "runbooks"
     runbooks.mkdir()
-    (runbooks / "rotate-vendor-api-key.md").write_text(
-        "## Per-cred sections\n\n### twilio\n\nDo the twilio dance.\n"
-    )
+    (runbooks / "rotate-vendor-api-key.md").write_text("## Per-cred sections\n\n### twilio\n\nDo the twilio dance.\n")
     manifest = project / "vendors" / "twilio.yaml"
     manifest.write_text("service: twilio\n")
 
@@ -281,9 +275,7 @@ def test_print_runbook_resolves_via_project_dir(
     assert "runbook section #twilio" in out
 
 
-def test_print_runbook_warns_when_missing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_print_runbook_warns_when_missing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     manifest = tmp_path / "x.yaml"
     manifest.write_text("service: x\n")
     interactive_producer._print_runbook(manifest, "runbooks/nope.md")

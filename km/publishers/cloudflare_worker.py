@@ -88,8 +88,7 @@ def _secret_names(worker: str, result: Any) -> set[str]:
     """The secret names in a GET ``result``; RuntimeError unless it is a
     list of mappings, each with a non-empty string ``name``."""
     if not isinstance(result, list) or not all(
-        isinstance(item, Mapping) and isinstance(item.get("name"), str) and item["name"]
-        for item in result
+        isinstance(item, Mapping) and isinstance(item.get("name"), str) and item["name"] for item in result
     ):
         raise RuntimeError(f"GET {worker}: result is not a list of named secrets")
     return {item["name"] for item in result}
@@ -189,21 +188,13 @@ class CloudflareWorkerPublisher(Publisher):
             seen: dict[str, str] = {}
             for local_name, addr in body.items():
                 if not isinstance(local_name, str) or not local_name:
-                    errors.append(
-                        f"{here} key must be a non-empty local secret name (got {local_name!r})"
-                    )
+                    errors.append(f"{here} key must be a non-empty local secret name (got {local_name!r})")
                     continue
                 if _split_address(addr) is None:
-                    errors.append(
-                        f"{here}[{local_name!r}]: address must be `<worker>/<VARIABLE>` "
-                        f"(got {addr!r})"
-                    )
+                    errors.append(f"{here}[{local_name!r}]: address must be `<worker>/<VARIABLE>` (got {addr!r})")
                     continue
                 if addr in seen:
-                    errors.append(
-                        f"{here}[{local_name!r}]: address {addr!r} is also the address of "
-                        f"{seen[addr]!r}"
-                    )
+                    errors.append(f"{here}[{local_name!r}]: address {addr!r} is also the address of {seen[addr]!r}")
                 else:
                     seen[addr] = local_name
                 if secrets and local_name not in secrets:
@@ -245,8 +236,7 @@ class CloudflareWorkerPublisher(Publisher):
             value = secrets.get(local_name)
             if local_name not in secrets:
                 sys.stderr.write(
-                    f"  {slug}: cloudflare_worker entry for {local_name!r} "
-                    "has no matching secret; skipped\n"
+                    f"  {slug}: cloudflare_worker entry for {local_name!r} has no matching secret; skipped\n"
                 )
                 skipped += 1
                 continue
@@ -268,9 +258,7 @@ class CloudflareWorkerPublisher(Publisher):
                 self._call("PUT", worker, {"name": var, "text": str(value), "type": "secret_text"})
                 ok += 1
             except RuntimeError as err:
-                sys.stderr.write(
-                    f"  ERROR cloudflare_worker {address} (env={env}): {describe_error(err)}\n"
-                )
+                sys.stderr.write(f"  ERROR cloudflare_worker {address} (env={env}): {describe_error(err)}\n")
                 failed += 1
         return PublishResult(written=ok, skipped=skipped, failed=failed)
 

@@ -193,12 +193,8 @@ def _resolve_login(file: refs.File, skip: Iterable[str] = ()) -> tuple[list[str]
     if login.get("passkey") is not None:
         errors.extend(e + _through(written, "passkey") for e in _passkey_errors(login["passkey"]))
     command = login.get("command")
-    if command is not None and not (
-        isinstance(command, list) and command and all(isinstance(a, str) for a in command)
-    ):
-        errors.append(
-            "`login.command` must be a non-empty list of strings" + _through(written, "command")
-        )
+    if command is not None and not (isinstance(command, list) and command and all(isinstance(a, str) for a in command)):
+        errors.append("`login.command` must be a non-empty list of strings" + _through(written, "command"))
     if (login.get("url") is None) == (command is None):
         errors.append("`login:` needs exactly one of `url` and `command`")
     return errors, login
@@ -214,10 +210,7 @@ def _passkey_errors(passkey: Any) -> list[str]:
         errors.append(f"`login.passkey` is missing {', '.join(missing)}")
     unknown = sorted(str(k) for k in passkey if k not in PASSKEY_KEYS)
     if unknown:
-        errors.append(
-            f"`login.passkey` has unknown key(s) {', '.join(unknown)} "
-            f"(allowed: {', '.join(PASSKEY_KEYS)})"
-        )
+        errors.append(f"`login.passkey` has unknown key(s) {', '.join(unknown)} (allowed: {', '.join(PASSKEY_KEYS)})")
     errors.extend(
         f"`login.passkey.{k}` must be a non-empty string"
         for k in PASSKEY_KEYS
@@ -310,9 +303,7 @@ def write_secrets(
         dirs |= found
 
 
-def check_write_secrets(
-    loader: refs.Loader, manifest_path: Path, group_name: str, names: Iterable[str]
-) -> None:
+def check_write_secrets(loader: refs.Loader, manifest_path: Path, group_name: str, names: Iterable[str]) -> None:
     """Raise when :func:`write_secrets` would refuse now to set a new
     secret, each secret of ``names`` or the group's ``last_rotated``: a
     :class:`km.refs.RefError` for a ``$ref`` at one of those nodes or on
@@ -361,25 +352,18 @@ def _login_secret_refs(file: refs.File, remove: set[str]) -> list[str]:
     return named
 
 
-def _check_secrets_write(
-    manifest_path: Path, file: refs.File, data: Any, group_name: str, remove: set[str]
-) -> None:
+def _check_secrets_write(manifest_path: Path, file: refs.File, data: Any, group_name: str, remove: set[str]) -> None:
     """:func:`write_secrets`' refusals, on the manifest as written (an
     empty file is an empty mapping, so it has no `rotation:`). The login
     is read under the write's lock, so it is the one being changed."""
     named = _login_secret_refs(file, remove) if remove and "login" in data else []
     if named:
-        raise ValueError(
-            f"manifest {manifest_path}: cannot remove the secret named by {' and '.join(named)}"
-        )
+        raise ValueError(f"manifest {manifest_path}: cannot remove the secret named by {' and '.join(named)}")
     rotation = data.get("rotation")
     if rotation is None:
-        raise ValueError(
-            f"manifest {manifest_path}: missing `rotation:` block; cannot record last_rotated"
-        )
+        raise ValueError(f"manifest {manifest_path}: missing `rotation:` block; cannot record last_rotated")
     groups = rotation.get("groups")
     if groups is None or group_name not in groups:
         raise ValueError(
-            f"manifest {manifest_path}: rotation.groups[{group_name!r}] "
-            "is missing; cannot record last_rotated"
+            f"manifest {manifest_path}: rotation.groups[{group_name!r}] is missing; cannot record last_rotated"
         )

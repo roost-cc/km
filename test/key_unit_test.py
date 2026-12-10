@@ -101,9 +101,7 @@ class _Run:
     """`km key` (or ``run``, called with ``open_device`` and ``keys``)
     running in a thread on an in-memory device."""
 
-    def __init__(
-        self, args: argparse.Namespace | None, keys: _Keys, run: Callable[..., int] | None = None
-    ) -> None:
+    def __init__(self, args: argparse.Namespace | None, keys: _Keys, run: Callable[..., int] | None = None) -> None:
         self.pipe = pair.Pipe()
         self.status: list[int] = []
         device = contextlib.nullcontext(pair.DeviceTransport(self.pipe))
@@ -132,9 +130,7 @@ def _register(client, **kwargs):
     )
 
 
-def test_register_stores_the_passkey_and_keeps_the_rest_of_the_manifest(
-    config: LoadedConfig, capsys
-) -> None:
+def test_register_stores_the_passkey_and_keeps_the_rest_of_the_manifest(config: LoadedConfig, capsys) -> None:
     path = _manifest(config, f"# the site's login\nservice: site\nlogin:\n  url: https://{SITE}/\n")
     keys = _Keys(" ")
     with _Run(_args(), keys) as run:
@@ -152,9 +148,7 @@ def test_register_stores_the_passkey_and_keeps_the_rest_of_the_manifest(
     assert yaml.safe_load(path.read_text())["login"]["passkey"]["private_key"] not in err
 
 
-def test_register_replaces_the_stored_passkey_and_says_for_which_site(
-    config: LoadedConfig, capsys
-) -> None:
+def test_register_replaces_the_stored_passkey_and_says_for_which_site(config: LoadedConfig, capsys) -> None:
     old = _passkey("old.example")
     path = _manifest(config, _with_passkey(old))
     with _Run(_args(), _Keys("y")) as run:
@@ -164,12 +158,9 @@ def test_register_replaces_the_stored_passkey_and_says_for_which_site(
     assert new["rp_id"] == SITE and new != old.to_login()
     err = capsys.readouterr().err
     assert (
-        f"{SITE}: register a new passkey, replacing the stored passkey for old.example; "
-        "approve? [space/y]\n"
+        f"{SITE}: register a new passkey, replacing the stored passkey for old.example; approve? [space/y]\n"
     ) in err
-    assert err.endswith(
-        f"site: stored a new passkey for {SITE}, replacing the stored passkey for old.example\n"
-    )
+    assert err.endswith(f"site: stored a new passkey for {SITE}, replacing the stored passkey for old.example\n")
 
 
 def test_a_ref_login_refuses_a_register_before_asking(config: LoadedConfig, capsys) -> None:
@@ -264,9 +255,7 @@ def test_exchange_says_each_line_through_say(config: LoadedConfig, capsys) -> No
     assert capsys.readouterr().err == ""
 
 
-def test_exchange_without_register_refuses_a_register_before_asking(
-    config: LoadedConfig, capsys
-) -> None:
+def test_exchange_without_register_refuses_a_register_before_asking(config: LoadedConfig, capsys) -> None:
     path = _manifest(config, _INLINE_LOGIN)
     lines: list[str] = []
     keys = _Keys(" ")
@@ -303,17 +292,13 @@ def test_any_other_key_denies(config: LoadedConfig, capsys, key: str) -> None:
     assert err_text.endswith("approve? [space/y]\nsite: denied\n")
 
 
-def test_no_answer_within_the_timeout_gets_user_action_timeout(
-    config: LoadedConfig, capsys
-) -> None:
+def test_no_answer_within_the_timeout_gets_user_action_timeout(config: LoadedConfig, capsys) -> None:
     _manifest(config, _with_passkey(_passkey()))
     with _Run(_args(timeout=1), _Keys()) as run, pytest.raises(CtapError) as err:
         pair.ctap2(run.pipe).get_assertion(SITE, CLIENT_DATA_HASH)
     assert err.value.code == ERR.USER_ACTION_TIMEOUT
     assert run.status == [1]
-    assert capsys.readouterr().err.endswith(
-        "approve? [space/y]\nsite: timed out waiting for approval\n"
-    )
+    assert capsys.readouterr().err.endswith("approve? [space/y]\nsite: timed out waiting for approval\n")
 
 
 def test_a_browser_cancel_ends_the_wait(config: LoadedConfig, capsys) -> None:
@@ -325,9 +310,7 @@ def test_a_browser_cancel_ends_the_wait(config: LoadedConfig, capsys) -> None:
         )
     assert err.value.code == ERR.KEEPALIVE_CANCEL
     assert run.status == [1]
-    assert capsys.readouterr().err.endswith(
-        "approve? [space/y]\nsite: the browser cancelled the request\n"
-    )
+    assert capsys.readouterr().err.endswith("approve? [space/y]\nsite: the browser cancelled the request\n")
 
 
 @pytest.mark.parametrize("cmd", [Ctap2.CMD.MAKE_CREDENTIAL, Ctap2.CMD.GET_ASSERTION])
@@ -345,9 +328,7 @@ def test_malformed_one_shot_request_exits_after_ctap_error(
         response = pair.client(run.pipe).call(CTAPHID.CBOR, bytes([cmd]) + body)
     assert response == bytes([code])
     assert run.status == [1] and keys.questions == 0
-    assert capsys.readouterr().err.endswith(
-        f"site: the browser's request is malformed ({ERR(code).name})\n"
-    )
+    assert capsys.readouterr().err.endswith(f"site: the browser's request is malformed ({ERR(code).name})\n")
 
 
 class _Clock:
@@ -381,8 +362,7 @@ def test_no_request_within_the_timeout_exits_one(
     assert status == 1
     assert clock.now == pytest.approx(1000.0 + used, abs=0.01)
     assert capsys.readouterr().err == (
-        f"site: security key ready; waiting {used}s for a request\n"
-        f"site: no request within {used}s\n"
+        f"site: security key ready; waiting {used}s for a request\nsite: no request within {used}s\n"
     )
 
 
@@ -391,8 +371,7 @@ def test_a_missing_timeout_names_the_config_key(config: LoadedConfig, capsys) ->
     _manifest(config, f"service: site\nlogin:\n  url: https://{SITE}/\n")
     assert _key.run(_args(), open_device=pytest.fail, keys=_Keys) == 1
     assert capsys.readouterr().err == (
-        "error: config.yaml: key.timeout_seconds is required by km key "
-        "(a positive number of seconds)\n"
+        "error: config.yaml: key.timeout_seconds is required by km key (a positive number of seconds)\n"
     )
 
 
@@ -403,9 +382,7 @@ def test_an_unknown_slug_lists_the_logins(config: LoadedConfig, capsys) -> None:
     assert capsys.readouterr().err == "error: no login 'nope'; logins: a\n"
 
 
-def test_without_a_terminal_it_fails(
-    config: LoadedConfig, capsys, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_without_a_terminal_it_fails(config: LoadedConfig, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
     _manifest(config, f"service: site\nlogin:\n  url: https://{SITE}/\n")
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
     assert _key.run(_args(), open_device=pytest.fail) == 1

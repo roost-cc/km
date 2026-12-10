@@ -52,9 +52,7 @@ def _run(proj: Path, *argv: str):
 def test_parser_takes_slug_env_flags_and_command() -> None:
     from km.commands import exec as exec_cmd
 
-    args = build_parser().parse_args(
-        ["exec", "cf", "--env", "A=a", "--env", "B=b", "--", "cmd", "-x", "--env", "C=c"]
-    )
+    args = build_parser().parse_args(["exec", "cf", "--env", "A=a", "--env", "B=b", "--", "cmd", "-x", "--env", "C=c"])
     assert args.func is exec_cmd.run
     assert (args.slug, args.env, args.command) == (
         "cf",
@@ -218,9 +216,7 @@ def test_missing_and_empty_secrets_run_nothing_and_are_all_named(proj: Path, cap
     ],
     ids=["nul", "lone-surrogate"],
 )
-def test_a_secret_that_cannot_be_encoded_runs_nothing(
-    proj: Path, capsys, value: str, reason: str
-) -> None:
+def test_a_secret_that_cannot_be_encoded_runs_nothing(proj: Path, capsys, value: str, reason: str) -> None:
     (proj / "manifests" / "odd.yaml").write_text(f'secrets:\n  t: "{value}"\n')
     assert _exec.run(_args(proj, "odd", "--env", "T=t", "--", "true")) == 2
     assert capsys.readouterr() == (
@@ -239,9 +235,7 @@ def test_a_secret_that_cannot_be_encoded_runs_nothing(
     ],
     ids=["list", "mapping", "ref-to-a-mapping", "date"],
 )
-def test_a_secret_that_is_not_a_scalar_runs_nothing(
-    proj: Path, capsys, value: str, kind: str
-) -> None:
+def test_a_secret_that_is_not_a_scalar_runs_nothing(proj: Path, capsys, value: str, kind: str) -> None:
     (proj / "manifests" / "odd.yaml").write_text(f"secrets:\n  t: {value}\n")
     assert _run(proj, "odd", "--env", "T=t", "--", "cmd") == 2
     assert capsys.readouterr() == (
@@ -256,9 +250,7 @@ def test_an_empty_command_name_runs_nothing(proj: Path, capsys) -> None:
 
 
 @pytest.mark.parametrize(("present", "code"), [(False, 127), (True, 126)], ids=["absent", "no-x"])
-def test_an_exec_error_never_quotes_a_secret(
-    proj: Path, tmp_path: Path, capsys, present: bool, code: int
-) -> None:
+def test_an_exec_error_never_quotes_a_secret(proj: Path, tmp_path: Path, capsys, present: bool, code: int) -> None:
     """The real os.execvpe, with PATH set from a secret; the command is
     absent, or present and not executable."""
     secret_dir = tmp_path / "tok-s3cret-dir"
@@ -279,9 +271,7 @@ def test_a_manifest_without_secrets_names_none(proj: Path, capsys) -> None:
 
 
 @pytest.mark.parametrize("shape", PYYAML_FAILURES)
-def test_a_manifest_that_does_not_parse_runs_nothing_and_hides_its_secret(
-    proj: Path, capsys, shape: str
-) -> None:
+def test_a_manifest_that_does_not_parse_runs_nothing_and_hides_its_secret(proj: Path, capsys, shape: str) -> None:
     text, ending = text_and_ending(shape)
     (proj / "manifests" / "cf.yaml").write_text(text)
     assert _run(proj, "cf", "--env", "A=password", "--", "cmd") == 2
@@ -320,9 +310,7 @@ def test_load_or_report_reports_every_read_error(
 
 
 def test_a_secret_read_through_a_ref_is_followed(proj: Path) -> None:
-    (proj / "manifests" / "other.yaml").write_text(
-        'secrets:\n  token: {$ref: "cf.yaml#/secrets/api_token"}\n'
-    )
+    (proj / "manifests" / "other.yaml").write_text('secrets:\n  token: {$ref: "cf.yaml#/secrets/api_token"}\n')
     with pytest.raises(_Ran) as ran:
         _run(proj, "other", "--env", "T=token", "--", "cmd")
     assert ran.value.env["T"] == TOKEN
@@ -374,8 +362,7 @@ def test_km_exits_with_the_command_s_exit_code(proj: Path, code: int) -> None:
 def _km(proj: Path, *command: str) -> subprocess.CompletedProcess:
     """``python -m km exec cf --env T=api_token -- <command>`` as a real process."""
     return subprocess.run(
-        [sys.executable, "-m", "km", "-C", str(proj), "exec", "cf", "--env", "T=api_token"]
-        + ["--", *command],
+        [sys.executable, "-m", "km", "-C", str(proj), "exec", "cf", "--env", "T=api_token"] + ["--", *command],
         capture_output=True,
         text=True,
         env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},

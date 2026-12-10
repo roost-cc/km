@@ -201,9 +201,7 @@ class TemplateFilePublisher(Publisher):
             return ["must be a non-empty list of specs"]
 
         secrets_keys: set[str] = (
-            {k for k in secrets.keys() if isinstance(k, str)}
-            if isinstance(secrets, Mapping) and secrets
-            else set()
+            {k for k in secrets.keys() if isinstance(k, str)} if isinstance(secrets, Mapping) and secrets else set()
         )
         for i, spec in enumerate(section):
             errors.extend(self._validate_spec(i, spec, secrets_keys))
@@ -283,35 +281,25 @@ class TemplateFilePublisher(Publisher):
                 errors.append(f"{prefix}.envs key must be a non-empty env name (got {env_name!r})")
                 continue
             if not isinstance(env_body, Mapping) or not env_body:
-                errors.append(
-                    f"{env_prefix} must be a non-empty mapping of local_name → template_var"
-                )
+                errors.append(f"{env_prefix} must be a non-empty mapping of local_name → template_var")
                 continue
             seen_vars: dict[str, str] = {}
             body_vars: set[str] = set()
             checked_secret_names: set[str] = set()
             for local_name, tmpl_var in env_body.items():
                 if not isinstance(local_name, str) or not local_name:
-                    errors.append(
-                        f"{env_prefix} key must be a non-empty local secret "
-                        f"name (got {local_name!r})"
-                    )
+                    errors.append(f"{env_prefix} key must be a non-empty local secret name (got {local_name!r})")
                     continue
                 # Every template_file local_name must name a key of
                 # secrets:. Empty secrets means not known here: `km
                 # validate` reports a section of a manifest with no
                 # secrets itself.
-                if (
-                    secrets_keys
-                    and local_name not in secrets_keys
-                    and local_name not in checked_secret_names
-                ):
+                if secrets_keys and local_name not in secrets_keys and local_name not in checked_secret_names:
                     errors.append(f"entry for '{local_name}' has no matching secret")
                     checked_secret_names.add(local_name)
                 if not isinstance(tmpl_var, str) or not tmpl_var:
                     errors.append(
-                        f"{env_prefix}[{local_name!r}]: template var must be a "
-                        f"non-empty string (got {tmpl_var!r})"
+                        f"{env_prefix}[{local_name!r}]: template var must be a non-empty string (got {tmpl_var!r})"
                     )
                     continue
                 if tmpl_var in seen_vars:
@@ -328,14 +316,9 @@ class TemplateFilePublisher(Publisher):
             missing = sorted(template_vars - body_vars)
             extra = sorted(body_vars - template_vars)
             for var in missing:
-                errors.append(
-                    f"{env_prefix}: template var ${{{var}}} has no entry in this env's body"
-                )
+                errors.append(f"{env_prefix}: template var ${{{var}}} has no entry in this env's body")
             for var in extra:
-                errors.append(
-                    f"{env_prefix}: entry binds template var {var!r} which is "
-                    "not present in the template"
-                )
+                errors.append(f"{env_prefix}: entry binds template var {var!r} which is not present in the template")
 
         return errors
 
@@ -434,18 +417,14 @@ class TemplateFilePublisher(Publisher):
                 rendered_output = output_rel.format(env=env)
                 output_path = self._output_path(rendered_output)
             except (ValueError, KeyError, IndexError) as err:
-                sys.stderr.write(
-                    f"  ERROR rendering {output_rel} (env={env}): {describe_error(err)}\n"
-                )
+                sys.stderr.write(f"  ERROR rendering {output_rel} (env={env}): {describe_error(err)}\n")
                 fail += 1
                 continue
 
             try:
                 template_text = template_path.read_text(encoding="utf-8")
             except OSError as err:
-                sys.stderr.write(
-                    f"  ERROR reading template {template_rel} (env={env}): {describe_error(err)}\n"
-                )
+                sys.stderr.write(f"  ERROR reading template {template_rel} (env={env}): {describe_error(err)}\n")
                 fail += 1
                 continue
 
@@ -456,9 +435,7 @@ class TemplateFilePublisher(Publisher):
                     continue
                 value = secrets.get(local_name)
                 if value is None or value == "":
-                    sys.stderr.write(
-                        f"  {slug}: env={env} ${{{tmpl_var}}}={local_name!r} empty; skipped\n"
-                    )
+                    sys.stderr.write(f"  {slug}: env={env} ${{{tmpl_var}}}={local_name!r} empty; skipped\n")
                     empty_skipped = True
                     break
                 template_vars[tmpl_var] = str(value)
@@ -478,9 +455,7 @@ class TemplateFilePublisher(Publisher):
 
             if dry_run:
                 where = (
-                    f"{self._remote_path(rendered_output)} through the transport"
-                    if self.remote
-                    else str(output_path)
+                    f"{self._remote_path(rendered_output)} through the transport" if self.remote else str(output_path)
                 )
                 sys.stderr.write(f"  [dry-run] would render env={env} output={where}\n")
                 ok += 1
@@ -505,9 +480,7 @@ class TemplateFilePublisher(Publisher):
                 # one, reads these files as another user.
                 fileio.write_replacing(output_path, rendered, mode=None)
             except OSError as err:
-                sys.stderr.write(
-                    f"  ERROR writing {output_rel} (env={env}): {describe_error(err)}\n"
-                )
+                sys.stderr.write(f"  ERROR writing {output_rel} (env={env}): {describe_error(err)}\n")
                 fail += 1
                 continue
             ok += 1
@@ -533,9 +506,7 @@ class TemplateFilePublisher(Publisher):
             raise RuntimeError(f"apply command timed out after {_APPLY_TIMEOUT_S}s") from e
         except subprocess.CalledProcessError as e:
             stderr = (e.stderr or "").strip()
-            raise RuntimeError(
-                f"apply command failed (exit {e.returncode}): {stderr or describe_error(e)}"
-            ) from e
+            raise RuntimeError(f"apply command failed (exit {e.returncode}): {stderr or describe_error(e)}") from e
 
     # --- collect ---
 
@@ -587,16 +558,12 @@ class TemplateFilePublisher(Publisher):
                             break
                         value = ref.secrets.get(local_name)
                         if value is None:
-                            render_error = (
-                                f"secrets[{local_name!r}] missing — cannot compute expected render"
-                            )
+                            render_error = f"secrets[{local_name!r}] missing — cannot compute expected render"
                             expected_ok = False
                             break
                         template_vars[tmpl_var] = str(value)
                     if expected_ok:
-                        expected_bytes = (
-                            Template(template_text).substitute(template_vars).encode("utf-8")
-                        )
+                        expected_bytes = Template(template_text).substitute(template_vars).encode("utf-8")
                 except (OSError, KeyError, ValueError) as err:
                     render_error = describe_error(err)
                     expected_bytes = None
@@ -614,17 +581,13 @@ class TemplateFilePublisher(Publisher):
                         actual_sha = None
                     except OSError as err:
                         sys.stderr.write(
-                            f"warn: {ref.slug}: template_file collect read "
-                            f"{rendered_output}: {describe_error(err)}\n"
+                            f"warn: {ref.slug}: template_file collect read {rendered_output}: {describe_error(err)}\n"
                         )
                         actual_sha = None
 
                 if actual_sha is None:
                     state = "manifest_only"
-                elif (
-                    expected_bytes is not None
-                    and actual_sha == hashlib.sha256(expected_bytes).hexdigest()
-                ):
+                elif expected_bytes is not None and actual_sha == hashlib.sha256(expected_bytes).hexdigest():
                     state = "same"
                 else:
                     state = "differs"
@@ -717,16 +680,12 @@ class TemplateFilePublisher(Publisher):
         try:
             stage = self._stage_remote(rendered_output, data)
         except RuntimeError as err:
-            sys.stderr.write(
-                f"  ERROR copying {rendered_output} (env={env}) to the target: {describe_error(err)}\n"
-            )
+            sys.stderr.write(f"  ERROR copying {rendered_output} (env={env}) to the target: {describe_error(err)}\n")
             return False
         try:
             remote = self._commit_remote(stage, rendered_output)
         except RuntimeError as err:
-            sys.stderr.write(
-                f"  ERROR copying {rendered_output} (env={env}) to the target: {describe_error(err)}\n"
-            )
+            sys.stderr.write(f"  ERROR copying {rendered_output} (env={env}) to the target: {describe_error(err)}\n")
             self._discard_remote(stage)
             return False
         sys.stderr.write(f"  copied env={env} {rendered_output} -> {remote}\n")
@@ -747,9 +706,7 @@ class TemplateFilePublisher(Publisher):
             raise RuntimeError(f"transport timed out after {_TRANSPORT_TIMEOUT_S}s") from e
         except subprocess.CalledProcessError as e:
             stderr = (e.stderr or b"").decode("utf-8", "replace").strip()
-            raise RuntimeError(
-                f"transport failed (exit {e.returncode}): {stderr or describe_error(e)}"
-            ) from e
+            raise RuntimeError(f"transport failed (exit {e.returncode}): {stderr or describe_error(e)}") from e
         except OSError as e:
             raise RuntimeError(f"transport could not run: {describe_error(e)}") from e
         return done.stdout
@@ -760,9 +717,7 @@ class TemplateFilePublisher(Publisher):
         remote = self._remote_path(rendered_output)
         q = shlex.quote
         # km cannot read the target's file-name limit from here (None).
-        tmp = posixpath.join(
-            posixpath.dirname(remote), fileio.stage_name(posixpath.basename(remote), None)
-        )
+        tmp = posixpath.join(posixpath.dirname(remote), fileio.stage_name(posixpath.basename(remote), None))
         self._run_transport(
             f"umask 077 && mkdir -p {q(posixpath.dirname(remote))} && "
             f"{{ cat > {q(tmp)} || {{ rm -f {q(tmp)}; exit 1; }}; }}",
@@ -789,9 +744,7 @@ class TemplateFilePublisher(Publisher):
     def _remote_sha256(self, rendered_output: str) -> str | None:
         """The sha256 of the target's file, or None when it is absent."""
         remote = shlex.quote(self._remote_path(rendered_output))
-        out = self._run_transport(
-            f"if [ -f {remote} ]; then sha256sum < {remote}; else echo absent; fi"
-        )
+        out = self._run_transport(f"if [ -f {remote} ]; then sha256sum < {remote}; else echo absent; fi")
         token = out.decode("utf-8", "replace").split()[:1]
         if token == ["absent"]:
             return None
@@ -835,9 +788,7 @@ def _extract_template_vars(text: str) -> set[str]:
         named = m.group("named")
         braced = m.group("braced")
         if named is not None:
-            raise ValueError(
-                f"bare $-substitution {('$' + named)!r} not supported — use ${{...}} form"
-            )
+            raise ValueError(f"bare $-substitution {('$' + named)!r} not supported — use ${{...}} form")
         if braced is not None:
             out.add(braced)
     return out

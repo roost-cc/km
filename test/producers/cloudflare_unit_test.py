@@ -74,15 +74,10 @@ def output(capsys: pytest.CaptureFixture[str]):
 
 
 def _entries(*names: str) -> list[ManifestEntry]:
-    return [
-        ManifestEntry(name=n, format=None, group_name="token", manifest_path=Path("/m.yaml"))
-        for n in names
-    ]
+    return [ManifestEntry(name=n, format=None, group_name="token", manifest_path=Path("/m.yaml")) for n in names]
 
 
-def _ctx(
-    *, current: str | None = OLD, revoke_old: bool = False, token: object = WORKERS
-) -> ProduceContext:
+def _ctx(*, current: str | None = OLD, revoke_old: bool = False, token: object = WORKERS) -> ProduceContext:
     return ProduceContext(
         manifest={},
         current_secrets={} if current is None else {"api_token": current},
@@ -133,9 +128,7 @@ def _refused(ctx: ProduceContext | None = None, entries=None) -> str:
     """The message of the ProducerContractError that produce raises; it
     holds no token."""
     with pytest.raises(ProducerContractError) as ei:
-        Cloudflare(CONFIG).produce(
-            _entries("api_token") if entries is None else entries, ctx or _ctx()
-        )
+        Cloudflare(CONFIG).produce(_entries("api_token") if entries is None else entries, ctx or _ctx())
     text = str(ei.value)
     for token in TOKENS:
         assert token not in text
@@ -164,9 +157,7 @@ def test_a_first_token_is_created_from_the_declaration_with_no_verify(
 ) -> None:
     _groups(httpx_mock)
     _create(httpx_mock)
-    out = Cloudflare(CONFIG).produce(
-        _entries("api_token"), _ctx(current=current, revoke_old=revoke_old)
-    )
+    out = Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(current=current, revoke_old=revoke_old))
     assert out == [Secret(name="api_token", value=NEW)]
     assert json.loads(httpx_mock.get_request(method="POST").content) == WORKERS_BODY
     assert _calls(httpx_mock) == [GROUPS_CALL, CREATE_CALL]
@@ -288,12 +279,9 @@ def test_a_token_verify_does_not_accept_is_replaced_with_a_warning_and_never_del
 
 def test_a_transport_error_on_verify_stops_before_the_create(httpx_mock: HTTPXMock) -> None:
     _groups(httpx_mock)
-    httpx_mock.add_exception(
-        httpx.ConnectError(f"refused for {OLD} and {ADMIN}"), url=f"{BASE}/tokens/verify"
-    )
+    httpx_mock.add_exception(httpx.ConnectError(f"refused for {OLD} and {ADMIN}"), url=f"{BASE}/tokens/verify")
     assert _refused(_ctx(revoke_old=True)) == (
-        "cloudflare producer: RuntimeError: GET /tokens/verify: ConnectError: "
-        "refused for <redacted> and <redacted>"
+        "cloudflare producer: RuntimeError: GET /tokens/verify: ConnectError: refused for <redacted> and <redacted>"
     )
     assert _calls(httpx_mock) == [GROUPS_CALL, VERIFY_CALL]
 
@@ -303,8 +291,7 @@ def test_a_transport_error_on_verify_stops_before_the_create(httpx_mock: HTTPXMo
     [
         (
             {"name": "t", "policies": [{"kind": "account", "permissions": ["Tunnels: Edit"]}]},
-            "cloudflare producer: permission 'Tunnels: Edit' is not a permission of kind "
-            "'account'; ",
+            "cloudflare producer: permission 'Tunnels: Edit' is not a permission of kind 'account'; ",
         ),
         (
             {"name": "t", "policies": [{"kind": "account", "permissions": ["DNS Write"]}]},
@@ -342,8 +329,7 @@ def test_a_malformed_declaration_makes_no_call(httpx_mock: HTTPXMock, current) -
 def test_a_group_without_a_declaration_makes_no_call(httpx_mock: HTTPXMock) -> None:
     ctx = ProduceContext(manifest={}, current_secrets={"api_token": OLD})
     assert _refused(ctx) == (
-        "cloudflare producer: the rotation group's token declaration: "
-        "token: required (the token's name and policies)"
+        "cloudflare producer: the rotation group's token declaration: token: required (the token's name and policies)"
     )
     assert httpx_mock.get_requests() == []
 
@@ -395,9 +381,7 @@ def test_a_failed_delete_says_the_old_token_may_be_valid_and_still_returns_the_n
 
 
 @pytest.mark.parametrize("result", [{"status": "active"}, {"id": "..", "status": "active"}])
-def test_an_active_verify_reply_without_a_token_id_is_refused(
-    httpx_mock: HTTPXMock, result
-) -> None:
+def test_an_active_verify_reply_without_a_token_id_is_refused(httpx_mock: HTTPXMock, result) -> None:
     _groups(httpx_mock)
     _verify(httpx_mock, json=_ok(result))
     assert _refused() == "cloudflare producer: GET /tokens/verify: the reply has no token id"
@@ -511,9 +495,7 @@ def test_a_group_of_other_than_one_secret_is_refused(names: tuple[str, ...]) -> 
 def test_a_current_token_km_cannot_send_names_its_key(httpx_mock: HTTPXMock) -> None:
     with pytest.raises(RuntimeError) as ei:
         Cloudflare(CONFIG).produce(_entries("api_token"), _ctx(current=OLD + "\n"))
-    assert str(ei.value) == (
-        "cloudflare producer: secrets.api_token holds a character that is not visible ASCII"
-    )
+    assert str(ei.value) == ("cloudflare producer: secrets.api_token holds a character that is not visible ASCII")
     assert httpx_mock.get_requests() == []
 
 
@@ -612,10 +594,7 @@ def _policy(i: int, **kw) -> dict:
         ),
         (
             _policy(0, zones=["roost.cc"]),
-            [
-                "token.policies[0].zones: not allowed for kind 'account' "
-                "(its resource is the account)"
-            ],
+            ["token.policies[0].zones: not allowed for kind 'account' (its resource is the account)"],
         ),
         (
             {"name": "", "policies": [{"kind": "zone", "permissions": []}]},
@@ -872,8 +851,7 @@ def test_token_body_failed_call_names_it(httpx_mock: HTTPXMock) -> None:
     with pytest.raises(ProducerContractError) as ei:
         _build({"name": "t", "policies": [ACCOUNT_POLICY]})
     assert str(ei.value) == (
-        "cloudflare producer: ReplyError: GET /tokens/permission_groups: HTTP 403: "
-        "denied for <redacted> and <redacted>"
+        "cloudflare producer: ReplyError: GET /tokens/permission_groups: HTTP 403: denied for <redacted> and <redacted>"
     )
 
 
@@ -925,9 +903,7 @@ ZONE_CALLS = [
     "GET /zones?name=paraph.cc&account.id=acc",
 ]
 READ_CALL = "GET /accounts/acc/tokens/old-id"
-ACCOUNT_SHOWN = (
-    "allow Cloudflare Tunnel Read, Cloudflare Tunnel Write, Email Sending Write on account acc"
-)
+ACCOUNT_SHOWN = "allow Cloudflare Tunnel Read, Cloudflare Tunnel Write, Email Sending Write on account acc"
 ZONE_SHOWN = "allow DNS Read, DNS Write on zone paraph.cc, zone roost.cc"
 
 
@@ -1044,16 +1020,12 @@ def test_check_reads_the_permission_groups_once(httpx_mock: HTTPXMock) -> None:
             {**HELD, "policies": [ACCOUNT_HELD, {**ZONE_HELD, "effect": "deny"}]},
             [
                 f"declared policy the token lacks: {ZONE_SHOWN}",
-                "token policy not declared: deny DNS Read, DNS Write on zone paraph.cc, "
-                "zone roost.cc",
+                "token policy not declared: deny DNS Read, DNS Write on zone paraph.cc, zone roost.cc",
             ],
         ),
         (
             {**HELD, "condition": {"request_ip": {"in": ["192.0.2.0/24"]}}},
-            [
-                "condition: the token has one, and the declaration has none: "
-                '{"request_ip": {"in": ["192.0.2.0/24"]}}'
-            ],
+            ['condition: the token has one, and the declaration has none: {"request_ip": {"in": ["192.0.2.0/24"]}}'],
         ),
     ],
     ids=[
@@ -1067,9 +1039,7 @@ def test_check_reads_the_permission_groups_once(httpx_mock: HTTPXMock) -> None:
         "condition",
     ],
 )
-def test_check_reports_each_difference_on_one_line(
-    httpx_mock: HTTPXMock, held: dict, lines: list[str]
-) -> None:
+def test_check_reports_each_difference_on_one_line(httpx_mock: HTTPXMock, held: dict, lines: list[str]) -> None:
     _resolvable(httpx_mock)
     _verify(httpx_mock)
     _read(httpx_mock, json=_ok(held))
@@ -1108,12 +1078,9 @@ def test_check_of_a_token_verify_does_not_accept_is_one_line_and_no_further_call
 
 def test_check_raises_on_a_transport_error_of_verify(httpx_mock: HTTPXMock) -> None:
     _resolvable(httpx_mock)
-    httpx_mock.add_exception(
-        httpx.ConnectError(f"refused for {OLD} and {ADMIN}"), url=f"{BASE}/tokens/verify"
-    )
+    httpx_mock.add_exception(httpx.ConnectError(f"refused for {OLD} and {ADMIN}"), url=f"{BASE}/tokens/verify")
     assert _check_fails() == (
-        "cloudflare producer: RuntimeError: GET /tokens/verify: ConnectError: "
-        "refused for <redacted> and <redacted>"
+        "cloudflare producer: RuntimeError: GET /tokens/verify: ConnectError: refused for <redacted> and <redacted>"
     )
 
 
@@ -1122,16 +1089,13 @@ def test_check_raises_on_a_transport_error_of_verify(httpx_mock: HTTPXMock) -> N
     [
         (
             {"status_code": 403, "json": _fail(f"no access for {ADMIN} or {OLD}")},
-            "cloudflare producer: ReplyError: GET /tokens/old-id: HTTP 403: "
-            "no access for <redacted> or <redacted>",
+            "cloudflare producer: ReplyError: GET /tokens/old-id: HTTP 403: no access for <redacted> or <redacted>",
         ),
         ({"json": _ok(None)}, "cloudflare producer: GET /tokens/<id>: the reply is not a token"),
     ],
     ids=["403", "not-a-token"],
 )
-def test_check_raises_on_a_failed_token_read(
-    httpx_mock: HTTPXMock, read: dict, message: str
-) -> None:
+def test_check_raises_on_a_failed_token_read(httpx_mock: HTTPXMock, read: dict, message: str) -> None:
     _resolvable(httpx_mock)
     _verify(httpx_mock)
     _read(httpx_mock, **read)
@@ -1141,18 +1105,14 @@ def test_check_raises_on_a_failed_token_read(
 def test_check_raises_on_a_timeout_of_the_token_read(httpx_mock: HTTPXMock) -> None:
     _resolvable(httpx_mock)
     _verify(httpx_mock)
-    httpx_mock.add_exception(
-        httpx.ReadTimeout(f"timed out for {ADMIN}"), url=f"{BASE}/tokens/old-id"
-    )
+    httpx_mock.add_exception(httpx.ReadTimeout(f"timed out for {ADMIN}"), url=f"{BASE}/tokens/old-id")
     assert _check_fails() == (
-        "cloudflare producer: RuntimeError: GET /tokens/old-id: ReadTimeout: "
-        "timed out for <redacted>"
+        "cloudflare producer: RuntimeError: GET /tokens/old-id: ReadTimeout: timed out for <redacted>"
     )
 
 
 def test_check_of_a_malformed_declaration_makes_no_call(httpx_mock: HTTPXMock) -> None:
     assert _check_fails(_ctx(token={"name": "t"})) == (
-        "cloudflare producer: the rotation group's token declaration: "
-        "token.policies: must be a non-empty list"
+        "cloudflare producer: the rotation group's token declaration: token.policies: must be a non-empty list"
     )
     assert httpx_mock.get_requests() == []

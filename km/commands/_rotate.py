@@ -113,8 +113,7 @@ def _validate_name(
     _group_error(
         manifest_path,
         gname,
-        f"producer returned name {name!r} not declared in group's secrets list "
-        "or producer output_names()",
+        f"producer returned name {name!r} not declared in group's secrets list or producer output_names()",
     )
     return False
 
@@ -224,9 +223,7 @@ def _rotate_one_manifest(
                 sorted(n for n in names if _allowed(n, allowed_names)),
             )
         except Exception as err:  # noqa: BLE001 -- what the write below would fail on
-            _group_error(
-                manifest_path, gname, f"cannot write the new values: {describe_error(err)}"
-            )
+            _group_error(manifest_path, gname, f"cannot write the new values: {describe_error(err)}")
             failed_n += 1
             continue
 
@@ -244,9 +241,7 @@ def _rotate_one_manifest(
             if invalid:
                 failed_n += 1
                 continue
-            sys.stdout.write(
-                f"  [dry-run] would update secrets: {', '.join(sorted(declared_output_names))}\n"
-            )
+            sys.stdout.write(f"  [dry-run] would update secrets: {', '.join(sorted(declared_output_names))}\n")
             rotated_n += 1
             continue
 
@@ -298,11 +293,7 @@ def _rotate_one_manifest(
             _group_error(manifest_path, gname, f"failed to write manifest: {describe_error(err)}")
             failed_n += 1
             continue
-        secrets_block = {
-            n: v
-            for n, v in {**secrets_block, **name_to_value}.items()
-            if n not in set(result.remove)
-        }
+        secrets_block = {n: v for n, v in {**secrets_block, **name_to_value}.items() if n not in set(result.remove)}
         msg_parts = [f"updated {len(name_to_value)} secret(s): {', '.join(sorted(name_to_value))}"]
         if result.remove:
             msg_parts.append(f"removed {len(result.remove)}: {', '.join(sorted(result.remove))}")
@@ -333,16 +324,12 @@ def _run_single(args: argparse.Namespace) -> int:
         _error(f"{manifest_path}: top-level must be a mapping")
         return 2
     if parsed.get("rotation") is None:
-        _error(
-            f"{manifest_path}: login-only manifest, no rotation block — did you mean to edit it?"
-        )
+        _error(f"{manifest_path}: login-only manifest, no rotation block — did you mean to edit it?")
         return 2
 
     if args.force is not None:
         if args.force not in rotation_groups(parsed):
-            return _error(
-                f"{manifest_path}: --force value {args.force!r} matches no rotation group"
-            )
+            return _error(f"{manifest_path}: --force value {args.force!r} matches no rotation group")
 
     rotated, failed = _rotate_one_manifest(
         manifest_path,
@@ -361,8 +348,7 @@ def _run_single(args: argparse.Namespace) -> int:
     sys.stdout.write(f"\nrotated: {rotated}, failed: {failed}\n")
     if rotated and not args.dry_run:
         sys.stdout.write(
-            "hint: run `km publish <target> [<env>...] --all --execute` "
-            "to write the new values to each target\n"
+            "hint: run `km publish <target> [<env>...] --all --execute` to write the new values to each target\n"
         )
     return 1 if failed else 0
 
@@ -400,8 +386,7 @@ def _run_batch(args: argparse.Namespace) -> int:
     sys.stdout.write(f"\nbatch rotated: {total_rotated}, failed: {total_failed}\n")
     if total_rotated and not args.dry_run:
         sys.stdout.write(
-            "hint: run `km publish <target> [<env>...] --all --execute` "
-            "to write the new values to each target\n"
+            "hint: run `km publish <target> [<env>...] --all --execute` to write the new values to each target\n"
         )
     return 1 if total_failed else 0
 

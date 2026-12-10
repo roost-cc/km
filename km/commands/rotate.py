@@ -39,8 +39,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         "--revoke-old",
         dest="revoke_old",
         action="store_true",
-        help="ask each producer to invalidate the old value upstream after minting "
-        "(use for breach-response posture)",
+        help="ask each producer to invalidate the old value upstream after minting (use for breach-response posture)",
     )
     revoke.add_argument(
         "--no-revoke-old",
