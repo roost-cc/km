@@ -1,4 +1,5 @@
-"""km login — open a login's page or start its command, and copy its fields on keypress."""
+"""km login — open a login's page or start its command, and copy its fields on keypress
+or answer a security key request."""
 
 from __future__ import annotations
 
@@ -10,7 +11,8 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         "login",
         help=(
             "open the login url or start the login command of manifest <slug>, "
-            "then copy username, password or MFA token on keypress"
+            "then copy username, password or MFA token on keypress, "
+            "or answer a security key request"
         ),
     )
     p.add_argument(
