@@ -49,9 +49,9 @@ listed, and no value is ever printed. `k` runs one `km key` exchange for the sam
 [Security key](#security-key)), with its lines as the menu's status lines; the menu lists it as
 `k  use security key` when the login has a `passkey`, else as `k  register security key`. After
 the exchange, a timeout, a denial or an error, km shows the menu again; after a register the line
-says `use`. The exchange waits `key.timeout_seconds` from `config.yaml`. Running the command hands km the clipboard: each key
-overwrites it, and km always clears it when the process exits. km never reads the clipboard.
-Clearing does not stop a clipboard-history manager from keeping the value.
+says `use`. The exchange waits `key.timeout_seconds` from `config.yaml`. Running the command
+hands km the clipboard: each key overwrites it, and km always clears it when the process exits.
+km never reads the clipboard. Clearing does not stop a clipboard-history manager from keeping the value.
 
 `km exec <slug> --env NAME=<secret> -- <command> [<arg>…]` replaces km with the command and sets
 each `NAME` to the secret `<secret>` of manifest `<slug>`; the command gets the rest of km's
