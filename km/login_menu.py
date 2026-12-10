@@ -288,6 +288,9 @@ def run_login_menu(
     command_runs = False  # the menu offers the typing key
     typing = False  # keys go to the command
     stopping = False  # the menu is ending: the callbacks leave the command alone
+    # While ``k`` runs: the command's exit line, said after the exchange, so
+    # it does not replace the approval question on the status row.
+    held: list[str] | None = None
 
     def end_command() -> bool:
         """Under ``lock``: mark the command ended and take the typing key
@@ -330,7 +333,11 @@ def run_login_menu(
                     if stopping:
                         return
                     line = f"{argv[0]} exited with code {code}"
-                    say(f"{line}; typing ended" if end_command() else line)
+                    line = f"{line}; typing ended" if end_command() else line
+                    if held is None:
+                        say(line)
+                    else:
+                        held.append(line)
 
             # Under the lock, so an exit or a resize during the start waits
             # for ``command``: a resize then reaches the pty.
@@ -370,7 +377,13 @@ def run_login_menu(
             if key == _KEY_KEY and security_key is not None:
                 # Outside the lock: the exchange blocks, and ``on_exit``
                 # needs the lock to say a command's exit.
+                with lock:
+                    held = []
                 has_passkey = security_key(say) or has_passkey
+                with lock:
+                    for line in held:
+                        say(line)
+                    held = None
                 if screen is None:
                     show_menu()
                 else:

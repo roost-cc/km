@@ -697,6 +697,28 @@ def test_region_mode_k_lines_replace_the_status_row_and_the_menu_is_redrawn(
     assert capsysbinary.readouterr() == (b"", b"")
 
 
+def test_region_mode_a_command_exit_during_k_keeps_the_question(capsysbinary) -> None:
+    """The command exits while ``k`` waits on its question: the status row
+    keeps the question until the exchange ends, then says the exit."""
+    term = _Screen()
+    starter = _Starter()
+    question = "example.com: sign in with the stored passkey; approve? [space/y]"
+    status_rows = []
+
+    def security_key(say) -> bool:
+        say(question)
+        starter.on_exit(0)
+        status_rows.append(term.data.rsplit(b"\x1b[2K", 1)[1])
+        say("site: signed in to example.com")
+        return True
+
+    _region_menu(["k", "x"], term=term, starter=starter, security_key=security_key)
+    assert status_rows == [question.encode() + b"\x1b8"]
+    tail = term.data.split(_status_row("site: signed in to example.com"), 1)[1]
+    assert tail.startswith(_status_row("aws exited with code 0"))
+    assert capsysbinary.readouterr() == (b"", b"")
+
+
 def test_region_mode_errors_and_failed_copies_replace_the_status_row(capsysbinary) -> None:
     account = {"command": ["aws"], "password": "hunter2", "mfa": "not!base32"}
     _, term, _, _, _ = _region_menu(["t", "p", "x"], account, clip=_Clipboard(accepts=False))
