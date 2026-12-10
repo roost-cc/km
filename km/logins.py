@@ -39,8 +39,9 @@ def load(loader: refs.Loader, manifests_dir: Path, slug: str) -> dict | None:
 
     Returns None when the slug names no manifest or the manifest has no
     ``login:``. Raises :class:`LoginError` when the manifest cannot be
-    read (git-crypt ciphertext too), is not a YAML mapping, or its login blocks are malformed or
-    hold a ``$ref`` that does not resolve.
+    read (git-crypt ciphertext, or a symlink out of the project too), is
+    not a YAML mapping, or its login blocks are malformed or hold a
+    ``$ref`` that does not resolve.
     """
     path = manifest_path(manifests_dir, slug)
     if path is None:
