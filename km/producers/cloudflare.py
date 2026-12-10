@@ -75,6 +75,7 @@ from urllib.parse import urlencode
 
 from km import cloudflare
 from km.errors import describe_error
+from km.errors import report_error as _error
 from km.producers.contract import (
     ManifestEntry,
     ProduceContext,
@@ -541,10 +542,10 @@ class Cloudflare(Producer):
                 try:
                     _request(admin, "DELETE", f"/tokens/{cloudflare.segment(old_id)}", hidden)
                 except RuntimeError as err:
-                    sys.stderr.write(
-                        f"error: {_WHO}: {describe_error(err)}; the old token {old_id} may "
+                    _error(
+                        f"{_WHO}: {describe_error(err)}; the old token {old_id} may "
                         "still be valid: look for it in the Cloudflare dashboard, and delete "
-                        "it if it is there\n"
+                        "it if it is there"
                     )
         return [Secret(name=entry.name, value=value)]
 

@@ -15,7 +15,6 @@ import argparse
 import os
 import re
 import signal
-import sys
 from collections.abc import Callable
 from typing import NoReturn
 
@@ -23,6 +22,7 @@ from km.commands._manifests import is_scalar, load_or_report, manifest_secrets, 
 from km.config import load as load_config
 from km.config import resolve_config_path
 from km.errors import describe_error
+from km.errors import report_error as _error
 from km.project import load_project
 
 # A POSIX environment variable name.
@@ -48,10 +48,6 @@ def _execvpe(file: str, argv: list[str], env: dict[str, str]) -> NoReturn:
             signal.signal(s, action)
 
 
-def _error(msg: str) -> None:
-    sys.stderr.write(f"error: {msg}\n")
-
-
 def _variables(flags: list[str]) -> dict[str, str] | None:
     """``--env`` flags as variable name → secret name, or None after
     printing the error for the first bad flag."""
@@ -59,12 +55,16 @@ def _variables(flags: list[str]) -> dict[str, str] | None:
     for flag in flags:
         name, sep, secret = flag.partition("=")
         if not sep or not secret:
-            return _error(f"--env {flag!r}: expected NAME=<secret>")
-        if not _NAME.fullmatch(name):
-            return _error(f"--env {flag!r}: {name!r} is not a variable name")
-        if name in out:
-            return _error(f"--env sets {name!r} twice")
-        out[name] = secret
+            problem = f"--env {flag!r}: expected NAME=<secret>"
+        elif not _NAME.fullmatch(name):
+            problem = f"--env {flag!r}: {name!r} is not a variable name"
+        elif name in out:
+            problem = f"--env sets {name!r} twice"
+        else:
+            out[name] = secret
+            continue
+        _error(problem)
+        return None
     return out
 
 

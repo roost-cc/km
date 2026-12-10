@@ -63,6 +63,7 @@ from km.commands._manifests import (
 from km.config import Destination, LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
+from km.errors import report_error as _error
 from km.loader import load_producer
 from km.manifest_io import load_manifest, write_secrets
 from km.producers.contract import ProduceContext, ProduceResult, Secret, group_entries
@@ -264,7 +265,7 @@ def run(args: argparse.Namespace) -> int:
     unlisted = set(project_manifests(project, cfg)) - set(target_cfg.manifests)
     if errors:
         for e in errors:
-            sys.stderr.write(f"error: {e}\n")
+            _error(e)
         sys.stderr.write("\nnothing written: fix the files above first\n")
         return 1
 
@@ -278,7 +279,7 @@ def run(args: argparse.Namespace) -> int:
                 unlisted=unlisted,
             )
         except SelectionError as err:
-            sys.stderr.write(f"error: {describe_error(err)}\n")
+            _error(describe_error(err))
             return 2
         manifests = [m for m in manifests if m.slug in selection]
 
@@ -291,14 +292,14 @@ def run(args: argparse.Namespace) -> int:
         ]
         if load_errors:
             for e in load_errors:
-                sys.stderr.write(f"error: {e}\n")
+                _error(e)
             return 2
 
         provided = {p for ld in loaded if ld.publisher for p in ld.publisher.provides()}
         mints, errors = _plan_mints(manifests, destinations, selection, provided)
         if errors:
             for e in errors:
-                sys.stderr.write(f"error: {e}\n")
+                _error(e)
             sys.stderr.write("\nnothing written: empty secrets km cannot mint\n")
             return 1
         if mints:
@@ -306,8 +307,7 @@ def run(args: argparse.Namespace) -> int:
         for mint in mints:
             err = _mint(mint, project, cfg, dry_run=dry_run)
             if err:
-                sys.stderr.write(f"error: {err}\n")
-                return 1
+                return _error(err)
 
         totals = {"written": 0, "skipped": 0, "failed": 0, "created": 0}
         pairs = [(m.slug, m.secrets) for m in manifests]

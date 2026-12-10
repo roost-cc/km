@@ -84,13 +84,13 @@ def _verify(assertion, passkey: Passkey) -> None:
     assertion.verify(CLIENT_DATA_HASH, ES256.from_cryptography_key(passkey.private_key.public_key()))
 
 
-def test_get_info_offers_up_and_no_uv_or_pin() -> None:
+def test_get_info_offers_up_and_no_rk_uv_or_pin() -> None:
     operator = _Operator()
     with _client(None, operator) as (client, results):
         info = client.get_info()
     assert info.versions == ["FIDO_2_0"]
     assert info.aaguid == Aaguid.NONE
-    assert info.options == {"rk": True, "up": True, "plat": False}
+    assert info.options == {"rk": False, "up": True, "plat": False}
     assert results == [None, None]  # getInfo never counts
 
 
@@ -110,6 +110,79 @@ def test_register_makes_and_stores_a_passkey_then_answers_attestation_none() -> 
     assert operator.asked == [(SITE, "register a new passkey")]
     assert results[-1] == Result(True, f"stored a new passkey for {SITE}")
     assert _passkey_errors(stored.to_login()) == []
+
+
+TOUCH_CHECK_LINE = (
+    "the browser sent a touch check (site .dummy), not a request to register or sign in: "
+    "the site's request needs what km key does not offer, such as user verification or a "
+    "discoverable passkey; nothing stored"
+)
+
+
+@pytest.mark.parametrize("stored", [None, _passkey()], ids=["no passkey", "stored passkey"])
+def test_a_touch_check_answers_without_asking_or_storing(stored: Passkey | None) -> None:
+    # The request of Chromium's GetTouchRequest: site `.dummy`, user id 1, the
+    # SHA-256 of empty client data, ES256 only.
+    operator = _Operator(refusal="never consulted")
+    with _client(stored, operator) as (client, results):
+        attestation = client.make_credential(
+            hashlib.sha256(b"").digest(),
+            {"id": ".dummy"},
+            {"id": b"\x01", "name": "dummy"},
+            ES256_PARAMS,
+        )
+    assert attestation.fmt == "none"
+    assert attestation.auth_data.rp_id_hash == hashlib.sha256(b".dummy").digest()
+    assert attestation.auth_data.flags == FLAG.UP | FLAG.AT
+    assert operator.asked == [] and operator.stored == []
+    assert results[-1] == Result(False, TOUCH_CHECK_LINE)
+
+
+_STORED = _passkey()
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ({4: [{"type": "public-key", "alg": -257}]}, ERR.UNSUPPORTED_ALGORITHM),
+        ({7: {"uv": True}}, ERR.UNSUPPORTED_OPTION),
+        ({8: b"pin"}, ERR.UNSUPPORTED_OPTION),
+        ({7: "invalid"}, ERR.INVALID_CBOR),
+        ({5: [{"type": "public-key", "id": _STORED.credential_id}]}, ERR.CREDENTIAL_EXCLUDED),
+        ({5: "invalid"}, ERR.INVALID_CBOR),
+    ],
+    ids=[
+        "unsupported algorithm",
+        "required UV",
+        "PIN authentication",
+        "malformed options",
+        "matching exclude list",
+        "malformed exclude list",
+    ],
+)
+def test_touch_check_rejects_invalid_requests(change: dict, code: int) -> None:
+    # A touch check gets the error that another site gets for the same request.
+    operator = _Operator(refusal="never consulted")
+    key = SecurityKey(_STORED, confirm=operator.confirm, store=operator.store, check_store=operator.check_store)
+    body = {
+        1: hashlib.sha256(b"").digest(),
+        3: {"id": b"\x01"},
+        4: ES256_PARAMS,
+        **change,
+    }
+    for site in (".dummy", SITE):
+        response, result = key.handle(bytes([Ctap2.CMD.MAKE_CREDENTIAL]) + cbor.encode({**body, 2: {"id": site}}))
+        assert response == bytes([code]), site
+        assert result is not None and not result.ok
+    assert operator.asked == [] and operator.stored == []
+
+
+def test_register_with_option_rk_still_stores_the_passkey() -> None:
+    operator = _Operator()
+    with _client(None, operator) as (client, results):
+        _register(client, options={"rk": True})
+    assert [p.rp_id for p in operator.stored] == [SITE]
+    assert results[-1] == Result(True, f"stored a new passkey for {SITE}")
 
 
 _MC_BODY = {

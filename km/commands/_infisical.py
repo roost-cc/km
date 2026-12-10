@@ -35,6 +35,7 @@ from km.commands._manifests import project_manifests
 from km.config import LoadedConfig, resolve_config_path
 from km.config import load as load_config
 from km.errors import describe_error
+from km.errors import report_error as _error
 from km.generators import generate_base64_32
 from km.project import Project, load_project
 from km.publishers._discovery import build_destinations, close_all
@@ -74,19 +75,17 @@ def run(args: argparse.Namespace) -> int:
     try:
         found = [ld for ld in loaded if ld.destination.publisher == InfisicalPublisher.name]
         if not found:
-            sys.stderr.write(f"error: target {args.target!r} has no infisical destination\n")
+            _error(f"target {args.target!r} has no infisical destination")
             return 2
         if len(found) > 1:
             labels = ", ".join(ld.destination.label for ld in found)
-            sys.stderr.write(
-                f"error: target {args.target!r} has more than one infisical destination "
-                f"({labels}); km infisical rotates the master keys of a target's one instance\n"
+            _error(
+                f"target {args.target!r} has more than one infisical destination "
+                f"({labels}); km infisical rotates the master keys of a target's one instance"
             )
             return 2
         if found[0].publisher is None:
-            sys.stderr.write(
-                f"error: target {args.target!r} destination {found[0].destination.label}: {found[0].error}\n"
-            )
+            _error(f"target {args.target!r} destination {found[0].destination.label}: {found[0].error}")
             return 2
         assert isinstance(found[0].publisher, InfisicalPublisher)
         rotate = _rotate_encryption_key if args.infisical_command == "rotate-encryption-key" else _rotate_auth_secret
@@ -96,8 +95,7 @@ def run(args: argparse.Namespace) -> int:
         except (RuntimeError, OSError, httpx.HTTPError, refs.RefError) as err:
             # OSError: the manifest could not be written; RefError: a write
             # met a `$ref` under the credentials node.
-            sys.stderr.write(f"error: {describe_error(err)}\n")
-            return 1
+            return _error(describe_error(err))
     finally:
         close_all(loaded)
 
@@ -125,7 +123,7 @@ def _publish_dry_runs(args: argparse.Namespace, selectors: list[str]) -> int:
         rc = _publish_value(args, selector, execute=False)
         if rc != 0:
             if args.execute:
-                sys.stderr.write("error: the publish dry run above fails; nothing changed\n")
+                _error("the publish dry run above fails; nothing changed")
             return rc
     return 0
 
@@ -174,19 +172,17 @@ def _rotate_encryption_key(run: _Run) -> int:
             if rotation.removes_label:
                 sys.stderr.write(f"its promotion removes expiring key {rotation.removes_label}\n")
         if _publish_value(args, where, execute=True) != 0:
-            sys.stderr.write(
-                f"error: the new key is recorded, but rendering or restarting failed; rerun "
-                f"this command, or run `km publish {args.target} --only {where} --execute`\n"
+            return _error(
+                f"the new key is recorded, but rendering or restarting failed; rerun "
+                f"this command, or run `km publish {args.target} --only {where} --execute`"
             )
-            return 1
         pub.wait_ready()
         after = admin.root_key()
         if after.active_label != label:
-            sys.stderr.write(
-                f"error: Infisical runs on root key {after.active_label}, not on the new key "
-                f"{label}; check that `apply` restarts it with the rendered file\n"
+            return _error(
+                f"Infisical runs on root key {after.active_label}, not on the new key "
+                f"{label}; check that `apply` restarts it with the rendered file"
             )
-            return 1
         pub.confirm_root_key(after.active_label)
     sys.stderr.write(
         f"root key {label} is active; {after.expiring_label} stays usable until {after.expiring_expires_at}\n"
@@ -233,26 +229,23 @@ def _rotate_auth_secret(run: _Run) -> int:
             check = (
                 "check that `apply` restarts it with the rendered file" if published else "fix the publish error above"
             )
-            sys.stderr.write(
-                "error: Infisical signs a new login token with another secret, so it does not "
+            return _error(
+                "Infisical signs a new login token with another secret, so it does not "
                 f"run on the recorded AUTH_SECRET; {check}, then rerun this command (it logs in "
-                "with the password, whichever secret Infisical runs); nothing minted or revoked\n"
+                "with the password, whichever secret Infisical runs); nothing minted or revoked"
             )
-            return 1
         pub.reissue_tokens(admin, plan)
         if _publish_value(args, services, execute=True) != 0:
-            sys.stderr.write(
-                "error: the new tokens are recorded, but rendering or restarting with the "
+            return _error(
+                "the new tokens are recorded, but rendering or restarting with the "
                 f"services' token failed; run `km publish {args.target} --only {services} "
                 "--execute`, or rerun this command (it rotates the secret again, then revokes "
-                "every older token)\n"
+                "every older token)"
             )
-            return 1
         try:
             pub.check_tokens()
         except (RuntimeError, httpx.HTTPError) as err:
-            sys.stderr.write(f"error: a new token does not read the project: {describe_error(err)}; nothing revoked\n")
-            return 1
+            return _error(f"a new token does not read the project: {describe_error(err)}; nothing revoked")
         pub.revoke_old_tokens(admin, plan)
     _finish(run, "auth_secret")
     return 0

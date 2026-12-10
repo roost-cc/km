@@ -274,7 +274,8 @@ def write_secrets(
       file in is held too, so a write to such a file waits until the
       guard and the write are done.
     - A ``$ref`` at or above a node it changes refuses the write
-      (:class:`km.refs.RefError`, a :class:`ValueError`).
+      (:class:`km.refs.RefError`, a :class:`ValueError`), and so does a
+      plain key there that km's reader would misread, such as ``on``.
     """
     remove = set(remove)
     if last_rotated is _LAST_ROTATED_DEFAULT:
@@ -306,7 +307,8 @@ def check_write_secrets(loader: refs.Loader, manifest_path: Path, group_name: st
     """Raise when :func:`write_secrets` would refuse now to set a new
     secret, each secret of ``names`` or the group's ``last_rotated``: a
     :class:`km.refs.RefError` for a ``$ref`` at one of those nodes or on
-    its path, and the YAML error of a manifest that the write cannot load
+    its path or for a plain key there that km's reader would misread,
+    and the YAML error of a manifest that the write cannot load
     (:meth:`km.refs.File.check_write`). `km rotate` runs it before a
     producer, which may make a change that km cannot undo, such as a new
     Cloudflare token (F-178)."""

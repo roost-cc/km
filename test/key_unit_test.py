@@ -173,6 +173,44 @@ def test_a_ref_login_refuses_a_register_before_asking(config: LoadedConfig, caps
     assert "km never writes through one" in last
 
 
+_INLINE_LOGIN = f"service: site\nlogin:\n  url: https://{SITE}/\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "other"),
+    [
+        (_INLINE_LOGIN, None),
+        (_with_passkey(_passkey()), None),
+        ("service: site\nlogin: {$ref: 'other.yaml#/login'}\n", _INLINE_LOGIN),
+        ("service: site\nlogin: {$ref: 'other.yaml#/login'}\n", _with_passkey(_passkey())),
+    ],
+    ids=["no passkey", "stored passkey", "ref login", "ref login with stored passkey"],
+)
+def test_a_touch_check_leaves_the_manifest_unchanged(
+    config: LoadedConfig, capsys, body: str, other: str | None
+) -> None:
+    files = [_manifest(config, body)]
+    if other is not None:
+        files.append(_manifest(config, other, "other"))
+    before = [f.read_text() for f in files]
+    keys = _Keys()
+    with _Run(_args(), keys) as run:
+        pair.ctap2(run.pipe).make_credential(
+            hashlib.sha256(b"").digest(),
+            {"id": ".dummy"},
+            {"id": b"\x01", "name": "dummy"},
+            [{"type": "public-key", "alg": ES256.ALGORITHM}],
+        )
+    assert run.status == [1] and keys.questions == 0
+    assert [f.read_text() for f in files] == before
+    assert capsys.readouterr().err == (
+        "site: security key ready; waiting 10s for a request\n"
+        "site: the browser sent a touch check (site .dummy), not a request to register or "
+        "sign in: the site's request needs what km key does not offer, such as user "
+        "verification or a discoverable passkey; nothing stored\n"
+    )
+
+
 def test_sign_answers_with_the_stored_passkey(config: LoadedConfig, capsys) -> None:
     stored = _passkey()
     path = _manifest(config, _with_passkey(stored))
