@@ -1,8 +1,9 @@
 """`km login` implementation.
 
 Resolves ``<project>/<directories.manifests>/<slug>.yaml``'s effective
-login (F-56 D2) the way ``km mfa`` does, then hands it to the login menu.
-No field's value is ever printed.
+login (F-56 D2) the way ``km mfa`` does, then hands it to the login menu,
+whose ``k`` runs ``km key``'s exchange for the same slug. No field's value
+is ever printed.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import argparse
 
 from km import login_menu, logins
+from km.commands import _key
 from km.config import load as load_config
 from km.config import resolve_config_path
 from km.errors import report_error as _error
@@ -39,7 +41,13 @@ def run(args: argparse.Namespace, **menu_io) -> int:
         )
 
     try:
-        login_menu.run_login_menu(login, slug, open_login=not args.no_open, **menu_io)
+        login_menu.run_login_menu(
+            login,
+            slug,
+            open_login=not args.no_open,
+            security_key=_key.menu_exchange(cfg, manifests_dir, slug, register=True),
+            **menu_io,
+        )
     except login_menu.NotATTY:
         return _error("km login needs an interactive terminal")
     return 0
