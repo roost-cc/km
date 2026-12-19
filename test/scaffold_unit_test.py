@@ -27,7 +27,8 @@ from km.config import DEFAULT_DIRECTORIES
 from km.config import load as load_config
 from km.project import load_project
 
-_GITKEEPS = sorted(f"{name}/.gitkeep" for name in DEFAULT_DIRECTORIES.values())
+_GITKEEPS_IN_ORDER = [f"{name}/.gitkeep" for name in DEFAULT_DIRECTORIES.values()]
+_GITKEEPS = sorted(_GITKEEPS_IN_ORDER)
 
 
 @pytest.fixture(autouse=True)
@@ -352,37 +353,72 @@ def _fail_run(monkeypatch: pytest.MonkeyPatch, command: str, exc: BaseException 
     monkeypatch.setattr(_scaffold, "_run", failing)
 
 
+# km's files in the order `km init` links them.
+_LINKED = [".gitattributes", *_GITKEEPS_IN_ORDER, "config.yaml"]
+
+
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize(
-    "fail", [*DEFAULT_DIRECTORIES.values(), "config.yaml", "git-crypt init", "git commit", "git cat-file"]
+    "fail",
+    [
+        *DEFAULT_DIRECTORIES.values(),
+        *_LINKED,
+        "git init",
+        "git var GIT_AUTHOR_IDENT",
+        "git var GIT_COMMITTER_IDENT",
+        "git-crypt init",
+        "git add",
+        "git commit",
+        "git cat-file",
+    ],
 )
 def test_init_step_failure_can_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fail: str, nested: bool
 ) -> None:
-    """A failed `km init` reports one error and leaves the directory as it
-    was: no file, repo or directory it made, also the missing parents of a
-    nested `DIR`. So it can run again."""
+    """A failed `km init` reports one error, with the failed step's own
+    detail, and leaves the directory as it was: no file, repo or directory
+    it made, also the missing parents of a nested `DIR`, also after some
+    files were linked. So it can run again. Each case fails the mkdir,
+    link or command that it names."""
     root = tmp_path / "a" / "b" if nested else tmp_path
-    mkdir = os.mkdir
+    mkdir, link = os.mkdir, os.link
+    linked: list[str] = []
 
-    def failing(path, *a, **k) -> None:
+    def failing_mkdir(path, *a, **k) -> None:
         if Path(path) == root / fail:
             raise PermissionError(13, "Permission denied", str(path))
         mkdir(path, *a, **k)
 
+    def failing_link(src, dst, *a, **k) -> None:
+        name = _LINKED[len(linked)]
+        assert Path(dst).name == Path(name).name
+        if name == fail:
+            raise OSError(5, "Input/output error")
+        link(src, dst, *a, **k)
+        linked.append(name)
+
     # Its own scope: the fixtures' environment stays for the retry.
     with monkeypatch.context() as m:
-        if fail == "config.yaml":
-            _fail_write(m, "link")
+        if fail in _LINKED:
+            m.setattr(os, "link", failing_link)
+            detail = "OSError: [Errno 5] Input/output error"
         elif " " in fail:
             _fail_run(m, fail)
+            detail = {
+                "git var GIT_AUTHOR_IDENT": "git has no identity",
+                "git var GIT_COMMITTER_IDENT": "git has no identity",
+                "git cat-file": "the committed .gitattributes is not the one km wrote",
+            }.get(fail, f"`{fail}` failed: boom")
         else:
-            m.setattr(os, "mkdir", failing)
+            m.setattr(os, "mkdir", failing_mkdir)
+            detail = f"PermissionError: [Errno 13] Permission denied: '{root / fail}'"
         assert main(["init", str(root)]) == 1
     out, err = capsys.readouterr()
     assert out == ""
     assert err.count("error:") == 1 and err.count("\n") == 1, err
-    assert "removed what it made" in err
+    assert detail in err and "removed what it made" in err, err
+    if fail in _LINKED:
+        assert linked == _LINKED[: _LINKED.index(fail)]
     assert list(tmp_path.iterdir()) == []
     assert main(["init", str(root)]) == 0
     assert (root / "config.yaml").is_file()
@@ -798,17 +834,26 @@ def test_init_without_package_metadata_writes_nothing(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("missing", ["both", "committer"])
 def test_init_without_identity_cleans_up(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], git_config: Path
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_config: Path,
+    missing: str,
 ) -> None:
     """With `user.useConfigOnly`, git does not guess an identity from the
-    host name."""
+    host name. An author identity from the environment, and no committer
+    identity, fails too: km's own text, not git's, before any commit."""
     git_config.write_text("[user]\n\tuseConfigOnly = true\n")
     for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
         monkeypatch.delenv(name, raising=False)
+    if missing == "committer":
+        monkeypatch.setenv("GIT_AUTHOR_NAME", "Author")
+        monkeypatch.setenv("GIT_AUTHOR_EMAIL", "author@example.com")
     assert main(["init", str(tmp_path / "a" / "b")]) == 1
     err = capsys.readouterr().err
-    assert "git config --global user.name" in err and "git config --global user.email" in err
+    assert _scaffold._NO_IDENTITY in err and "Please tell me who you are" not in err, err
     assert list(tmp_path.iterdir()) == []
 
 
@@ -842,12 +887,23 @@ def test_init_gpg_unknown_id_writes_nothing(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("after_a_good_one", [False, True])
 def test_init_gpg_untrusted_key_cleans_up(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], untrusted_key: str
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    gpg_key: Callable[[str], str],
+    untrusted_key: str,
+    after_a_good_one: bool,
 ) -> None:
-    assert main(["init", str(tmp_path), "--gpg", untrusted_key]) == 1
-    assert "add-gpg-user" in capsys.readouterr().err
+    """A key that GPG does not trust fails `git-crypt add-gpg-user`, also
+    after a collaborator commit for a good key. The error holds GPG's own
+    message, and `km init` can run again without the key."""
+    good = ["--gpg", gpg_key("alice")] if after_a_good_one else []
+    assert main(["init", str(tmp_path), *good, "--gpg", untrusted_key]) == 1
+    err = capsys.readouterr().err
+    assert f"`git-crypt add-gpg-user -- {untrusted_key}` failed: gpg: " in err, err
     assert list(tmp_path.iterdir()) == []
+    assert main(["init", str(tmp_path), *good]) == 0
 
 
 def test_init_gpg_program_comes_from_git_config(
