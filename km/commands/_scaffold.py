@@ -141,6 +141,10 @@ def _run(argv: list[str], *, cwd: Path | None, env: dict[str, str]) -> bytes:
     return proc.stdout
 
 
+_BRANCH = "main"
+"""The first branch of a new project: `git init -b` and the printed steps
+both name it."""
+
 _NO_IDENTITY = (
     "git has no identity for a commit; set one with `git config --global user.name <name>` "
     "and `git config --global user.email <email>`"
@@ -161,13 +165,13 @@ _GPG_USERS = """\
 def _next_steps(root: Path, gpg: bool, readme: str) -> str:
     """The steps that follow a successful ``km init`` in ``root``."""
     return (
-        f"km init made a git repo with git-crypt in {root}, on branch main.\n"
+        f"km init made a git repo with git-crypt in {root}, on branch {_BRANCH}.\n"
         "\n"
         f"Next steps, in {root}:\n"
         f"{_GPG_USERS if gpg else _SAVE_KEY}"
         "  2. Create an empty remote repo. It must be private: git-crypt does not encrypt file names.\n"
         "  3. `git remote add origin <url>`\n"
-        "  4. `git push -u origin main`\n"
+        f"  4. `git push -u origin {_BRANCH}`\n"
         'The "New projects" section of km\'s README has the full text:\n'
         f"{readme}\n"
     )
@@ -265,7 +269,7 @@ def init(args: argparse.Namespace) -> int:
         # that km made it, and a `.git` that exists stops km as not empty.
         os.mkdir(root / ".git")
         trees.append(root / ".git")
-        _run(["git", "init", "--quiet", "-b", "main", str(root)], cwd=root, env=env)
+        _run(["git", "init", "--quiet", "-b", _BRANCH, str(root)], cwd=root, env=env)
         try:
             _run(["git", "var", "GIT_AUTHOR_IDENT"], cwd=root, env=env)
             _run(["git", "var", "GIT_COMMITTER_IDENT"], cwd=root, env=env)

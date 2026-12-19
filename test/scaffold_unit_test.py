@@ -403,6 +403,18 @@ def test_init_makes_a_git_repo_on_main(project: Path) -> None:
     )
 
 
+def test_init_branch_has_one_definition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`git init -b` and the printed steps take the branch from one name."""
+    monkeypatch.setattr(_scaffold, "_BRANCH", "stem")
+    assert main(["init", str(tmp_path)]) == 0
+    assert _git(tmp_path, "symbolic-ref", "--short", "HEAD") == b"stem\n"
+    out = capsys.readouterr().out
+    assert "on branch stem." in out and "`git push -u origin stem`" in out
+    assert "main" not in out
+
+
 def test_init_encrypts_config_and_manifests_only(project: Path) -> None:
     assert _git(project, "cat-file", "blob", "HEAD:config.yaml").startswith(refs.GIT_CRYPT_HEADER)
     assert yaml.safe_load((project / "config.yaml").read_text())["schema"] == max(refs.SUPPORTED_SCHEMAS)
