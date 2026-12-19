@@ -32,9 +32,12 @@ _GITKEEPS = sorted(f"{name}/.gitkeep" for name in DEFAULT_DIRECTORIES.values())
 
 @pytest.fixture(autouse=True)
 def git_config(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Each test's own git configuration, home and GPG home, so no test
-    reads the developer's. The first branch it names is `trunk`, so a
-    test sees that `km init` picks `main`. Returns the `gitconfig` file."""
+    """Each test's own git configuration, home and GPG home, and git's own
+    template (no `GIT_TEMPLATE_DIR`), so no test reads the developer's.
+    The first branch it names is `trunk`, so a test sees that `km init`
+    picks `main`. Returns the `gitconfig` file. A test that injects a
+    failure scopes it with `monkeypatch.context()`: `monkeypatch.undo()`
+    would undo this fixture too."""
     base = tmp_path_factory.mktemp("git-config")
     gitconfig = base / "gitconfig"
     gitconfig.write_text("[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = trunk\n")
@@ -44,6 +47,7 @@ def git_config(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mon
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     monkeypatch.setenv("HOME", str(base / "home"))
     monkeypatch.setenv("GNUPGHOME", str(base / "gnupg"))
+    monkeypatch.delenv("GIT_TEMPLATE_DIR", raising=False)
     return gitconfig
 
 
@@ -306,10 +310,6 @@ def test_init_keeps_a_tree_another_process_made(
             _git(root, "commit", "--quiet", "--allow-empty", "-m", "theirs")
         mkdir(path, *a, **k)
 
-    monkeypatch.setattr(os, "mkdir", other)
-    _fail_run(monkeypatch, "git-crypt add-gpg-user" if arrives == ".git-crypt" else "git-crypt init")
-    run = _scaffold._run
-
     def other_after_commit(argv: list[str], **k) -> bytes:
         """The other process makes `.git-crypt` just after km's first commit."""
         out = run(argv, **k)
@@ -318,10 +318,14 @@ def test_init_keeps_a_tree_another_process_made(
             (root / ".git-crypt" / "theirs").write_text("x\n")
         return out
 
-    monkeypatch.setattr(_scaffold, "_run", other_after_commit)
-    assert main(["init", str(root), "--gpg", key]) == 1
+    # Its own scope: the fixtures' environment stays for `_git` below.
+    with monkeypatch.context() as m:
+        m.setattr(os, "mkdir", other)
+        _fail_run(m, "git-crypt add-gpg-user" if arrives == ".git-crypt" else "git-crypt init")
+        run = _scaffold._run
+        m.setattr(_scaffold, "_run", other_after_commit)
+        assert main(["init", str(root), "--gpg", key]) == 1
     assert capsys.readouterr().err.count("error:") == 1
-    monkeypatch.undo()
     if arrives == ".git":
         assert _lines(_git(root, "log", "--format=%s")) == ["theirs"]
     elif arrives == ".git-crypt":
@@ -359,26 +363,27 @@ def test_init_step_failure_can_retry(
     was: no file, repo or directory it made, also the missing parents of a
     nested `DIR`. So it can run again."""
     root = tmp_path / "a" / "b" if nested else tmp_path
-    if fail == "config.yaml":
-        _fail_write(monkeypatch, "link")
-    elif " " in fail:
-        _fail_run(monkeypatch, fail)
-    else:
-        mkdir = os.mkdir
+    mkdir = os.mkdir
 
-        def failing(path, *a, **k) -> None:
-            if Path(path) == root / fail:
-                raise PermissionError(13, "Permission denied", str(path))
-            mkdir(path, *a, **k)
+    def failing(path, *a, **k) -> None:
+        if Path(path) == root / fail:
+            raise PermissionError(13, "Permission denied", str(path))
+        mkdir(path, *a, **k)
 
-        monkeypatch.setattr(os, "mkdir", failing)
-    assert main(["init", str(root)]) == 1
+    # Its own scope: the fixtures' environment stays for the retry.
+    with monkeypatch.context() as m:
+        if fail == "config.yaml":
+            _fail_write(m, "link")
+        elif " " in fail:
+            _fail_run(m, fail)
+        else:
+            m.setattr(os, "mkdir", failing)
+        assert main(["init", str(root)]) == 1
     out, err = capsys.readouterr()
     assert out == ""
     assert err.count("error:") == 1 and err.count("\n") == 1, err
     assert "removed what it made" in err
     assert list(tmp_path.iterdir()) == []
-    monkeypatch.undo()
     assert main(["init", str(root)]) == 0
     assert (root / "config.yaml").is_file()
     for name in DEFAULT_DIRECTORIES.values():
