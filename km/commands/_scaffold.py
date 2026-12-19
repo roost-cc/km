@@ -214,8 +214,12 @@ def init(args: argparse.Namespace) -> int:
     try:
         env = _git_env()
         if args.gpg:
+            # `GIT_DIR` names the new repo's `.git`, which does not exist yet:
+            # git reads the configuration that the new repo sees, not that of
+            # a repo around the cwd.
+            new_repo = {**env, "GIT_DIR": str(root / ".git")}
             try:
-                program = _run(["git", "config", "--get", "gpg.program"], cwd=None, env=env).decode().strip()
+                program = _run(["git", "config", "--get", "gpg.program"], cwd=None, env=new_repo).decode().strip()
             except _StepError:
                 program = "gpg"
             if shutil.which(program) is None:

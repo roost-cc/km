@@ -448,6 +448,38 @@ def test_init_gpg_program_comes_from_git_config(
     assert not root.exists()
 
 
+@pytest.mark.parametrize("bad", ["outer", "global"])
+def test_init_gpg_program_is_the_new_repos(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_config: Path,
+    gpg_key: Callable[[str], str],
+    bad: str,
+) -> None:
+    """The cwd is in another repo with its own `gpg.program`. `km init`
+    checks the program that the new repo sees, the global one, as
+    git-crypt does: a missing one in the outer repo does not stop it, and
+    a good one there does not hide a missing global one."""
+    key = gpg_key("alice")
+    missing = str(tmp_path / "no-such-gpg")
+    outer = tmp_path / "outer"
+    _git(tmp_path, "init", "--quiet", str(outer))
+    _git(outer, "config", "gpg.program", missing if bad == "outer" else shutil.which("gpg") or "gpg")
+    if bad == "global":
+        with git_config.open("a") as f:
+            f.write(f"[gpg]\n\tprogram = {missing}\n")
+    monkeypatch.chdir(outer)
+    root = tmp_path / "d"
+    if bad == "outer":
+        assert main(["init", str(root), "--gpg", key]) == 0
+        assert _git(root, "cat-file", "blob", "HEAD:config.yaml").startswith(refs.GIT_CRYPT_HEADER)
+    else:
+        assert main(["init", str(root), "--gpg", key]) == 1
+        assert f"`{missing}` is not on the PATH" in capsys.readouterr().err
+        assert not root.exists()
+
+
 @pytest.mark.parametrize("gpg", [False, True])
 def test_init_prints_next_steps(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], gpg_key: Callable[[str], str], gpg: bool
