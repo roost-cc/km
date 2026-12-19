@@ -629,6 +629,56 @@ _FIRST_STEP = {
 }
 
 
+@pytest.mark.parametrize("case", ["gitdir", "onbranch", "relative", "config-error"])
+def test_init_gpg_program_is_checked_where_git_crypt_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_config: Path,
+    gpg_key: Callable[[str], str],
+    case: str,
+) -> None:
+    """An `includeIf` on the new repo's path or branch applies only once
+    the repo exists: `km init` checks the program again after `git init`,
+    and fails before it writes a file or runs git-crypt. A relative
+    `gpg.program` is relative to `DIR`, not to the cwd. A `git config`
+    that fails (not exit status 1, "not set") stops `km init` too."""
+    key = gpg_key("alice")
+    missing = tmp_path / "no-such-gpg"
+    include = tmp_path / "include"
+    include.write_text(f"[gpg]\n\tprogram = {missing}\n")
+    root = tmp_path / "d"
+    if case == "gitdir":
+        git_config.write_text(git_config.read_text() + f'[includeIf "gitdir:{tmp_path}/"]\n\tpath = {include}\n')
+    elif case == "onbranch":
+        git_config.write_text(git_config.read_text() + f'[includeIf "onbranch:main"]\n\tpath = {include}\n')
+    elif case == "relative":
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        (cwd / "gprogram").symlink_to(shutil.which("gpg") or "gpg")
+        monkeypatch.chdir(cwd)
+        git_config.write_text(git_config.read_text() + "[gpg]\n\tprogram = ./gprogram\n")
+    else:
+        _fail_run(monkeypatch, "git config --get gpg.program")
+    run = _scaffold._run
+    ran: list[str] = []
+    monkeypatch.setattr(_scaffold, "_run", lambda argv, **k: ran.append(" ".join(argv[:2])) or run(argv, **k))
+    monkeypatch.setattr(_scaffold, "write_new", lambda *a, **k: pytest.fail("km init wrote a file"))
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert main(["init", str(root), "--gpg", key]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1, err
+    if case in ("gitdir", "onbranch"):
+        assert f"`{missing}` is not on the PATH" in err and "removed what it made" in err, err
+        assert "git init" in ran
+    elif case == "relative":
+        assert "`./gprogram` is not on the PATH" in err, err
+    else:
+        assert "`git config --get gpg.program` failed" in err, err
+    assert "git-crypt init" not in ran
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
 @pytest.mark.parametrize("gpg", [False, True])
 def test_init_prints_next_steps(
     tmp_path: Path,

@@ -212,6 +212,37 @@ def _readme_url() -> str:
     raise _StepError(f"km's package metadata has no Repository URL; {fix}")
 
 
+def _check_gpg(root: Path, ids: list[str], env: dict[str, str], *, made: bool) -> None:
+    """Raise :class:`_StepError` unless the GPG program that git-crypt runs
+    in the repo ``root`` starts and has a public key for each of ``ids``.
+
+    The program is git's ``gpg.program``, else ``gpg``; a relative path is
+    relative to ``root``, where git-crypt runs. Before the repo exists
+    (``made`` False), ``GIT_DIR`` names its ``.git``, so that git does not
+    read the configuration of a repo around the cwd. Some configuration
+    applies only once the repo exists (an ``includeIf`` on its path or
+    branch, a template's ``config``), so ``km init`` checks again after
+    ``git init``, with ``made`` True."""
+    cwd, git_env = (root, env) if made else (None, {**env, "GIT_DIR": str(root / ".git")})
+    try:
+        out = _run(["git", "config", "--get", "gpg.program"], cwd=cwd, env=git_env)
+        program = os.fsdecode(out.removesuffix(b"\n"))
+    except _StepError as err:
+        if err.status != 1:  # 1: the setting is not there; any other is a failure
+            raise
+        program = "gpg"
+    found = shutil.which(os.path.normpath(root / program) if os.sep in program else program)
+    if found is None:
+        raise _StepError(f"`{program}` is not on the PATH; km init --gpg needs GPG")
+    for gpg_id in ids:
+        try:
+            _run([found, "--batch", "--list-keys", "--", gpg_id], cwd=None, env=env)
+        except _StepError as err:
+            if err.status is None:
+                raise
+            raise _StepError(f"GPG has no public key for `{gpg_id}`") from None
+
+
 def init(args: argparse.Namespace) -> int:
     """Write a new project in ``args.dir``, a missing or empty directory:
     every directory that ``config.yaml`` names, with a ``.gitkeep`` in it,
@@ -240,24 +271,7 @@ def init(args: argparse.Namespace) -> int:
         readme = _readme_url()
         env = _git_env()
         if args.gpg:
-            # `GIT_DIR` names the new repo's `.git`, which does not exist yet:
-            # git reads the configuration that the new repo sees, not that of
-            # a repo around the cwd.
-            new_repo = {**env, "GIT_DIR": str(root / ".git")}
-            try:
-                out = _run(["git", "config", "--get", "gpg.program"], cwd=None, env=new_repo)
-                program = os.fsdecode(out.removesuffix(b"\n"))
-            except _StepError:
-                program = "gpg"
-            if shutil.which(program) is None:
-                return _error(f"`{program}` is not on the PATH; km init --gpg needs GPG")
-            for gpg_id in args.gpg:
-                try:
-                    _run([program, "--batch", "--list-keys", "--", gpg_id], cwd=None, env=env)
-                except _StepError as err:
-                    if err.status is None:
-                        raise
-                    return _error(f"GPG has no public key for `{gpg_id}`")
+            _check_gpg(root, args.gpg, env, made=False)
     except _StepError as err:
         return _error(err.detail)
 
@@ -295,6 +309,8 @@ def init(args: argparse.Namespace) -> int:
             _run(["git", "var", "GIT_COMMITTER_IDENT"], cwd=root, env=env)
         except _StepError:
             raise _StepError(_NO_IDENTITY) from None
+        if args.gpg:
+            _check_gpg(root, args.gpg, env, made=True)
         for rel, content in entries:
             write_new(root / rel, content)
             written.append(root / rel)
