@@ -648,6 +648,46 @@ def test_init_makes_a_git_repo_on_main(project: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("gpg", [False, True])
+def test_init_runs_only_its_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gpg_key: Callable[[str], str], gpg: bool
+) -> None:
+    """Every command that `km init` runs, with the real tools: no
+    `git-crypt export-key` or any other command that is not in this list,
+    so the key stays in `.git` only."""
+    extra = ["--gpg", gpg_key("alice")] if gpg else []
+    run = _scaffold._run
+    ran: list[str] = []
+
+    def recording(argv: list[str], **k) -> bytes:
+        ran.append(" ".join([Path(argv[0]).name, argv[1]]))
+        return run(argv, **k)
+
+    monkeypatch.setattr(_scaffold, "_run", recording)
+    assert main(["init", str(tmp_path), *extra]) == 0
+    check_gpg = ["git config", "gpg --batch"] if gpg else []
+    assert ran == [
+        "git rev-parse",
+        *check_gpg,
+        "git init",
+        "git var",
+        "git var",
+        *check_gpg,
+        "git-crypt init",
+        "git add",
+        "git commit",
+        "git rev-parse",
+        *(["git-crypt add-gpg-user"] if gpg else []),
+        "git ls-tree",
+        "git diff",
+        "git cat-file",
+        "git check-attr",
+        "git cat-file",
+        "git cat-file",
+        "git status",
+    ]
+
+
 def test_init_branch_has_one_definition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
