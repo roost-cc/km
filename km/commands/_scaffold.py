@@ -115,8 +115,12 @@ def _say(stream: TextIO, text: str) -> None:
 
 
 class _StepError(Exception):
-    """An external command of ``km init`` failed; the message says which
-    and holds its error text on one line."""
+    """A step of ``km init`` failed. ``detail`` says which, on one line,
+    with the failed command's error text."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
 
 
 def _git_env() -> dict[str, str]:
@@ -222,7 +226,7 @@ def init(args: argparse.Namespace) -> int:
                 except _StepError:
                     return _error(f"GPG has no public key for `{gpg_id}`")
     except _StepError as err:
-        return _error(str(err))
+        return _error(err.detail)
 
     schema = max(refs.SUPPORTED_SCHEMAS)
     directories = ", ".join(f"{key}: {name}" for key, name in DEFAULT_DIRECTORIES.items())
@@ -276,10 +280,13 @@ def init(args: argparse.Namespace) -> int:
                 d.rmdir()
         if isinstance(err, FileExistsError):
             return _error(not_empty)
-        if isinstance(err, OSError | _StepError):
-            detail = describe_error(err) if isinstance(err, OSError) else str(err)
-            return _error(f"cannot write a project in {root}: {detail}; km init removed what it made")
-        raise
+        if isinstance(err, _StepError):
+            detail = err.detail
+        elif isinstance(err, OSError):
+            detail = describe_error(err)
+        else:
+            raise
+        return _error(f"cannot write a project in {root}: {detail}; km init removed what it made")
     _say(sys.stdout, _next_steps(root, bool(args.gpg), readme))
     return 0
 
