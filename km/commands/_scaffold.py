@@ -64,7 +64,7 @@ def write_new(path: Path, text: str, root: Path | None = None) -> None:
     gives it its name, so ``path`` exists only with the whole text. Raises
     :class:`FileExistsError`, and writes nothing, when ``path`` exists.
     After the link, nothing fails the write: a staging file km cannot
-    remove is a warning, and a report that cannot be printed is dropped."""
+    remove is a warning. The caller reports the write, once it is final."""
     root = path.parent if root is None else root
     fd = _open_dirs(root, path.parent.relative_to(root).parts)
     try:
@@ -85,7 +85,6 @@ def write_new(path: Path, text: str, root: Path | None = None) -> None:
             )
     finally:
         os.close(fd)
-    _say(sys.stdout, f"wrote {path}\n")
 
 
 def _open_dirs(root: Path, parts: tuple[str, ...]) -> int:
@@ -332,4 +331,5 @@ def new(args: argparse.Namespace) -> int:
         return _error(f"{path} exists; km new never overwrites a file")
     except OSError as err:
         return _error(f"cannot write {path}: {describe_error(err)}")
+    _say(sys.stdout, f"wrote {path}\n")
     return 0

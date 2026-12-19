@@ -196,37 +196,28 @@ def test_write_new_failure_leaves_no_final_file(tmp_path: Path, monkeypatch: pyt
     assert list(path.parent.iterdir()) == [path]
 
 
-@pytest.mark.parametrize("after", ["unlink", "stdout", "both"])
 def test_write_new_post_publish_failure_has_success_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    after: str,
 ) -> None:
     """After the link, the file is written: a staging file km cannot
-    remove is a warning, and a closed stdout is ignored. A retry is
-    refused as for any existing file."""
+    remove is a warning. A retry is refused as for any existing file."""
     path = tmp_path / "x.yaml"
     unlink = os.unlink
-    if after in ("unlink", "both"):
 
-        def failing(name, *a, **k) -> None:
-            if str(name).endswith(".tmp"):
-                raise PermissionError(13, "Permission denied", str(name))
-            unlink(name, *a, **k)
+    def failing(name, *a, **k) -> None:
+        if str(name).endswith(".tmp"):
+            raise PermissionError(13, "Permission denied", str(name))
+        unlink(name, *a, **k)
 
-        monkeypatch.setattr(os, "unlink", failing)
-    if after in ("stdout", "both"):
-
-        def closed(_text: str) -> int:
-            raise BrokenPipeError(32, "Broken pipe")
-
-        monkeypatch.setattr(_scaffold.sys.stdout, "write", closed)
+    monkeypatch.setattr(os, "unlink", failing)
     _scaffold.write_new(path, "complete\n")
     monkeypatch.undo()
     assert path.read_text() == "complete\n"
-    err = capsys.readouterr().err
-    assert ("cannot remove the staging file" in err) == (after != "stdout")
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "cannot remove the staging file" in err
     with pytest.raises(FileExistsError):
         _scaffold.write_new(path, "retry\n")
     assert path.read_text() == "complete\n"
@@ -380,7 +371,8 @@ def test_init_step_failure_can_retry(
 
         monkeypatch.setattr(Path, "mkdir", failing)
     assert main(["init", str(root)]) == 1
-    err = capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert out == ""
     assert err.count("error:") == 1 and err.count("\n") == 1, err
     assert "removed what it made" in err
     assert list(tmp_path.iterdir()) == []
@@ -539,6 +531,7 @@ def test_init_prints_next_steps(
     extra = ["--gpg", gpg_key("alice")] if gpg else []
     assert main(["init", str(tmp_path), *extra]) == 0
     out = capsys.readouterr().out
+    assert out.startswith("km init made a git repo") and "wrote" not in out, out
     first = ["git-crypt unlock", "git-crypt add-gpg-user"] if gpg else ["git-crypt export-key"]
     wanted = [*first, "private", "git remote add origin", "git push -u origin main", "New projects", "#new-projects\n"]
     at = [out.find(w) for w in wanted]
@@ -582,6 +575,26 @@ def test_new_vendor(project: Path) -> None:
     assert '# login: { $ref: "<login manifest>.yaml#/login" }' in text
     assert m["secrets"]
     assert list(m["rotation"]["groups"]) == ["y"]
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_new_reports_the_write(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], closed: bool
+) -> None:
+    """`km new` reports its file once it is written. A closed stdout does
+    not fail the write."""
+    capsys.readouterr()
+    if closed:
+
+        def broken(_text: str) -> int:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        monkeypatch.setattr(_scaffold.sys.stdout, "write", broken)
+    assert main(["new", "login", "x"]) == 0
+    monkeypatch.undo()
+    path = project / "manifests" / "x.yaml"
+    assert path.is_file()
+    assert capsys.readouterr().out == ("" if closed else f"wrote {path}\n")
 
 
 def test_new_accepts_a_nested_slug(project: Path) -> None:
