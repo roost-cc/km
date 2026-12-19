@@ -28,6 +28,7 @@ from importlib.resources import files
 from pathlib import Path
 from string import Template
 from typing import TextIO
+from urllib.parse import urlsplit
 
 from km import fileio, refs
 from km.config import DEFAULT_DIRECTORIES, resolve_config_path
@@ -189,20 +190,26 @@ def _next_steps(root: Path, gpg: bool, readme: str) -> str:
     )
 
 
-def _readme_url() -> str | None:
+def _readme_url() -> str:
     """The "New projects" section of km's README: km's ``Repository`` URL
-    from the installed package's metadata, then ``#new-projects``. None if
-    km has no metadata (it runs from a source tree that is not installed)
-    or the metadata has no such URL."""
+    from the installed package's metadata (a ``Project-URL`` entry
+    ``Repository, <url>``), then ``#new-projects``. Raises
+    :class:`_StepError` if km cannot read its metadata, or it has no such
+    entry with an ``http`` or ``https`` URL."""
+    fix = "install km again"
     try:
         entries = metadata("km").get_all("Project-URL") or []
     except PackageNotFoundError:
-        return None
+        raise _StepError(f"km has no package metadata; {fix}") from None
+    except OSError as err:
+        raise _StepError(f"cannot read km's package metadata: {describe_error(err)}; {fix}") from None
     for entry in entries:
-        label, _, url = entry.partition(", ")
+        label, _, url = (part.strip() for part in entry.partition(","))
         if label == "Repository":
-            return f"{url}#new-projects"
-    return None
+            parts = urlsplit(url)
+            if parts.scheme in ("http", "https") and parts.netloc:
+                return f"{url}#new-projects"
+    raise _StepError(f"km's package metadata has no Repository URL; {fix}")
 
 
 def init(args: argparse.Namespace) -> int:
@@ -229,10 +236,8 @@ def init(args: argparse.Namespace) -> int:
     for tool in ("git", "git-crypt"):
         if shutil.which(tool) is None:
             return _error(f"`{tool}` is not on the PATH; km init needs `git` and `git-crypt`")
-    readme = _readme_url()
-    if readme is None:
-        return _error("km's package metadata is missing or has no Repository URL; install km again")
     try:
+        readme = _readme_url()
         env = _git_env()
         if args.gpg:
             # `GIT_DIR` names the new repo's `.git`, which does not exist yet:

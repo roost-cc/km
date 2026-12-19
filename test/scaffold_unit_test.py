@@ -477,26 +477,46 @@ def test_init_check_failure_is_one_line_and_writes_nothing(
     assert sorted(p.name for p in tmp_path.rglob("*")) == before
 
 
-@pytest.mark.parametrize("case", ["missing", "no-repository-url"])
+def _sample_metadata(monkeypatch: pytest.MonkeyPatch, *urls: str) -> None:
+    """km's package metadata, with a `Project-URL` entry for each of ``urls``."""
+    meta = email.message.Message()
+    for url in urls:
+        meta["Project-URL"] = url
+    monkeypatch.setattr(_scaffold, "metadata", lambda _name: meta)
+
+
+@pytest.mark.parametrize(
+    ("case", "detail"),
+    [
+        ("missing", "km has no package metadata"),
+        ("unreadable", "cannot read km's package metadata: PermissionError"),
+        ("Homepage, https://example.com", "no Repository URL"),
+        ("Repository", "no Repository URL"),
+        ("Repository, ", "no Repository URL"),
+        ("Repository, not a url", "no Repository URL"),
+    ],
+)
 def test_init_without_package_metadata_writes_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str, detail: str
 ) -> None:
     """km run from a source tree that is not installed has no package
-    metadata; an install can have metadata with no `Repository` URL. Each
-    gives one error line, not a traceback, and `km init` writes nothing."""
+    metadata; an install can have metadata that km cannot read, or with no
+    usable `Repository` URL. Each gives one error line, not a traceback,
+    and `km init` writes nothing."""
 
     def metadata(name: str) -> email.message.Message:
         if case == "missing":
             raise PackageNotFoundError(name)
-        meta = email.message.Message()
-        meta["Project-URL"] = "Homepage, https://example.com"
-        return meta
+        raise PermissionError(13, "Permission denied", "METADATA")
 
-    monkeypatch.setattr(_scaffold, "metadata", metadata)
+    if case in ("missing", "unreadable"):
+        monkeypatch.setattr(_scaffold, "metadata", metadata)
+    else:
+        _sample_metadata(monkeypatch, case)
     assert main(["init", str(tmp_path / "a")]) == 1
     err = capsys.readouterr().err
     assert err.count("error:") == 1 and err.count("\n") == 1, err
-    assert "no Repository URL; install km again" in err
+    assert detail in err and err.endswith("; install km again\n"), err
     assert list(tmp_path.iterdir()) == []
 
 
@@ -596,18 +616,43 @@ def test_init_gpg_program_is_the_new_repos(
         assert not root.exists()
 
 
+_FIRST_STEP = {
+    False: (
+        "  1. Save the key: `git-crypt export-key <file>`. Keep <file> safe and outside the repo.\n"
+        "     The key is only in this checkout until you do. A new clone needs it:\n"
+        "     `git-crypt unlock <file>`.\n"
+    ),
+    True: (
+        "  1. Each GPG user that you named unlocks a new clone with `git-crypt unlock`.\n"
+        "     To add a user: `git-crypt add-gpg-user <id>`, then push.\n"
+    ),
+}
+
+
 @pytest.mark.parametrize("gpg", [False, True])
 def test_init_prints_next_steps(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], gpg_key: Callable[[str], str], gpg: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    gpg_key: Callable[[str], str],
+    gpg: bool,
 ) -> None:
+    """The whole text of the next steps, with the link built from the
+    `Repository` URL of km's metadata."""
+    _sample_metadata(monkeypatch, "Homepage, https://example.com", "Repository, https://example.org/km")
     extra = ["--gpg", gpg_key("alice")] if gpg else []
     assert main(["init", str(tmp_path), *extra]) == 0
-    out = capsys.readouterr().out
-    assert out.startswith("km init made a git repo") and "wrote" not in out, out
-    first = ["git-crypt unlock", "git-crypt add-gpg-user"] if gpg else ["git-crypt export-key"]
-    wanted = [*first, "private", "git remote add origin", "git push -u origin main", "New projects", "#new-projects\n"]
-    at = [out.find(w) for w in wanted]
-    assert -1 not in at and at == sorted(at), out
+    assert capsys.readouterr().out == (
+        f"km init made a git repo with git-crypt in {tmp_path}, on branch main.\n"
+        "\n"
+        f"Next steps, in {tmp_path}:\n"
+        f"{_FIRST_STEP[gpg]}"
+        "  2. Create an empty remote repo. It must be private: git-crypt does not encrypt file names.\n"
+        "  3. `git remote add origin <url>`\n"
+        "  4. `git push -u origin main`\n"
+        'The "New projects" section of km\'s README has the full text:\n'
+        "https://example.org/km#new-projects\n"
+    )
 
 
 def test_init_writes_config_and_every_directory(project: Path) -> None:
