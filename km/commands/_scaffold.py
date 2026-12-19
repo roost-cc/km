@@ -23,7 +23,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from importlib.metadata import metadata
+from importlib.metadata import PackageNotFoundError, metadata
 from importlib.resources import files
 from pathlib import Path
 from string import Template
@@ -175,8 +175,14 @@ def _next_steps(root: Path, gpg: bool, readme: str) -> str:
 
 def _readme_url() -> str | None:
     """The "New projects" section of km's README: km's ``Repository`` URL
-    from the installed package's metadata, then ``#new-projects``."""
-    for entry in metadata("km").get_all("Project-URL") or []:
+    from the installed package's metadata, then ``#new-projects``. None if
+    km has no metadata (it runs from a source tree that is not installed)
+    or the metadata has no such URL."""
+    try:
+        entries = metadata("km").get_all("Project-URL") or []
+    except PackageNotFoundError:
+        return None
+    for entry in entries:
         label, _, url = entry.partition(", ")
         if label == "Repository":
             return f"{url}#new-projects"
@@ -209,7 +215,7 @@ def init(args: argparse.Namespace) -> int:
             return _error(f"`{tool}` is not on the PATH; km init needs `git` and `git-crypt`")
     readme = _readme_url()
     if readme is None:
-        return _error("km's package metadata has no Repository URL; install km again")
+        return _error("km's package metadata is missing or has no Repository URL; install km again")
     try:
         env = _git_env()
         if args.gpg:

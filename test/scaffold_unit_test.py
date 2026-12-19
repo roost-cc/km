@@ -6,11 +6,13 @@ test with its own git configuration and GPG home, and fail without them.
 
 from __future__ import annotations
 
+import email.message
 import os
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterator
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import pytest
@@ -425,6 +427,29 @@ def test_init_missing_tool_writes_nothing(
     monkeypatch.setattr(_scaffold.shutil, "which", lambda name, *a, **k: None if name == tool else which(name, *a, **k))
     assert main(["init", str(tmp_path / "a")]) == 1
     assert f"`{tool}` is not on the PATH" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("case", ["missing", "no-repository-url"])
+def test_init_without_package_metadata_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """km run from a source tree that is not installed has no package
+    metadata; an install can have metadata with no `Repository` URL. Each
+    gives one error line, not a traceback, and `km init` writes nothing."""
+
+    def metadata(name: str) -> email.message.Message:
+        if case == "missing":
+            raise PackageNotFoundError(name)
+        meta = email.message.Message()
+        meta["Project-URL"] = "Homepage, https://example.com"
+        return meta
+
+    monkeypatch.setattr(_scaffold, "metadata", metadata)
+    assert main(["init", str(tmp_path / "a")]) == 1
+    err = capsys.readouterr().err
+    assert err.count("error:") == 1 and err.count("\n") == 1, err
+    assert "no Repository URL; install km again" in err
     assert list(tmp_path.iterdir()) == []
 
 
