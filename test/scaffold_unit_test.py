@@ -1,8 +1,16 @@
-"""`km init` and `km new` (F-180 D4): a project and manifests from km's templates."""
+"""`km init` and `km new` (F-180 D4): a project and manifests from km's templates.
+
+The `km init` tests run the real `git`, `git-crypt` and `gpg` (S-2173), each
+test with its own git configuration and GPG home, and fail without them.
+"""
 
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -15,6 +23,94 @@ from km.commands._validate import _validate_file
 from km.config import DEFAULT_DIRECTORIES
 from km.config import load as load_config
 from km.project import load_project
+
+_GITKEEPS = sorted(f"{name}/.gitkeep" for name in DEFAULT_DIRECTORIES.values())
+
+
+@pytest.fixture(autouse=True)
+def git_config(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Each test's own git configuration, home and GPG home, so no test
+    reads the developer's. The first branch it names is `trunk`, so a
+    test sees that `km init` picks `main`. Returns the `gitconfig` file."""
+    base = tmp_path_factory.mktemp("git-config")
+    gitconfig = base / "gitconfig"
+    gitconfig.write_text("[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = trunk\n")
+    (base / "home").mkdir()
+    (base / "gnupg").mkdir(mode=0o700)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+    monkeypatch.setenv("HOME", str(base / "home"))
+    monkeypatch.setenv("GNUPGHOME", str(base / "gnupg"))
+    return gitconfig
+
+
+def _gpg_home() -> str:
+    """A new GPG home. `mkdtemp` gives a short path: GPG's agent socket
+    has a path-length limit that pytest's `tmp_path` can pass on macOS."""
+    home = tempfile.mkdtemp()
+    os.chmod(home, 0o700)
+    return home
+
+
+def _gpg(home: str, *args: str) -> bytes:
+    env = {**os.environ, "GNUPGHOME": home}
+    return subprocess.run(["gpg", "--batch", *args], env=env, check=True, capture_output=True).stdout
+
+
+def _new_key(home: str, name: str) -> str:
+    """A new key without a passphrase in ``home``; returns its fingerprint."""
+    email = f"{name}@example.com"
+    _gpg(home, "--passphrase", "", "--quick-generate-key", f"{name} <{email}>", "default", "default", "never")
+    listing = _gpg(home, "--with-colons", "--list-keys", email).decode()
+    return next(line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr:"))
+
+
+def _drop_gpg_home(home: str) -> None:
+    subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": home}, check=False)
+    shutil.rmtree(home, ignore_errors=True)
+
+
+@pytest.fixture
+def gpg_key(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], str]]:
+    """A GPG home as `GNUPGHOME`; the fixture's value makes a key that GPG
+    trusts there (its own) and returns the key's fingerprint."""
+    home = _gpg_home()
+    monkeypatch.setenv("GNUPGHOME", home)
+    yield lambda name: _new_key(home, name)
+    _drop_gpg_home(home)
+
+
+@pytest.fixture
+def untrusted_key(gpg_key: Callable[[str], str]) -> Iterator[str]:
+    """The fingerprint of a key that `GNUPGHOME` has, but does not trust:
+    made in a second GPG home and imported."""
+    gpg_key("owner")
+    other = _gpg_home()
+    try:
+        fingerprint = _new_key(other, "stranger")
+        _gpg(os.environ["GNUPGHOME"], "--import", _export(other, fingerprint))
+        yield fingerprint
+    finally:
+        _drop_gpg_home(other)
+
+
+def _export(home: str, fingerprint: str) -> str:
+    """The armored public key ``fingerprint`` of ``home``, in a file in ``home``."""
+    path = Path(home) / "public.asc"
+    path.write_bytes(_gpg(home, "--armor", "--export", fingerprint))
+    return str(path)
+
+
+def _git(root: Path, *args: str) -> bytes:
+    """``git -C root args``, without git's repo variables (a test sets
+    `GIT_DIR`); returns the stdout."""
+    return subprocess.run(
+        ["git", "-C", str(root), *args], env=_scaffold._git_env(), check=True, capture_output=True
+    ).stdout
+
+
+def _lines(out: bytes) -> list[str]:
+    return out.decode().splitlines()
 
 
 @pytest.fixture
@@ -136,55 +232,92 @@ def test_write_new_post_publish_failure_has_success_state(
     assert path.read_text() == "complete\n"
 
 
-@pytest.mark.parametrize("existing", ["file", "dangling", "loop", "directory"])
-def test_init_existing_dangling_config_writes_nothing(
+def _listing(root: Path) -> list[str]:
+    return sorted(p.name for p in root.iterdir())
+
+
+@pytest.mark.parametrize(
+    "existing",
+    ["file", "directory", "dotfile", "git", *(f"config-{s}" for s in ("file", "dangling", "loop", "directory"))],
+)
+def test_init_refuses_a_directory_that_is_not_empty(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], existing: str
 ) -> None:
-    """Any entry named `config.yaml` (also a dangling or looping symlink)
-    makes `km init` refuse before it creates a directory."""
+    """Any entry in `DIR`, also a dangling or looping symlink named
+    `config.yaml`, makes `km init` refuse before it writes anything."""
     config = tmp_path / "config.yaml"
     if existing == "file":
+        (tmp_path / "notes.txt").write_text("x\n")
+    elif existing == "directory":
+        (tmp_path / "data").mkdir()
+    elif existing == "dotfile":
+        (tmp_path / ".env").write_text("x\n")
+    elif existing == "git":
+        (tmp_path / ".git").mkdir()
+    elif existing == "config-file":
         config.write_text("schema: 2\n")
-    elif existing == "dangling":
+    elif existing == "config-dangling":
         config.symlink_to(tmp_path / "absent.yaml")
-    elif existing == "loop":
+    elif existing == "config-loop":
         config.symlink_to(config)
     else:
         config.mkdir()
+    before = _listing(tmp_path)
     assert main(["init", str(tmp_path)]) == 1
-    assert "config.yaml exists" in capsys.readouterr().err
-    assert [p.name for p in tmp_path.iterdir()] == ["config.yaml"]
+    assert "is not empty" in capsys.readouterr().err
+    assert _listing(tmp_path) == before
 
 
-def test_init_config_arrives_before_write(
+def test_init_keeps_a_file_it_did_not_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A `config.yaml` made after the first test and before the link is
-    kept, and `km init` removes the directories it created."""
+    """A `config.yaml` made after the checks and before km's link is kept,
+    and `km init` removes everything it made."""
     link = os.link
 
     def config_arrives(src, dst, *a, **k) -> None:
-        (tmp_path / "config.yaml").write_text("schema: 2\n")
+        if str(dst) == "config.yaml":
+            (tmp_path / "config.yaml").write_text("schema: 2\n")
         link(src, dst, *a, **k)
 
     monkeypatch.setattr(os, "link", config_arrives)
     assert main(["init", str(tmp_path)]) == 1
-    assert "config.yaml exists" in capsys.readouterr().err
-    assert [p.name for p in tmp_path.iterdir()] == ["config.yaml"]
+    assert "is not empty" in capsys.readouterr().err
+    assert _listing(tmp_path) == ["config.yaml"]
     assert (tmp_path / "config.yaml").read_text() == "schema: 2\n"
 
 
+def _fail_run(monkeypatch: pytest.MonkeyPatch, command: str, exc: BaseException | None = None) -> None:
+    """Make :func:`_scaffold._run` fail for the command whose argv starts
+    with ``command``: raise ``exc`` (default: its own error), or, for
+    `git cat-file`, return a plain-text blob."""
+    run = _scaffold._run
+
+    def failing(argv: list[str], **k) -> bytes:
+        if " ".join(argv).startswith(command):
+            if command == "git cat-file":
+                return b"plain"
+            raise exc or _scaffold._StepError(f"`{command}` failed: boom")
+        return run(argv, **k)
+
+    monkeypatch.setattr(_scaffold, "_run", failing)
+
+
 @pytest.mark.parametrize("nested", [False, True])
-@pytest.mark.parametrize("fail", [*DEFAULT_DIRECTORIES.values(), "config.yaml"])
-def test_init_directory_failure_can_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str, nested: bool
+@pytest.mark.parametrize(
+    "fail", [*DEFAULT_DIRECTORIES.values(), "config.yaml", "git-crypt init", "git commit", "git cat-file"]
+)
+def test_init_step_failure_can_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fail: str, nested: bool
 ) -> None:
     """A failed `km init` reports one error and leaves the directory as it
-    was: no `config.yaml` and no directory it created, also the missing
-    parents of a nested `DIR`. So it can run again."""
+    was: no file, repo or directory it made, also the missing parents of a
+    nested `DIR`. So it can run again."""
     root = tmp_path / "a" / "b" if nested else tmp_path
     if fail == "config.yaml":
         _fail_write(monkeypatch, "link")
+    elif " " in fail:
+        _fail_run(monkeypatch, fail)
     else:
         mkdir = Path.mkdir
 
@@ -195,12 +328,137 @@ def test_init_directory_failure_can_retry(
 
         monkeypatch.setattr(Path, "mkdir", failing)
     assert main(["init", str(root)]) == 1
+    err = capsys.readouterr().err
+    assert err.count("error:") == 1 and err.count("\n") == 1, err
+    assert "removed what it made" in err
     assert list(tmp_path.iterdir()) == []
     monkeypatch.undo()
     assert main(["init", str(root)]) == 0
     assert (root / "config.yaml").is_file()
     for name in DEFAULT_DIRECTORIES.values():
         assert (root / name).is_dir()
+
+
+def test_init_interrupt_cleans_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "a"
+    _fail_run(monkeypatch, "git commit", KeyboardInterrupt())
+    assert main(["init", str(root)]) == 130
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_init_makes_a_git_repo_on_main(project: Path) -> None:
+    """The branch is `main` though the git configuration names `trunk`."""
+    assert _git(project, "symbolic-ref", "--short", "HEAD") == b"main\n"
+    assert _lines(_git(project, "log", "--format=%s")) == ["km init"]
+    assert sorted(_lines(_git(project, "ls-files"))) == sorted([".gitattributes", "config.yaml", *_GITKEEPS])
+    assert _git(project, "status", "--short") == b""
+    assert [n for n in _listing(project) if n != ".git"] == sorted(
+        [".gitattributes", "config.yaml", *DEFAULT_DIRECTORIES.values()]
+    )
+
+
+def test_init_encrypts_config_and_manifests_only(project: Path) -> None:
+    assert _git(project, "cat-file", "blob", "HEAD:config.yaml").startswith(refs.GIT_CRYPT_HEADER)
+    assert yaml.safe_load((project / "config.yaml").read_text())["schema"] == max(refs.SUPPORTED_SCHEMAS)
+    (project / "manifests" / "a").mkdir()
+    (project / "manifests" / "a" / "b.yaml").write_text("secrets: {}\n")
+    (project / "runbooks" / "x.md").write_text("# x\n")
+    _git(project, "add", "manifests/a/b.yaml", "runbooks/x.md")
+    _git(project, "commit", "--quiet", "-m", "add")
+    assert _git(project, "cat-file", "blob", "HEAD:manifests/a/b.yaml").startswith(refs.GIT_CRYPT_HEADER)
+    assert _git(project, "cat-file", "blob", "HEAD:runbooks/x.md") == b"# x\n"
+    encrypted = ["config.yaml", "manifests/x.yaml", "manifests/a/b.yaml"]
+    plain = ["runbooks/config.yaml", *(f"{n}/x.yaml" for k, n in DEFAULT_DIRECTORIES.items() if k != "manifests")]
+    out = _lines(_git(project, "check-attr", "filter", "--", *encrypted, *plain))
+    assert out == [f"{p}: filter: git-crypt" for p in encrypted] + [f"{p}: filter: unspecified" for p in plain]
+
+
+@pytest.mark.parametrize("tool", ["git", "git-crypt"])
+def test_init_missing_tool_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tool: str
+) -> None:
+    which = shutil.which
+    monkeypatch.setattr(_scaffold.shutil, "which", lambda name, *a, **k: None if name == tool else which(name, *a, **k))
+    assert main(["init", str(tmp_path / "a")]) == 1
+    assert f"`{tool}` is not on the PATH" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_init_without_identity_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], git_config: Path
+) -> None:
+    """With `user.useConfigOnly`, git does not guess an identity from the
+    host name."""
+    git_config.write_text("[user]\n\tuseConfigOnly = true\n")
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+    assert main(["init", str(tmp_path / "a" / "b")]) == 1
+    err = capsys.readouterr().err
+    assert "git config --global user.name" in err and "git config --global user.email" in err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_init_ignores_git_dir_of_another_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    other = tmp_path / "other"
+    _git(tmp_path, "init", "--quiet", str(other))
+    _git(other, "commit", "--quiet", "--allow-empty", "-m", "one")
+    config = (other / ".git" / "config").read_text()
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert main(["init", str(tmp_path / "new")]) == 0
+    assert (tmp_path / "new" / ".git").is_dir()
+    assert _git(other, "rev-list", "--count", "HEAD") == b"1\n"
+    assert (other / ".git" / "config").read_text() == config
+
+
+def test_init_gpg_adds_each_user(tmp_path: Path, gpg_key: Callable[[str], str]) -> None:
+    a, b = gpg_key("alice"), gpg_key("bob")
+    assert main(["init", str(tmp_path), "--gpg", a, "--gpg", b]) == 0
+    assert _lines(_git(tmp_path, "log", "--format=%s")) == ["Add 1 git-crypt collaborator"] * 2 + ["km init"]
+    keys = sorted(Path(p).name for p in _lines(_git(tmp_path, "ls-files", ".git-crypt")) if p.endswith(".gpg"))
+    assert keys == sorted([f"{a}.gpg", f"{b}.gpg"])
+    assert _git(tmp_path, "status", "--short") == b""
+
+
+def test_init_gpg_unknown_id_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], gpg_key: Callable[[str], str]
+) -> None:
+    gpg_key("alice")
+    assert main(["init", str(tmp_path / "a"), "--gpg", "nobody@example.com"]) == 1
+    assert "nobody@example.com" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_init_gpg_untrusted_key_cleans_up(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], untrusted_key: str
+) -> None:
+    assert main(["init", str(tmp_path), "--gpg", untrusted_key]) == 1
+    assert "add-gpg-user" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_init_gpg_program_comes_from_git_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], git_config: Path
+) -> None:
+    program = str(tmp_path / "no-such-gpg")
+    with git_config.open("a") as f:
+        f.write(f"[gpg]\n\tprogram = {program}\n")
+    root = tmp_path / "a"
+    assert main(["init", str(root), "--gpg", "x"]) == 1
+    assert program in capsys.readouterr().err
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("gpg", [False, True])
+def test_init_prints_next_steps(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], gpg_key: Callable[[str], str], gpg: bool
+) -> None:
+    extra = ["--gpg", gpg_key("alice")] if gpg else []
+    assert main(["init", str(tmp_path), *extra]) == 0
+    out = capsys.readouterr().out
+    first = ["git-crypt unlock", "git-crypt add-gpg-user"] if gpg else ["git-crypt export-key"]
+    wanted = [*first, "private", "git remote add origin", "git push -u origin main", "New projects", "#new-projects\n"]
+    at = [out.find(w) for w in wanted]
+    assert -1 not in at and at == sorted(at), out
 
 
 def test_init_writes_config_and_every_directory(project: Path) -> None:
@@ -221,17 +479,6 @@ def test_init_in_a_named_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert main(["init", "creds"]) == 0
     assert (tmp_path / "creds" / "config.yaml").is_file()
     assert (tmp_path / "creds" / "manifests").is_dir()
-
-
-def test_init_refuses_a_directory_with_a_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (tmp_path / "config.yaml").write_text("schema: 2\n")
-    monkeypatch.chdir(tmp_path)
-    assert main(["init"]) == 1
-    assert "config.yaml exists" in capsys.readouterr().err
-    assert (tmp_path / "config.yaml").read_text() == "schema: 2\n"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.yaml"]
 
 
 def test_new_login(project: Path) -> None:
@@ -269,7 +516,7 @@ def test_new_quotes_a_slug_that_yaml_would_read_otherwise(project: Path) -> None
 def test_new_refuses_a_text_that_is_not_a_slug(project: Path, slug: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["new", "login", slug]) == 1
     assert "is not a slug" in capsys.readouterr().err
-    assert list((project / "manifests").iterdir()) == []
+    assert _listing(project / "manifests") == [".gitkeep"]
 
 
 @pytest.mark.parametrize(
@@ -306,6 +553,7 @@ def test_new_rejects_symlinked_manifest_parent(
     outside = project.parent / f"{project.name}-outside"
     outside.mkdir()
     if link == "manifests":
+        (project / "manifests" / ".gitkeep").unlink()
         (project / "manifests").rmdir()
     (project / link).symlink_to(outside, target_is_directory=True)
     assert main(["new", "login", slug]) == 1
@@ -360,7 +608,7 @@ def test_new_rejects_parent_swap_after_containment_check(
     render = _scaffold.render
 
     def swap(*a, **k) -> str:
-        (project / swapped).rmdir()
+        shutil.rmtree(project / swapped)
         (project / swapped).symlink_to(outside, target_is_directory=True)
         return render(*a, **k)
 

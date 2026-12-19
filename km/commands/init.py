@@ -1,4 +1,4 @@
-"""km init — write a new credentials project (F-180 D4)."""
+"""km init — write a new credentials project in a new git repo (F-180 D4)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "init",
         help=(
-            "write a new credentials project: config.yaml of the newest schema and its "
-            "directories; refuses a directory that has a config.yaml"
+            "write a new credentials project in a missing or empty directory: config.yaml of the "
+            "newest schema and its directories, in a new git repo with git-crypt, with the first commit"
         ),
     )
     p.add_argument(
@@ -19,6 +19,13 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         default=".",
         metavar="DIR",
         help="the project directory (default: the current directory)",
+    )
+    p.add_argument(
+        "--gpg",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="also give the repo's key to this GPG user (git-crypt add-gpg-user); may be repeated",
     )
     p.set_defaults(func=run)
 

@@ -6,6 +6,11 @@ template language of the ``template_file`` publisher, so a literal ``$``
 (as in ``$ref``) is written ``$$``. Neither command overwrites a file.
 The template of ``config.yaml`` is ``project.yaml``: km's ``.gitignore``
 ignores every ``config.yaml``, so that no project's config is committed here.
+
+``km init`` also makes the new project a git repo on branch ``main``, with
+git-crypt set up to encrypt ``config.yaml`` and the manifests, and makes the
+first commit (S-2173). It is the only code here that runs ``git``,
+``git-crypt`` or GPG, each through :func:`_run`.
 """
 
 from __future__ import annotations
@@ -14,7 +19,11 @@ import argparse
 import contextlib
 import json
 import os
+import shlex
+import shutil
+import subprocess
 import sys
+from importlib.metadata import metadata
 from importlib.resources import files
 from pathlib import Path
 from string import Template
@@ -105,40 +114,173 @@ def _say(stream: TextIO, text: str) -> None:
         stream.write(text)
 
 
+class _StepError(Exception):
+    """An external command of ``km init`` failed; the message says which
+    and holds its error text on one line."""
+
+
+def _git_env() -> dict[str, str]:
+    """``os.environ`` without git's repo variables, the names that
+    ``git rev-parse --local-env-vars`` lists (``GIT_DIR`` and others), so
+    that a command acts on the new repo and not on one that the caller's
+    environment names."""
+    names = set(_run(["git", "rev-parse", "--local-env-vars"], cwd=None, env=dict(os.environ)).decode().split())
+    return {k: v for k, v in os.environ.items() if k not in names}
+
+
+def _run(argv: list[str], *, cwd: Path | None, env: dict[str, str]) -> bytes:
+    """Run ``argv`` in ``cwd`` with ``env`` and no stdin; return its stdout.
+    Raises :class:`_StepError` for an exit status that is not 0."""
+    proc = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    if proc.returncode != 0:
+        detail = " ".join(proc.stderr.decode(errors="replace").split())
+        raise _StepError(f"`{shlex.join(argv)}` failed: {detail}")
+    return proc.stdout
+
+
+_NO_IDENTITY = (
+    "git has no identity for a commit; set one with `git config --global user.name <name>` "
+    "and `git config --global user.email <email>`"
+)
+
+_SAVE_KEY = """\
+  1. Save the key: `git-crypt export-key <file>`. Keep <file> safe and outside the repo.
+     The key is only in this checkout until you do. A new clone needs it:
+     `git-crypt unlock <file>`.
+"""
+
+_GPG_USERS = """\
+  1. Each GPG user that you named unlocks a new clone with `git-crypt unlock`.
+     To add a user: `git-crypt add-gpg-user <id>`, then push.
+"""
+
+
+def _next_steps(root: Path, gpg: bool, readme: str) -> str:
+    """The steps that follow a successful ``km init`` in ``root``."""
+    return (
+        f"km init made a git repo with git-crypt in {root}, on branch main.\n"
+        "\n"
+        f"Next steps, in {root}:\n"
+        f"{_GPG_USERS if gpg else _SAVE_KEY}"
+        "  2. Create an empty remote repo. It must be private: git-crypt does not encrypt file names.\n"
+        "  3. `git remote add origin <url>`\n"
+        "  4. `git push -u origin main`\n"
+        'The "New projects" section of km\'s README has the full text:\n'
+        f"{readme}\n"
+    )
+
+
+def _readme_url() -> str | None:
+    """The "New projects" section of km's README: km's ``Repository`` URL
+    from the installed package's metadata, then ``#new-projects``."""
+    for entry in metadata("km").get_all("Project-URL") or []:
+        label, _, url = entry.partition(", ")
+        if label == "Repository":
+            return f"{url}#new-projects"
+    return None
+
+
 def init(args: argparse.Namespace) -> int:
-    """Create every directory that ``config.yaml`` names in ``args.dir``,
-    then write ``config.yaml`` of the newest schema. ``config.yaml`` comes
-    last, so a failed ``km init`` can run again. A ``km init`` that does
-    not write ``config.yaml`` (it fails, or a ``config.yaml`` exists or
-    arrives first) removes each empty directory it created."""
+    """Write a new project in ``args.dir``, a missing or empty directory:
+    every directory that ``config.yaml`` names, with a ``.gitkeep`` in it,
+    ``config.yaml`` of the newest schema and a ``.gitattributes`` that makes
+    git-crypt encrypt ``config.yaml`` and the manifests. The directory
+    becomes a git repo on ``main`` with git-crypt, with the first commit;
+    ``args.gpg`` names the GPG users that get the repo's key.
+
+    Every check comes before the first write. If a later step fails, or
+    the user interrupts, ``km init`` removes what it made, by name, so it
+    can run again: a file that it did not write stays."""
     try:
         root = refs.resolve(Path(args.dir))
     except OSError as err:
         return _error(f"cannot resolve {args.dir}: {describe_error(err)}")
+    not_empty = f"{root} is not empty; km init writes a new project in a missing or empty directory only"
+    try:
+        if root.exists() and any(root.iterdir()):
+            return _error(not_empty)
+    except OSError as err:
+        return _error(f"cannot read {root}: {describe_error(err)}")
+    for tool in ("git", "git-crypt"):
+        if shutil.which(tool) is None:
+            return _error(f"`{tool}` is not on the PATH; km init needs `git` and `git-crypt`")
+    readme = _readme_url()
+    if readme is None:
+        return _error("km's package metadata has no Repository URL; install km again")
+    try:
+        env = _git_env()
+        if args.gpg:
+            try:
+                program = _run(["git", "config", "--get", "gpg.program"], cwd=None, env=env).decode().strip()
+            except _StepError:
+                program = "gpg"
+            if shutil.which(program) is None:
+                return _error(f"`{program}` is not on the PATH; km init --gpg needs GPG")
+            for gpg_id in args.gpg:
+                try:
+                    _run([program, "--batch", "--list-keys", "--", gpg_id], cwd=None, env=env)
+                except _StepError:
+                    return _error(f"GPG has no public key for `{gpg_id}`")
+    except _StepError as err:
+        return _error(str(err))
+
     schema = max(refs.SUPPORTED_SCHEMAS)
     directories = ", ".join(f"{key}: {name}" for key, name in DEFAULT_DIRECTORIES.items())
-    directories = f"{{{directories}}}"
-    path = root / refs.CONFIG_FILENAME
-    exists = f"{path} exists; km init writes a new project only"
-    # `lexists`: a symlink named config.yaml is a config, also when it dangles.
-    if os.path.lexists(path):
-        return _error(exists)
-    text = render(schema, "project", schema=str(schema), directories=directories)
+    text = render(schema, "project", schema=str(schema), directories=f"{{{directories}}}")
+    attributes = "".join(
+        f"{pattern} filter=git-crypt diff=git-crypt\n"
+        for pattern in (f"/{refs.CONFIG_FILENAME}", f"{DEFAULT_DIRECTORIES['manifests']}/**")
+    )
+    entries = [
+        (Path(".gitattributes"), attributes),
+        *((Path(name) / ".gitkeep", "") for name in DEFAULT_DIRECTORIES.values()),
+        (Path(refs.CONFIG_FILENAME), text),
+    ]
     created: list[Path] = []
+    written: list[Path] = []
+    trees: list[Path] = []
     try:
         # One level at a time, so `created` holds the missing parents too.
         for d in (*reversed(root.parents), root, *(root / n for n in DEFAULT_DIRECTORIES.values())):
             if not d.is_dir():
                 d.mkdir(exist_ok=True)
                 created.append(d)
-        write_new(path, text)
-    except OSError as err:
+        trees.append(root / ".git")
+        _run(["git", "init", "--quiet", "-b", "main", str(root)], cwd=root, env=env)
+        try:
+            _run(["git", "var", "GIT_AUTHOR_IDENT"], cwd=root, env=env)
+            _run(["git", "var", "GIT_COMMITTER_IDENT"], cwd=root, env=env)
+        except _StepError:
+            raise _StepError(_NO_IDENTITY) from None
+        for rel, content in entries:
+            write_new(root / rel, content)
+            written.append(root / rel)
+        _run(["git-crypt", "init"], cwd=root, env=env)
+        _run(["git", "add", "--force", "--", *(str(rel) for rel, _ in entries)], cwd=root, env=env)
+        _run(["git", "commit", "--quiet", "-m", "km init"], cwd=root, env=env)
+        if args.gpg:
+            trees.append(root / ".git-crypt")
+        for gpg_id in args.gpg:
+            _run(["git-crypt", "add-gpg-user", "--", gpg_id], cwd=root, env=env)
+        blob = _run(["git", "cat-file", "blob", f"HEAD:{refs.CONFIG_FILENAME}"], cwd=root, env=env)
+        if not blob.startswith(refs.GIT_CRYPT_HEADER):
+            raise _StepError(f"the committed {refs.CONFIG_FILENAME} is not git-crypt ciphertext")
+    except BaseException as err:
+        for tree in trees:
+            shutil.rmtree(tree, ignore_errors=True)
+        for path in written:
+            with contextlib.suppress(OSError):
+                path.unlink()
         for d in reversed(created):
             with contextlib.suppress(OSError):
                 d.rmdir()
-        if isinstance(err, FileExistsError) and os.path.lexists(path):
-            return _error(exists)
-        return _error(f"cannot write a project in {root}: {describe_error(err)}")
+        if isinstance(err, FileExistsError):
+            return _error(not_empty)
+        if isinstance(err, OSError | _StepError):
+            detail = describe_error(err) if isinstance(err, OSError) else str(err)
+            return _error(f"cannot write a project in {root}: {detail}; km init removed what it made")
+        raise
+    _say(sys.stdout, _next_steps(root, bool(args.gpg), readme))
     return 0
 
 
