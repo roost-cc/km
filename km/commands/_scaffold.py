@@ -249,10 +249,16 @@ def init(args: argparse.Namespace) -> int:
     trees: list[Path] = []
     try:
         # One level at a time, so `created` holds the missing parents too.
+        # km owns only what its own mkdir made: a directory, `.git` or
+        # `.git-crypt` that another process made first is not km's to remove.
         for d in (*reversed(root.parents), root, *(root / n for n in DEFAULT_DIRECTORIES.values())):
             if not d.is_dir():
-                d.mkdir(exist_ok=True)
-                created.append(d)
+                with contextlib.suppress(FileExistsError):
+                    d.mkdir()
+                    created.append(d)
+        # `git init` also succeeds on a `.git` that exists: the mkdir proves
+        # that km made it, and a `.git` that exists stops km as not empty.
+        os.mkdir(root / ".git")
         trees.append(root / ".git")
         _run(["git", "init", "--quiet", "-b", "main", str(root)], cwd=root, env=env)
         try:
@@ -267,6 +273,7 @@ def init(args: argparse.Namespace) -> int:
         _run(["git", "add", "--force", "--", *(str(rel) for rel, _ in entries)], cwd=root, env=env)
         _run(["git", "commit", "--quiet", "-m", "km init"], cwd=root, env=env)
         if args.gpg:
+            os.mkdir(root / ".git-crypt")
             trees.append(root / ".git-crypt")
         for gpg_id in args.gpg:
             _run(["git-crypt", "add-gpg-user", "--", gpg_id], cwd=root, env=env)

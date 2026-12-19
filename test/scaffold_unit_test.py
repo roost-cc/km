@@ -287,6 +287,58 @@ def test_init_keeps_a_file_it_did_not_write(
     assert (tmp_path / "config.yaml").read_text() == "schema: 2\n"
 
 
+@pytest.mark.parametrize("arrives", [".git", ".git-crypt", "manifests"])
+def test_init_keeps_a_tree_another_process_made(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    gpg_key: Callable[[str], str],
+    arrives: str,
+) -> None:
+    """Another process makes `.git` (a repo with a commit), `.git-crypt` or
+    a km directory just before km's step makes it, and a later step fails.
+    km keeps what the other process made: it removes only what it made."""
+    key = gpg_key("alice")
+    root = tmp_path / "d"
+    last = root / list(DEFAULT_DIRECTORIES.values())[-1]
+    mkdir = os.mkdir
+
+    def other(path, *a, **k) -> None:
+        """The other process makes `manifests` just before km's mkdir, and
+        `.git` just after km's last directory."""
+        if arrives == "manifests" and Path(path) == root / "manifests":
+            mkdir(path)
+        mkdir(path, *a, **k)
+        if arrives == ".git" and Path(path) == last:
+            _git(tmp_path, "init", "--quiet", str(root))
+            _git(root, "commit", "--quiet", "--allow-empty", "-m", "theirs")
+
+    monkeypatch.setattr(os, "mkdir", other)
+    _fail_run(monkeypatch, "git-crypt add-gpg-user" if arrives == ".git-crypt" else "git-crypt init")
+    run = _scaffold._run
+
+    def other_after_commit(argv: list[str], **k) -> bytes:
+        """The other process makes `.git-crypt` just after km's first commit."""
+        out = run(argv, **k)
+        if arrives == ".git-crypt" and argv[:2] == ["git", "commit"]:
+            mkdir(root / ".git-crypt")
+            (root / ".git-crypt" / "theirs").write_text("x\n")
+        return out
+
+    monkeypatch.setattr(_scaffold, "_run", other_after_commit)
+    assert main(["init", str(root), "--gpg", key]) == 1
+    assert capsys.readouterr().err.count("error:") == 1
+    monkeypatch.undo()
+    if arrives == ".git":
+        assert _lines(_git(root, "log", "--format=%s")) == ["theirs"]
+    elif arrives == ".git-crypt":
+        assert _listing(root) == [".git-crypt"]
+        assert _listing(root / ".git-crypt") == ["theirs"]
+    else:
+        assert _listing(root) == ["manifests"]
+        assert _listing(root / "manifests") == []
+
+
 def _fail_run(monkeypatch: pytest.MonkeyPatch, command: str, exc: BaseException | None = None) -> None:
     """Make :func:`_scaffold._run` fail for the command whose argv starts
     with ``command``: raise ``exc`` (default: its own error), or, for
