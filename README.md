@@ -80,14 +80,21 @@ built into `sh`, so the value is in no process's arguments:
    `DIR`) and `manifests/**`. Runbooks, producers, publishers and templates stay plain text.
 4. `km init` makes the first commit, `km init`, with `.gitattributes`, `config.yaml` and the
    `.gitkeep` files. With `--gpg <id>`, `km init` then runs `git-crypt add-gpg-user <id>` for
-   each id, in order, and git-crypt adds one commit for each. Last, `km init` checks that the
-   committed `config.yaml` is git-crypt ciphertext.
+   each id, in order, and git-crypt adds one commit for each. Last, `km init` checks the
+   result, because a git template (its `info/attributes` or hooks) can change it: the first
+   commit holds only km's files, a collaborator commit changes only `.git-crypt`, the committed
+   `.gitattributes` is km's, git encrypts `config.yaml` and the manifests and nothing else, the
+   committed `config.yaml` and `manifests/.gitkeep` are git-crypt ciphertext, and
+   `git status` prints nothing.
 5. Before it writes anything, `km init` checks that `DIR` is missing or empty, that `git` and
    `git-crypt` are on the `PATH`, and, with `--gpg`, that the GPG program (git's `gpg.program`,
-   else `gpg`) is on the `PATH` and has a public key for each id. After `git init`, it checks
-   that git has an identity for a commit. If a step fails, or you press Ctrl+C, `km init`
-   removes everything it made, and `DIR` is as it was before. A file that `km init` did not
-   write stays.
+   else `gpg`; a relative path is relative to `DIR`) is on the `PATH` and has a public key for
+   each id. After `git init`, it checks that git has an identity for a commit. With `--gpg`, it
+   then checks the GPG program again in the new repo, because an `includeIf` on the repo's
+   path or branch, or a template's `config`, applies only there. If a step fails, or you press
+   Ctrl+C, `km init` removes everything it made, and `DIR` is as it was before. A file that
+   `km init` did not write stays, also one that took the place of a file that `km init` wrote.
+   If `km init` cannot remove something that it made, its error names it.
 
 `km init` runs git and git-crypt without git's repo variables (`GIT_DIR` and the others that
 `git rev-parse --local-env-vars` lists), so a `GIT_DIR` set for another repo does not change it.
@@ -104,9 +111,23 @@ which are these. Without `--gpg`:
 With `--gpg`, step 1 is instead:
 
 1. Each GPG user that you named unlocks a new clone with `git-crypt unlock`. To add a user
-   later, run `git-crypt add-gpg-user <id>`, then push. `km init` does not pass `--trusted`, so
-   GPG must trust the key first: sign it (`gpg --sign-key <id>`) or set its trust
-   (`gpg --edit-key <id> trust`). Else `git-crypt add-gpg-user` fails, and `km init` too.
+   later, run `git-crypt add-gpg-user <id>`, then push.
+
+`km init` does not pass `--trusted` to `git-crypt add-gpg-user`. So each key must be valid in
+your GPG: GPG must know that the key belongs to the user it names. Your own key is valid. For a
+key that you imported, do these steps before `km init --gpg <id>`, and before each later
+`git-crypt add-gpg-user <id>`:
+
+1. Check the key's fingerprint (`gpg --fingerprint <id>`) with its user, by a channel that you
+   trust.
+2. Sign the key: `gpg --sign-key <id>`, or `gpg --lsign-key <id>` for a signature that GPG
+   never exports.
+3. `gpg --list-keys <id>` now shows the user ID as `full`, not `unknown`.
+
+Setting the key's owner trust (`gpg --edit-key <id> trust`) is not enough. Owner trust says how
+far you trust that person's signatures on other keys. It does not make that person's own key
+valid. Without a valid key, `git-crypt add-gpg-user` fails with GPG's `Unusable public key`,
+and `km init` fails too.
 
 If you change `directories.manifests` in `config.yaml`, change the `manifests/**` line of
 `.gitattributes` to match. Else git-crypt does not encrypt the manifests.
