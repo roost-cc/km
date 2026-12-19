@@ -9,6 +9,7 @@ from __future__ import annotations
 import email.message
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterator
@@ -289,22 +290,21 @@ def test_init_keeps_a_tree_another_process_made(
     arrives: str,
 ) -> None:
     """Another process makes `.git` (a repo with a commit), `.git-crypt` or
-    a km directory just before km's step makes it, and a later step fails.
-    km keeps what the other process made: it removes only what it made."""
+    a km directory just before km's step makes it. km keeps what the other
+    process made: it removes only what it made, and names `DIR`, which it
+    made but cannot remove."""
     key = gpg_key("alice")
     root = tmp_path / "d"
-    last = root / list(DEFAULT_DIRECTORIES.values())[-1]
     mkdir = os.mkdir
 
     def other(path, *a, **k) -> None:
-        """The other process makes `manifests` just before km's mkdir, and
-        `.git` just after km's last directory."""
+        """The other process makes `manifests` or `.git` just before km's mkdir."""
         if arrives == "manifests" and Path(path) == root / "manifests":
             mkdir(path)
-        mkdir(path, *a, **k)
-        if arrives == ".git" and Path(path) == last:
+        if arrives == ".git" and Path(path) == root / ".git":
             _git(tmp_path, "init", "--quiet", str(root))
             _git(root, "commit", "--quiet", "--allow-empty", "-m", "theirs")
+        mkdir(path, *a, **k)
 
     monkeypatch.setattr(os, "mkdir", other)
     _fail_run(monkeypatch, "git-crypt add-gpg-user" if arrives == ".git-crypt" else "git-crypt init")
@@ -364,14 +364,14 @@ def test_init_step_failure_can_retry(
     elif " " in fail:
         _fail_run(monkeypatch, fail)
     else:
-        mkdir = Path.mkdir
+        mkdir = os.mkdir
 
-        def failing(self: Path, *a, **k) -> None:
-            if self == root / fail:
-                raise PermissionError(13, "Permission denied", str(self))
-            mkdir(self, *a, **k)
+        def failing(path, *a, **k) -> None:
+            if Path(path) == root / fail:
+                raise PermissionError(13, "Permission denied", str(path))
+            mkdir(path, *a, **k)
 
-        monkeypatch.setattr(Path, "mkdir", failing)
+        monkeypatch.setattr(os, "mkdir", failing)
     assert main(["init", str(root)]) == 1
     out, err = capsys.readouterr()
     assert out == ""
@@ -390,6 +390,210 @@ def test_init_interrupt_cleans_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     _fail_run(monkeypatch, "git commit", KeyboardInterrupt())
     assert main(["init", str(root)]) == 130
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("point", ["manifests", ".git", ".git-crypt", "link", "staging", "close", "output"])
+def test_init_interrupt_after_a_change_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gpg_key: Callable[[str], str], point: str
+) -> None:
+    """Ctrl+C just after a mkdir or the link of `config.yaml` has made its
+    change, while km removes a staging file, or while km prints the next
+    steps; and an `os.close` error after the link. Each time `km init`
+    removes what it made, and it can run again."""
+    key = gpg_key("alice")
+    root = tmp_path / "d"
+    mkdir, link, unlink, close, say = os.mkdir, os.link, os.unlink, os.close, _scaffold._say
+    linked = False
+
+    def interrupt() -> None:
+        signal.raise_signal(signal.SIGINT)
+
+    def mkdir_then(path, *a, **k) -> None:
+        mkdir(path, *a, **k)
+        if Path(path) == root / point:
+            interrupt()
+
+    def link_then(src, dst, *a, **k) -> None:
+        nonlocal linked
+        link(src, dst, *a, **k)
+        if str(dst) == "config.yaml":
+            linked = True
+            if point == "link":
+                interrupt()
+
+    def unlink_during(path, *a, **k) -> None:
+        if linked and point == "staging" and str(path).endswith(".tmp"):
+            interrupt()
+        unlink(path, *a, **k)
+
+    def close_fails(fd: int) -> None:
+        nonlocal linked
+        close(fd)
+        if linked and point == "close":
+            linked = False
+            raise OSError(5, "Input/output error")
+
+    def say_during(*a) -> None:
+        if point == "output":
+            interrupt()
+        say(*a)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "mkdir", mkdir_then)
+        m.setattr(os, "link", link_then)
+        m.setattr(os, "unlink", unlink_during)
+        m.setattr(os, "close", close_fails)
+        m.setattr(_scaffold, "_say", say_during)
+        assert main(["init", str(root), "--gpg", key]) == (1 if point == "close" else 130)
+    assert list(tmp_path.iterdir()) == []
+    assert main(["init", str(root), "--gpg", key]) == 0
+
+
+@pytest.mark.parametrize("swap", ["config.yaml", ".git", "manifests-symlink", "symlink-before-write"])
+def test_init_keeps_what_replaced_its_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], swap: str
+) -> None:
+    """Another process replaces a file, `.git` or a directory that km made
+    (with a symlink to a sibling directory), and a later step fails. km
+    keeps the replacement and the sibling's files, and writes nothing
+    through the symlink."""
+    root = tmp_path / "d"
+    outside = tmp_path / "outside"
+    sibling = tmp_path / "sibling"
+    outside.mkdir()
+    sibling.mkdir()
+    # The sibling has its own `.gitkeep` for the cleanup to spare, and none
+    # before a write, so that a write through the symlink would succeed.
+    kept = "theirs.txt" if swap == "symlink-before-write" else ".gitkeep"
+    (sibling / kept).write_text("sibling\n")
+    run = _scaffold._run
+
+    def to_sibling() -> None:
+        (root / "manifests").rename(outside / "old")
+        (root / "manifests").symlink_to(sibling, target_is_directory=True)
+
+    def swapping(argv: list[str], **k) -> bytes:
+        if swap == "symlink-before-write" and argv[:3] == ["git", "var", "GIT_AUTHOR_IDENT"]:
+            to_sibling()
+        if argv[:2] == ["git-crypt", "init"]:
+            assert swap != "symlink-before-write", "km wrote through the symlink"
+            if swap == "config.yaml":
+                (outside / "theirs").write_text("theirs\n")
+                (outside / "theirs").replace(root / "config.yaml")
+            elif swap == ".git":
+                (root / ".git").rename(outside / "old")
+                _git(tmp_path, "init", "--quiet", str(root))
+                _git(root, "commit", "--quiet", "--allow-empty", "-m", "theirs")
+            elif swap == "manifests-symlink":
+                to_sibling()
+            raise _scaffold._StepError("`git-crypt init` failed: boom")
+        return run(argv, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(_scaffold, "_run", swapping)
+        assert main(["init", str(root)]) == 1
+    assert capsys.readouterr().err.count("\n") == 1
+    assert _listing(sibling) == [kept] and (sibling / kept).read_text() == "sibling\n"
+    if swap == "config.yaml":
+        assert _listing(root) == ["config.yaml"] and (root / "config.yaml").read_text() == "theirs\n"
+    elif swap == ".git":
+        assert _listing(root) == [".git"] and _lines(_git(root, "log", "--format=%s")) == ["theirs"]
+    else:
+        assert _listing(root) == ["manifests"] and (root / "manifests").is_symlink()
+
+
+@pytest.mark.parametrize("deny", ["config", ".gitattributes", "manifests", "staging", "gpg"])
+def test_init_names_what_it_cannot_remove(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    gpg_key: Callable[[str], str],
+    deny: str,
+) -> None:
+    """A removal that fails (`.git/config` in the repo, a file, a km
+    directory, a staging file, a key in `.git-crypt`) is named in the one
+    error line, and `km init` does not say that it removed what it made.
+    A staging file that km cannot remove fails `km init`: it is never left
+    after a success."""
+    key = gpg_key("alice")
+    root = tmp_path / "d"
+    unlink, rmdir = os.unlink, os.rmdir
+
+    def denied(name: object) -> bool:
+        name = str(name)
+        if deny == "staging":
+            return name.startswith(".config.yaml.") and name.endswith(".tmp")
+        return name.endswith(".gpg") if deny == "gpg" else name == deny
+
+    def unlink_denied(name, *a, **k) -> None:
+        if denied(name):
+            raise PermissionError(13, "Permission denied", str(name))
+        unlink(name, *a, **k)
+
+    def rmdir_denied(name, *a, **k) -> None:
+        if denied(name):
+            raise PermissionError(13, "Permission denied", str(name))
+        rmdir(name, *a, **k)
+
+    with monkeypatch.context() as m:
+        if deny != "staging":
+            _fail_run(m, "git cat-file")
+        m.setattr(os, "unlink", unlink_denied)
+        m.setattr(os, "rmdir", rmdir_denied)
+        assert main(["init", str(root), "--gpg", key]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1, err
+    assert "removed what it made" not in err and "km init could not remove" in err, err
+    left = {
+        "config": root / ".git" / "config",
+        ".gitattributes": root / ".gitattributes",
+        "manifests": root / "manifests",
+        "gpg": root / ".git-crypt" / "keys" / "default" / "0",
+    }
+    if deny == "staging":
+        assert f"could not remove {root}/.config.yaml." in err, err
+    else:
+        assert f"{left[deny]}: PermissionError" in err or f"{left[deny]}/" in err, err
+
+
+@pytest.mark.parametrize("other_at", ["checks", "git"])
+def test_init_two_runs_on_one_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], other_at: str
+) -> None:
+    """Two `km init` runs on one missing `DIR`. Run B starts and finishes
+    while run A waits after its checks, or after A made `DIR` and before
+    it makes `.git`. B succeeds; A fails as not empty, and removes nothing
+    that B needs."""
+    root = tmp_path / "d"
+    results: dict[str, int] = {}
+
+    def run_b() -> None:
+        with monkeypatch.context() as m:
+            m.setattr(_scaffold, "_git_env", git_env)
+            m.setattr(os, "mkdir", mkdir)
+            results["b"] = main(["init", str(root)])
+
+    git_env, mkdir = _scaffold._git_env, os.mkdir
+
+    def env_then_b() -> dict[str, str]:
+        if other_at == "checks":
+            run_b()
+        return git_env()
+
+    def mkdir_then_b(path, *a, **k) -> None:
+        if other_at == "git" and Path(path) == root / ".git":
+            run_b()
+        mkdir(path, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(_scaffold, "_git_env", env_then_b)
+        m.setattr(os, "mkdir", mkdir_then_b)
+        results["a"] = main(["init", str(root)])
+    assert results == {"a": 1, "b": 0}
+    assert "is not empty" in capsys.readouterr().err
+    assert _git(root, "status", "--short") == b""
+    assert sorted(_lines(_git(root, "ls-files"))) == sorted([".gitattributes", "config.yaml", *_GITKEEPS])
+    _git(root, "fsck", "--strict")
 
 
 def test_init_makes_a_git_repo_on_main(project: Path) -> None:

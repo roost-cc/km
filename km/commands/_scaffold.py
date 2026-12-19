@@ -17,12 +17,17 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import json
 import os
 import shlex
 import shutil
+import signal
+import stat
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
 from importlib.metadata import PackageNotFoundError, metadata
 from importlib.resources import files
 from pathlib import Path
@@ -52,7 +57,7 @@ def render(schema: int, name: str, /, **values: str) -> str:
     return Template(text).substitute(values)
 
 
-def write_new(path: Path, text: str, root: Path | None = None) -> None:
+def write_new(path: Path, text: str, root: Path | None = None, *, made: _Made | None = None) -> None:
     """Write ``text`` to ``path``, a file under the directory ``root``
     (default: ``path``'s parent), creating the directories between them.
     km opens each of those directories without following a symlink and
@@ -64,39 +69,56 @@ def write_new(path: Path, text: str, root: Path | None = None) -> None:
     gives it its name, so ``path`` exists only with the whole text. Raises
     :class:`FileExistsError`, and writes nothing, when ``path`` exists.
     After the link, nothing fails the write: a staging file km cannot
-    remove is a warning. The caller reports the write, once it is final."""
+    remove is a warning. The caller reports the write, once it is final.
+
+    With ``made``, each directory, staging file and file that km makes is
+    recorded there as it is made, and a staging file that km cannot remove
+    is an error: the caller removes it with the rest."""
     root = path.parent if root is None else root
-    fd = _open_dirs(root, path.parent.relative_to(root).parts)
+    fd = _open_dirs(root, path.parent.relative_to(root).parts, made)
     try:
         name = Path(path.name)
         tmp = fileio.stage_beside(name, text, mode=None, dir_fd=fd)
+        if made:
+            staged = os.stat(tmp, dir_fd=fd, follow_symlinks=False)
+            made.add(path.parent / tmp, staged)
         try:
             os.link(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
         except BaseException as err:
             fileio.discard(tmp, err, dir_fd=fd)
             raise
+        if made:
+            made.add(path, staged)
         try:
             os.unlink(tmp, dir_fd=fd)
         except OSError as err:
+            if made:
+                raise
             _say(
                 sys.stderr,
                 f"warning: wrote {path}, but cannot remove the staging file "
                 f"{path.parent / tmp}: {describe_error(err)}\n",
             )
+        else:
+            if made:
+                made.drop(path.parent / tmp)
     finally:
         os.close(fd)
 
 
-def _open_dirs(root: Path, parts: tuple[str, ...]) -> int:
+def _open_dirs(root: Path, parts: tuple[str, ...], made: _Made | None = None) -> int:
     """An open descriptor of the directory ``root``/``parts``. km creates
-    each part that is missing and opens it with ``O_NOFOLLOW``, so a part
-    that is a symlink raises :class:`OSError`."""
+    each part that is missing, and records it in ``made``, and opens it
+    with ``O_NOFOLLOW``, so a part that is a symlink raises
+    :class:`OSError`."""
     flags = os.O_RDONLY | os.O_DIRECTORY
     fd = os.open(root, flags)
     try:
-        for part in parts:
+        for i, part in enumerate(parts):
             with contextlib.suppress(FileExistsError):
                 os.mkdir(part, dir_fd=fd)
+                if made:
+                    made.add(root.joinpath(*parts[: i + 1]), os.stat(part, dir_fd=fd, follow_symlinks=False))
             child = os.open(part, flags | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd)
             fd = child
@@ -129,6 +151,97 @@ class _StepError(Exception):
         super().__init__(detail)
         self.detail = detail
         self.status = status
+
+
+@contextlib.contextmanager
+def _held_interrupt() -> Iterator[None]:
+    """Hold back Ctrl+C (``SIGINT``) until the block ends, so that a change
+    and its record in :class:`_Made` are never split. The interrupt then
+    raises as usual. Only the main thread can hold it."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    got: list[int] = []
+    old = signal.signal(signal.SIGINT, lambda signum, _frame: got.append(signum))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, old)
+    if got:
+        signal.raise_signal(signal.SIGINT)
+
+
+class _Made:
+    """What ``km init`` made, so that a failure removes it and nothing else.
+
+    Each entry is a path below ``top`` (a directory that existed before),
+    the identity (``st_dev``, ``st_ino``) that km's own call gave it, and
+    whether it is a tree that git fills (``.git``, ``.git-crypt``).
+    :meth:`undo` removes an entry only while its path, followed from
+    ``top`` through no symlink, still leads to that same file or
+    directory: an entry that another process replaced or moved is not
+    km's any more, and stays."""
+
+    def __init__(self, top: Path) -> None:
+        self.top = top
+        self.entries: dict[Path, tuple[tuple[int, int], bool]] = {}
+
+    def add(self, path: Path, st: os.stat_result, *, tree: bool = False) -> None:
+        self.entries[path] = ((st.st_dev, st.st_ino), tree)
+
+    def drop(self, path: Path) -> None:
+        del self.entries[path]
+
+    def mkdir(self, path: Path, *, tree: bool = False) -> None:
+        """Make the directory ``path`` and record it. Raises
+        :class:`FileExistsError` for a path that exists: it is not km's."""
+        with _held_interrupt():
+            os.mkdir(path)
+            self.add(path, os.lstat(path), tree=tree)
+
+    def undo(self) -> list[str]:
+        """Remove each entry, newest first. Returns ``<path>: <error>`` for
+        each entry, or file in a tree, that km could not remove."""
+        left: list[str] = []
+        for path, (identity, tree) in reversed(self.entries.items()):
+            try:
+                self._remove(path, identity, tree, left)
+            except OSError as err:
+                left.append(f"{path}: {describe_error(err)}")
+        return left
+
+    def _remove(self, path: Path, identity: tuple[int, int], tree: bool, left: list[str]) -> None:
+        *dirs, name = path.relative_to(self.top).parts
+        fd = os.open(self.top, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for part in dirs:
+                try:
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                except OSError as err:
+                    if err.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                        return  # moved, or replaced by a symlink or a file
+                    raise
+                os.close(fd)
+                fd = child
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            if (st.st_dev, st.st_ino) != identity:
+                return
+            if tree:
+                parent = path.parent
+
+                def failed(_function: object, inner: str, err: BaseException) -> None:
+                    left.append(f"{parent / inner}: {describe_error(err)}")
+
+                shutil.rmtree(name, dir_fd=fd, onexc=failed)
+            elif stat.S_ISDIR(st.st_mode):
+                os.rmdir(name, dir_fd=fd)
+            else:
+                os.unlink(name, dir_fd=fd)
+        finally:
+            os.close(fd)
 
 
 def _git_env() -> dict[str, str]:
@@ -212,18 +325,18 @@ def _readme_url() -> str:
     raise _StepError(f"km's package metadata has no Repository URL; {fix}")
 
 
-def _check_gpg(root: Path, ids: list[str], env: dict[str, str], *, made: bool) -> None:
+def _check_gpg(root: Path, ids: list[str], env: dict[str, str], *, in_repo: bool) -> None:
     """Raise :class:`_StepError` unless the GPG program that git-crypt runs
     in the repo ``root`` starts and has a public key for each of ``ids``.
 
     The program is git's ``gpg.program``, else ``gpg``; a relative path is
     relative to ``root``, where git-crypt runs. Before the repo exists
-    (``made`` False), ``GIT_DIR`` names its ``.git``, so that git does not
-    read the configuration of a repo around the cwd. Some configuration
+    (``in_repo`` False), ``GIT_DIR`` names its ``.git``, so that git does
+    not read the configuration of a repo around the cwd. Some configuration
     applies only once the repo exists (an ``includeIf`` on its path or
     branch, a template's ``config``), so ``km init`` checks again after
-    ``git init``, with ``made`` True."""
-    cwd, git_env = (root, env) if made else (None, {**env, "GIT_DIR": str(root / ".git")})
+    ``git init``, with ``in_repo`` True."""
+    cwd, git_env = (root, env) if in_repo else (None, {**env, "GIT_DIR": str(root / ".git")})
     try:
         out = _run(["git", "config", "--get", "gpg.program"], cwd=cwd, env=git_env)
         program = os.fsdecode(out.removesuffix(b"\n"))
@@ -252,8 +365,10 @@ def init(args: argparse.Namespace) -> int:
     ``args.gpg`` names the GPG users that get the repo's key.
 
     Every check comes before the first write. If a later step fails, or
-    the user interrupts, ``km init`` removes what it made, by name, so it
-    can run again: a file that it did not write stays."""
+    the user interrupts, ``km init`` removes what it made (see
+    :class:`_Made`), so it can run again: a file that it did not write
+    stays, also at a path where km wrote one. A path that km cannot remove
+    is named in the error."""
     try:
         root = refs.resolve(Path(args.dir))
     except OSError as err:
@@ -271,7 +386,7 @@ def init(args: argparse.Namespace) -> int:
         readme = _readme_url()
         env = _git_env()
         if args.gpg:
-            _check_gpg(root, args.gpg, env, made=False)
+            _check_gpg(root, args.gpg, env, in_repo=False)
     except _StepError as err:
         return _error(err.detail)
 
@@ -287,22 +402,22 @@ def init(args: argparse.Namespace) -> int:
         *((Path(name) / ".gitkeep", "") for name in DEFAULT_DIRECTORIES.values()),
         (Path(refs.CONFIG_FILENAME), text),
     ]
-    created: list[Path] = []
-    written: list[Path] = []
-    trees: list[Path] = []
+    made = _Made(next(p for p in (root, *root.parents) if p.exists()))
     try:
-        # One level at a time, so `created` holds the missing parents too.
-        # km owns only what its own mkdir made: a directory, `.git` or
-        # `.git-crypt` that another process made first is not km's to remove.
-        for d in (*reversed(root.parents), root, *(root / n for n in DEFAULT_DIRECTORIES.values())):
+        # The missing parents and `DIR`, one level at a time. km owns only
+        # what its own mkdir made: a directory that another process made
+        # first is not km's to remove.
+        for d in (*reversed(root.parents), root):
             if not d.is_dir():
                 with contextlib.suppress(FileExistsError):
-                    d.mkdir()
-                    created.append(d)
-        # `git init` also succeeds on a `.git` that exists: the mkdir proves
-        # that km made it, and a `.git` that exists stops km as not empty.
-        os.mkdir(root / ".git")
-        trees.append(root / ".git")
+                    made.mkdir(d)
+        # `.git` before anything in `DIR`: `git init` also succeeds on a
+        # `.git` that exists, so the mkdir proves that this run, and not
+        # another one at the same time, makes the repo. A `.git`, or a km
+        # directory, that exists stops km as not empty.
+        made.mkdir(root / ".git", tree=True)
+        for name in DEFAULT_DIRECTORIES.values():
+            made.mkdir(root / name)
         _run(["git", "init", "--quiet", "-b", _BRANCH, str(root)], cwd=root, env=env)
         try:
             _run(["git", "var", "GIT_AUTHOR_IDENT"], cwd=root, env=env)
@@ -310,41 +425,37 @@ def init(args: argparse.Namespace) -> int:
         except _StepError:
             raise _StepError(_NO_IDENTITY) from None
         if args.gpg:
-            _check_gpg(root, args.gpg, env, made=True)
+            _check_gpg(root, args.gpg, env, in_repo=True)
         for rel, content in entries:
-            write_new(root / rel, content)
-            written.append(root / rel)
+            # Through `DIR`, no symlink followed, each file recorded as made.
+            with _held_interrupt():
+                write_new(root / rel, content, root, made=made)
         _run(["git-crypt", "init"], cwd=root, env=env)
         _run(["git", "add", "--force", "--", *(str(rel) for rel, _ in entries)], cwd=root, env=env)
         _run(["git", "commit", "--quiet", "-m", "km init"], cwd=root, env=env)
         if args.gpg:
-            os.mkdir(root / ".git-crypt")
-            trees.append(root / ".git-crypt")
+            made.mkdir(root / ".git-crypt", tree=True)
         for gpg_id in args.gpg:
             _run(["git-crypt", "add-gpg-user", "--", gpg_id], cwd=root, env=env)
         blob = _run(["git", "cat-file", "blob", f"HEAD:{refs.CONFIG_FILENAME}"], cwd=root, env=env)
         if not blob.startswith(refs.GIT_CRYPT_HEADER):
             raise _StepError(f"the committed {refs.CONFIG_FILENAME} is not git-crypt ciphertext")
+        # Inside the `try`: an interrupt while km prints is an interrupt of
+        # `km init` too.
+        _say(sys.stdout, _next_steps(root, bool(args.gpg), readme))
+        return 0
     except BaseException as err:
-        for tree in trees:
-            shutil.rmtree(tree, ignore_errors=True)
-        for path in written:
-            with contextlib.suppress(OSError):
-                path.unlink()
-        for d in reversed(created):
-            with contextlib.suppress(OSError):
-                d.rmdir()
-        if isinstance(err, FileExistsError):
-            return _error(not_empty)
-        if isinstance(err, _StepError):
-            detail = err.detail
-        elif isinstance(err, OSError):
-            detail = describe_error(err)
-        else:
-            raise
-        return _error(f"cannot write a project in {root}: {detail}; km init removed what it made")
-    _say(sys.stdout, _next_steps(root, bool(args.gpg), readme))
-    return 0
+        with _held_interrupt():
+            left = made.undo()
+            undone = f"km init could not remove {', '.join(left)}" if left else "km init removed what it made"
+            if isinstance(err, FileExistsError):
+                return _error(f"{not_empty}; {undone}" if left else not_empty)
+            if isinstance(err, _StepError | OSError):
+                detail = err.detail if isinstance(err, _StepError) else describe_error(err)
+                return _error(f"cannot write a project in {root}: {detail}; {undone}")
+            if left:
+                _error(f"km init stopped: {undone}")
+        raise
 
 
 def new(args: argparse.Namespace) -> int:
