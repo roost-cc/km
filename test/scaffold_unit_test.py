@@ -442,6 +442,41 @@ def test_init_missing_tool_writes_nothing(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("case", ["interpreter", "not-utf8", "id-newline", "dir-newline"])
+def test_init_check_failure_is_one_line_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], git_config: Path, case: str
+) -> None:
+    """A GPG program that cannot start, a `gpg.program` that is not UTF-8,
+    and a line break in an id or in `DIR` each give one error line, and
+    `km init` writes nothing."""
+    root = tmp_path / "d"
+    gpg = ["--gpg", "x"]
+    if case == "interpreter":
+        program = tmp_path / "gpg-script"
+        program.write_text("#!/no/such/interpreter\n")
+        program.chmod(0o755)
+        git_config.write_text(git_config.read_text() + f"[gpg]\n\tprogram = {program}\n")
+        detail = "cannot start: FileNotFoundError"
+    elif case == "not-utf8":
+        git_config.write_bytes(git_config.read_bytes() + b"[gpg]\n\tprogram = x\xfe\n")
+        detail = "`x\\udcfe` is not on the PATH"
+    elif case == "id-newline":
+        gpg = ["--gpg", "a\nb"]
+        detail = "GPG has no public key for `a b`"
+    else:
+        root = tmp_path / "line\nbreak"
+        root.mkdir()
+        (root / "x").write_text("x\n")
+        gpg = []
+        detail = "line break is not empty"
+    before = sorted(p.name for p in tmp_path.rglob("*"))
+    assert main(["init", str(root), *gpg]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err.count("\n") == 1 and err.startswith("error: "), err
+    assert detail in err, err
+    assert sorted(p.name for p in tmp_path.rglob("*")) == before
+
+
 @pytest.mark.parametrize("case", ["missing", "no-repository-url"])
 def test_init_without_package_metadata_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str

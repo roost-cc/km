@@ -79,10 +79,11 @@ def describe_error(err: BaseException) -> str:
         text = f"{name}: {err.message}"
     else:
         text = f"{name}: {err}"
-    return "; ".join(_one_line(part) for part in [text, *getattr(err, "__notes__", ())])
+    return "; ".join(one_line(part) for part in [text, *getattr(err, "__notes__", ())])
 
 
-def _one_line(text: str) -> str:
+def one_line(text: str) -> str:
+    """``text`` on one line: its lines, each stripped, joined with a space."""
     return " ".join(line.strip() for line in str(text).splitlines() if line.strip())
 
 
@@ -94,4 +95,4 @@ def report_error(msg: str) -> int:
     return 1
 
 
-__all__ = ["YAMLLoadError", "describe_error", "load_yaml", "report_error"]
+__all__ = ["YAMLLoadError", "describe_error", "load_yaml", "one_line", "report_error"]

@@ -32,8 +32,7 @@ from typing import TextIO
 from km import fileio, refs
 from km.config import DEFAULT_DIRECTORIES, resolve_config_path
 from km.config import load as load_config
-from km.errors import describe_error
-from km.errors import report_error as _error
+from km.errors import describe_error, one_line, report_error
 from km.manifest import slug_path
 
 TEMPLATES = files("km") / "templates"
@@ -106,6 +105,13 @@ def _open_dirs(root: Path, parts: tuple[str, ...]) -> int:
     return fd
 
 
+def _error(msg: str) -> int:
+    """:func:`report_error` on one line: a path, an id or a command's
+    arguments can hold a line break. A byte of a path or of git's output
+    that is not UTF-8 is printed as an escape (``\\udcfe``)."""
+    return report_error(one_line(msg).encode("utf-8", "backslashreplace").decode("utf-8"))
+
+
 def _say(stream: TextIO, text: str) -> None:
     """Write ``text`` to ``stream`` after a file is written; a failed
     write (a closed pipe, for example) is ignored."""
@@ -115,11 +121,13 @@ def _say(stream: TextIO, text: str) -> None:
 
 class _StepError(Exception):
     """A step of ``km init`` failed. ``detail`` says which, on one line,
-    with the failed command's error text."""
+    with the failed command's error text. ``status`` is the command's exit
+    status, None when no command ran to its end."""
 
-    def __init__(self, detail: str) -> None:
+    def __init__(self, detail: str, status: int | None = None) -> None:
         super().__init__(detail)
         self.detail = detail
+        self.status = status
 
 
 def _git_env() -> dict[str, str]:
@@ -127,17 +135,21 @@ def _git_env() -> dict[str, str]:
     ``git rev-parse --local-env-vars`` lists (``GIT_DIR`` and others), so
     that a command acts on the new repo and not on one that the caller's
     environment names."""
-    names = set(_run(["git", "rev-parse", "--local-env-vars"], cwd=None, env=dict(os.environ)).decode().split())
+    names = set(os.fsdecode(_run(["git", "rev-parse", "--local-env-vars"], cwd=None, env=dict(os.environ))).split())
     return {k: v for k, v in os.environ.items() if k not in names}
 
 
 def _run(argv: list[str], *, cwd: Path | None, env: dict[str, str]) -> bytes:
     """Run ``argv`` in ``cwd`` with ``env`` and no stdin; return its stdout.
-    Raises :class:`_StepError` for an exit status that is not 0."""
-    proc = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    Raises :class:`_StepError` for an exit status that is not 0, and for a
+    command that cannot start (a missing program or interpreter)."""
+    try:
+        proc = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    except OSError as err:
+        raise _StepError(f"`{shlex.join(argv)}` cannot start: {describe_error(err)}") from None
     if proc.returncode != 0:
         detail = " ".join(proc.stderr.decode(errors="replace").split())
-        raise _StepError(f"`{shlex.join(argv)}` failed: {detail}")
+        raise _StepError(f"`{shlex.join(argv)}` failed: {detail}", proc.returncode)
     return proc.stdout
 
 
@@ -228,7 +240,8 @@ def init(args: argparse.Namespace) -> int:
             # a repo around the cwd.
             new_repo = {**env, "GIT_DIR": str(root / ".git")}
             try:
-                program = _run(["git", "config", "--get", "gpg.program"], cwd=None, env=new_repo).decode().strip()
+                out = _run(["git", "config", "--get", "gpg.program"], cwd=None, env=new_repo)
+                program = os.fsdecode(out.removesuffix(b"\n"))
             except _StepError:
                 program = "gpg"
             if shutil.which(program) is None:
@@ -236,7 +249,9 @@ def init(args: argparse.Namespace) -> int:
             for gpg_id in args.gpg:
                 try:
                     _run([program, "--batch", "--list-keys", "--", gpg_id], cwd=None, env=env)
-                except _StepError:
+                except _StepError as err:
+                    if err.status is None:
+                        raise
                     return _error(f"GPG has no public key for `{gpg_id}`")
     except _StepError as err:
         return _error(err.detail)
