@@ -74,8 +74,20 @@ def _new_key(home: str, name: str) -> str:
 
 
 def _drop_gpg_home(home: str) -> None:
-    subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": home}, check=False)
-    shutil.rmtree(home, ignore_errors=True)
+    """Stop the GPG agent of ``home`` and remove ``home``, also when
+    `gpgconf` cannot start (its error is raised after the removal)."""
+    try:
+        subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": home}, check=False)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_drop_gpg_home_removes_it_without_gpgconf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = _gpg_home()
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(FileNotFoundError):
+        _drop_gpg_home(home)
+    assert not Path(home).exists()
 
 
 @pytest.fixture

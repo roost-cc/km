@@ -19,7 +19,7 @@
       "skip": "km has no type checker"
     },
     "unit": {
-      "required_tools": ["uv", "git", "git-crypt", "gpg"],
+      "required_tools": ["uv", "git", "git-crypt", "gpg", "gpgconf"],
       "commands": [
         "mkdir -p reports",
         "uv run pytest -m 'not integration' --junitxml=reports/unit.xml --cov --cov-report=term --cov-report=lcov:reports/unit.lcov"

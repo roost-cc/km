@@ -1123,9 +1123,9 @@ Each stage writes a JUnit report and an LCOV coverage report under
 The [`ci`](https://github.com/roost-cc/ci-cd) runner can run the stages
 (`ci gate`), but km does not need it.
 
-`scaffold_unit_test.py` runs the real `git`, `git-crypt` and `gpg` in
-temporary directories, with its own git configuration and GPG home. It
-does not skip without them: it fails.
+`scaffold_unit_test.py` runs the real `git`, `git-crypt`, `gpg` and
+`gpgconf` in temporary directories, with its own git configuration and
+GPG home. It does not skip without them: it fails.
 
 `ensure_int_test.py` and `infisical_rotate_int_test.py` start a
 throwaway Infisical from `test/infisical-empty.compose.yml` with docker
@@ -1163,7 +1163,8 @@ Without that access it skips, and the skip reason names that section, so
 - docker with the compose plugin, for the `integration` tests (see
   [Tests](#tests))
 - `git` 2.28 or later and `git-crypt`, for `km init` and the tests
-- `gpg`, for `km init --gpg` and the tests
+- `gpg`, for `km init --gpg` and the tests, and `gpgconf` (part of
+  GnuPG), for the tests, which stop each test GPG home's agent with it
 - A file-name limit of at least 22 bytes in every directory km writes
   a file in, locally or on a remote target. km writes each file through
   a staging file beside it, named `.<name>.<16 hex>.tmp`, and cuts only
