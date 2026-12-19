@@ -28,7 +28,7 @@ km resolves the active project by walking up until a directory containing
 
 | Command                                                                       | Purpose                                                                                                                                                                      |
 | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `km init [DIR]`                                                               | Write a new project in `DIR` (default: the cwd): `config.yaml` and its directories. See [New projects](#new-projects).                                                       |
+| `km init [DIR] [--gpg <id>]…`                                                 | Write a new project in a missing or empty `DIR` (default: the cwd), in a new git repo with git-crypt, with the first commit. See [New projects](#new-projects).              |
 | `km new (login \| vendor) <slug>`                                             | Write manifest `<slug>` from km's template of that kind. See [New projects](#new-projects).                                                                                  |
 | `km publish <target> [<env>…] (--all \| --only <slug>[:<name>]…) [--execute]` | Write all or the selected manifest secrets to the target's destinations (dry run by default). See [Publishing](#publishing).                                                 |
 | `km validate <target> [<env>…] [--json] [--verbose] [--schema-only]`          | Verify the target is in a valid state (schema + freshness + publication). See [Validity](#validity) below.                                                                   |
@@ -67,9 +67,65 @@ built into `sh`, so the value is in no process's arguments:
 
 ### New projects
 
-`km init [DIR]` writes `config.yaml` in `DIR` (default: the cwd) with the newest `schema:` km
-supports, every `directories:` key, and empty `environments:` and `targets:`, and creates each
-directory. It refuses a directory that has a `config.yaml`, and then writes nothing.
+`km init [DIR] [--gpg <id>]…` makes a new credentials project that is ready to push.
+
+1. `DIR` (default: the cwd) must be missing or empty. If `DIR` is missing, `km init` creates it
+   and its missing parents. If `DIR` has any entry, also a dot file or a `.git`, `km init`
+   refuses it and writes nothing. To bring in existing data, copy it in after `km init`.
+2. `km init` writes `config.yaml` with the newest `schema:` km supports, every `directories:`
+   key, and empty `environments:` and `targets:`. It creates each directory, with an empty
+   `.gitkeep` in it.
+3. `DIR` becomes a git repo on branch `main`, whatever `init.defaultBranch` says, with git-crypt
+   set up. `.gitattributes` makes git-crypt encrypt `/config.yaml` (only the one at the top of
+   `DIR`) and `manifests/**`. Runbooks, producers, publishers and templates stay plain text.
+4. `km init` makes the first commit, `km init`, with `.gitattributes`, `config.yaml` and the
+   `.gitkeep` files. With `--gpg <id>`, `km init` then runs `git-crypt add-gpg-user <id>` for
+   each id, in order, and git-crypt adds one commit for each. Last, `km init` checks that the
+   committed `config.yaml` is git-crypt ciphertext.
+5. Before it writes anything, `km init` checks that `DIR` is missing or empty, that `git` and
+   `git-crypt` are on the `PATH`, and, with `--gpg`, that the GPG program (git's `gpg.program`,
+   else `gpg`) is on the `PATH` and has a public key for each id. After `git init`, it checks
+   that git has an identity for a commit. If a step fails, or you press Ctrl+C, `km init`
+   removes everything it made, and `DIR` is as it was before. A file that `km init` did not
+   write stays.
+
+`km init` runs git and git-crypt without git's repo variables (`GIT_DIR` and the others that
+`git rev-parse --local-env-vars` lists), so a `GIT_DIR` set for another repo does not change it.
+
+`km init` leaves the repo's key in `.git` and does not export it. It prints the next steps,
+which are these. Without `--gpg`:
+
+1. Save the key: `git-crypt export-key <file>`. Keep `<file>` safe and outside the repo. Until
+   you do, the key is only in this checkout. A new clone needs it: `git-crypt unlock <file>`.
+2. Create an empty remote repo. It must be private: git-crypt does not encrypt file names.
+3. `git remote add origin <url>`
+4. `git push -u origin main`
+
+With `--gpg`, step 1 is instead:
+
+1. Each GPG user that you named unlocks a new clone with `git-crypt unlock`. To add a user
+   later, run `git-crypt add-gpg-user <id>`, then push. `km init` does not pass `--trusted`, so
+   GPG must trust the key first: sign it (`gpg --sign-key <id>`) or set its trust
+   (`gpg --edit-key <id> trust`). Else `git-crypt add-gpg-user` fails, and `km init` too.
+
+If you change `directories.manifests` in `config.yaml`, change the `manifests/**` line of
+`.gitattributes` to match. Else git-crypt does not encrypt the manifests.
+
+#### GitHub
+
+With the [GitHub CLI](https://cli.github.com/), in `DIR`, steps 2 to 4 are one command:
+
+```sh
+gh repo create <name> --private --source . --push
+```
+
+On the web: open **New repository**, give the name, choose **Private**, and add no README, no
+`.gitignore` and no license. Then, in `DIR`:
+
+```sh
+git remote add origin <url>
+git push -u origin main
+```
 
 `km new <kind> <slug>` writes `manifests/<slug>.yaml` (the project's `directories.manifests`)
 from the template of that kind for the project's `schema:`. A nested slug such as `a/b` creates
@@ -1067,6 +1123,10 @@ Each stage writes a JUnit report and an LCOV coverage report under
 The [`ci`](https://github.com/roost-cc/ci-cd) runner can run the stages
 (`ci gate`), but km does not need it.
 
+`scaffold_unit_test.py` runs the real `git`, `git-crypt` and `gpg` in
+temporary directories, with its own git configuration and GPG home. It
+does not skip without them: it fails.
+
 `ensure_int_test.py` and `infisical_rotate_int_test.py` start a
 throwaway Infisical from `test/infisical-empty.compose.yml` with docker
 compose, and remove it when they finish.
@@ -1102,8 +1162,8 @@ Without that access it skips, and the skip reason names that section, so
   runs every stage in `.ci-cd.json`
 - docker with the compose plugin, for the `integration` tests (see
   [Tests](#tests))
-- `git-crypt` unlocked (manifest yamls under `projects/*/manifests/`
-  are encrypted at rest)
+- `git` 2.28 or later and `git-crypt`, for `km init` and the tests
+- `gpg`, for `km init --gpg` and the tests
 - A file-name limit of at least 22 bytes in every directory km writes
   a file in, locally or on a remote target. km writes each file through
   a staging file beside it, named `.<name>.<16 hex>.tmp`, and cuts only
