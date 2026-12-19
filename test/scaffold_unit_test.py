@@ -635,6 +635,75 @@ def test_init_encrypts_config_and_manifests_only(project: Path) -> None:
     assert out == [f"{p}: filter: git-crypt" for p in encrypted] + [f"{p}: filter: unspecified" for p in plain]
 
 
+_HOOK_STAGES = "#!/bin/sh\necho notes > notes.txt\ngit add notes.txt\n"
+
+
+@pytest.mark.parametrize(
+    ("case", "detail"),
+    [
+        ("manifests-plain", "git's filter for manifests/.gitkeep is `unspecified`, not `git-crypt`"),
+        ("runbooks-encrypted", "git's filter for runbooks/.gitkeep is `git-crypt`, not `unspecified`"),
+        ("hook-rewrites-attributes", "the committed .gitattributes is not the one km wrote"),
+        ("staged-before", "the first commit differs from km's files in other.txt"),
+        ("hook-stages", "the first commit differs from km's files in notes.txt"),
+        ("hook-stages-later", "a commit after the first changes notes.txt"),
+        ("post-commit-changes", "git status is not clean after the commits:  M config.yaml"),
+    ],
+)
+def test_init_checks_what_git_committed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_config: Path,
+    gpg_key: Callable[[str], str],
+    case: str,
+    detail: str,
+) -> None:
+    """A git template (`info/attributes`, hooks) or another process can
+    change what git encrypts and commits. `km init` checks the result: the
+    first commit holds only km's files, a collaborator commit changes only
+    `.git-crypt`, the committed and the effective attributes are km's, and
+    `git status` is clean. Else it fails, and a file it did not write stays."""
+    key = gpg_key("alice")
+    template = tmp_path / "template"
+    (template / "info").mkdir(parents=True)
+    (template / "hooks").mkdir()
+    git_config.write_text(git_config.read_text() + f"[init]\n\ttemplateDir = {template}\n")
+    hooks = {
+        "hook-rewrites-attributes": (
+            "pre-commit",
+            "#!/bin/sh\necho '/config.yaml filter=git-crypt diff=git-crypt' > .gitattributes\ngit add .gitattributes\n",
+        ),
+        "hook-stages": ("pre-commit", _HOOK_STAGES),
+        "hook-stages-later": ("pre-commit", f"#!/bin/sh\n[ -d .git-crypt ] || exit 0\n{_HOOK_STAGES[10:]}"),
+        "post-commit-changes": ("post-commit", "#!/bin/sh\necho changed >> config.yaml\n"),
+    }
+    if case in hooks:
+        name, text = hooks[case]
+        (template / "hooks" / name).write_text(text)
+        (template / "hooks" / name).chmod(0o755)
+    elif case == "manifests-plain":
+        (template / "info" / "attributes").write_text("manifests/** !filter\n")
+    elif case == "runbooks-encrypted":
+        (template / "info" / "attributes").write_text("runbooks/** filter=git-crypt\n")
+    root = tmp_path / "d"
+    run = _scaffold._run
+
+    def stage_other(argv: list[str], **k) -> bytes:
+        if case == "staged-before" and argv[:2] == ["git-crypt", "init"]:
+            (root / "other.txt").write_text("other\n")
+            _git(root, "add", "other.txt")
+        return run(argv, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(_scaffold, "_run", stage_other)
+        assert main(["init", str(root), "--gpg", key]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err.count("\n") == 1 and detail in err, err
+    kept = {"staged-before": ["other.txt"], "hook-stages": ["notes.txt"], "hook-stages-later": ["notes.txt"]}
+    assert (_listing(root) if root.exists() else []) == kept.get(case, [])
+
+
 @pytest.mark.parametrize("tool", ["git", "git-crypt"])
 def test_init_missing_tool_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tool: str

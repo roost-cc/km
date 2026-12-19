@@ -356,6 +356,50 @@ def _check_gpg(root: Path, ids: list[str], env: dict[str, str], *, in_repo: bool
             raise _StepError(f"GPG has no public key for `{gpg_id}`") from None
 
 
+def _check_repo(root: Path, env: dict[str, str], first: str, attributes: str, paths: list[str]) -> None:
+    """Raise :class:`_StepError` unless the repo ``root`` holds what
+    ``km init`` made, and nothing else: a hook, a template or another
+    process can change what git commits. ``first`` is the first commit,
+    ``paths`` km's files and ``attributes`` the text of its
+    ``.gitattributes``.
+
+    - The first commit holds exactly ``paths``; a later commit (one per
+      ``--gpg`` id) changes only files in ``.git-crypt``.
+    - The committed ``.gitattributes`` is km's text, and git's effective
+      ``filter`` (which also reads a template's ``info/attributes``) is
+      ``git-crypt`` for ``config.yaml`` and ``manifests/.gitkeep`` and
+      unspecified for the other files.
+    - The committed files with that filter are git-crypt ciphertext.
+    - ``git status`` shows nothing."""
+
+    def git(*argv: str) -> bytes:
+        return _run(["git", *argv], cwd=root, env=env)
+
+    def names(out: bytes) -> list[str]:
+        return [os.fsdecode(name) for name in out.split(b"\0") if name]
+
+    differ = sorted(set(names(git("ls-tree", "-r", "-z", "--name-only", first))) ^ set(paths))
+    if differ:
+        raise _StepError(f"the first commit differs from km's files in {', '.join(differ)}")
+    later = [p for p in names(git("diff", "--name-only", "-z", first, "HEAD")) if not p.startswith(".git-crypt/")]
+    if later:
+        raise _StepError(f"a commit after the first changes {', '.join(later)}")
+    if git("cat-file", "blob", "HEAD:.gitattributes") != attributes.encode():
+        raise _StepError("the committed .gitattributes is not the one km wrote")
+    encrypted = [refs.CONFIG_FILENAME, f"{DEFAULT_DIRECTORIES['manifests']}/.gitkeep"]
+    out = names(git("check-attr", "-z", "filter", "--", *paths))
+    for path, value in zip(out[0::3], out[2::3], strict=True):
+        wanted = "git-crypt" if path in encrypted else "unspecified"
+        if value != wanted:
+            raise _StepError(f"git's filter for {path} is `{value}`, not `{wanted}`")
+    for path in encrypted:
+        if not git("cat-file", "blob", f"HEAD:{path}").startswith(refs.GIT_CRYPT_HEADER):
+            raise _StepError(f"the committed {path} is not git-crypt ciphertext")
+    status = names(git("status", "--porcelain", "-z"))
+    if status:
+        raise _StepError(f"git status is not clean after the commits: {', '.join(status)}")
+
+
 def init(args: argparse.Namespace) -> int:
     """Write a new project in ``args.dir``, a missing or empty directory:
     every directory that ``config.yaml`` names, with a ``.gitkeep`` in it,
@@ -430,16 +474,16 @@ def init(args: argparse.Namespace) -> int:
             # Through `DIR`, no symlink followed, each file recorded as made.
             with _held_interrupt():
                 write_new(root / rel, content, root, made=made)
+        paths = [str(rel) for rel, _ in entries]
         _run(["git-crypt", "init"], cwd=root, env=env)
-        _run(["git", "add", "--force", "--", *(str(rel) for rel, _ in entries)], cwd=root, env=env)
+        _run(["git", "add", "--force", "--", *paths], cwd=root, env=env)
         _run(["git", "commit", "--quiet", "-m", "km init"], cwd=root, env=env)
+        first = _run(["git", "rev-parse", "HEAD"], cwd=root, env=env).strip()
         if args.gpg:
             made.mkdir(root / ".git-crypt", tree=True)
         for gpg_id in args.gpg:
             _run(["git-crypt", "add-gpg-user", "--", gpg_id], cwd=root, env=env)
-        blob = _run(["git", "cat-file", "blob", f"HEAD:{refs.CONFIG_FILENAME}"], cwd=root, env=env)
-        if not blob.startswith(refs.GIT_CRYPT_HEADER):
-            raise _StepError(f"the committed {refs.CONFIG_FILENAME} is not git-crypt ciphertext")
+        _check_repo(root, env, first.decode(), attributes, paths)
         # Inside the `try`: an interrupt while km prints is an interrupt of
         # `km init` too.
         _say(sys.stdout, _next_steps(root, bool(args.gpg), readme))
