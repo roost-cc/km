@@ -175,15 +175,18 @@ git-crypt ciphertext.
   `km init` exits non-zero, names the staged changes as the reason, and writes nothing. Commit
   or unstage them, then run `km init` again. Else `km init` writes `.km` and makes one commit,
   `km init: add .km`, that holds only `.km`. A modified or untracked file stays as it was.
+- If the last commit already holds `.km` and only the file is gone, `km init` writes `.km` again
+  and makes no commit.
 - If the commit fails (for example git has no identity), `km init` unstages `.km`, removes it,
-  and exits non-zero with git's error text. The next run starts from the same state.
+  and exits non-zero with git's error text. The next run starts from the same state. Ctrl+C
+  does the same before the commit is made; after it, `km init` keeps `.km` and the commit.
 - If `DIR` is not the top of a git repo (no repo, a subdirectory of a larger repo, or no `git` on
   the `PATH`), `km init` writes `.km`, makes no commit in any repo, prints that it made no
   commit and why, and exits 0. If a larger repo tracks `DIR`, commit `.km` there yourself.
 
 If `km init` is killed (SIGKILL, power loss) after it wrote `.km` and before its commit ends,
-the next run finds `.km` and does nothing. Ctrl+C and every failed step still remove what
-`km init` made.
+the next run finds `.km` and does nothing. Ctrl+C before the commit, and every failed step,
+still remove what `km init` made.
 
 `km new <kind> <slug>` writes `manifests/<slug>.yaml` (the project's `directories.manifests`)
 from the template of that kind for the project's `schema:`. A nested slug such as `a/b` creates

@@ -1628,6 +1628,55 @@ def test_init_mark_failure_leaves_the_project_as_it_was(
     assert _git(root, "show", "--name-only", "--format=", "HEAD") == b".km\n"
 
 
+@pytest.mark.parametrize("held", [b"", b"x\n"])
+def test_init_marks_a_project_whose_head_holds_the_marker(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], held: bytes
+) -> None:
+    """HEAD holds `.km` and the working tree lacks it: `km init` writes
+    `.km`, and commits it only if HEAD's `.km` differs (not empty)."""
+    root = _unmarked(tmp_path / "creds")
+    (root / refs.MARKER).write_bytes(held)
+    _git(root, "add", refs.MARKER)
+    _git(root, "commit", "--quiet", "-m", "marked")
+    (root / refs.MARKER).unlink()
+    head, _, _ = _repo_state(root)
+    assert main(["init", str(root)]) == 0
+    out, err = capsys.readouterr()
+    assert err == "", err
+    assert (root / refs.MARKER).read_bytes() == b""
+    if held:
+        assert out == f"km init wrote .km in {root} and committed it\n"
+        assert _git(root, "rev-parse", "HEAD~1") == head
+    else:
+        assert out == f"km init wrote .km in {root}; HEAD already holds it, so km made no commit\n"
+        assert _repo_state(root)[0] == head
+    assert _git(root, "status", "--porcelain") == b""
+    _runs_again(root, capsys, root)
+
+
+def test_init_mark_keeps_a_commit_made_before_an_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ctrl+C after `git commit` made the commit: `km init` keeps `.km` and
+    the commit, so the project is marked and the next run does nothing."""
+    root = _unmarked(tmp_path / "creds")
+    run = _scaffold._run
+
+    def interrupted(argv: list[str], **k) -> bytes:
+        out = run(argv, **k)
+        if argv[:2] == ["git", "commit"]:
+            raise KeyboardInterrupt
+        return out
+
+    with monkeypatch.context() as m:
+        m.setattr(_scaffold, "_run", interrupted)
+        assert main(["init", str(root)]) == 130
+    assert (root / refs.MARKER).read_bytes() == b""
+    assert _lines(_git(root, "log", "--format=%s")) == ["km init: add .km", "old"]
+    assert _git(root, "status", "--porcelain") == b""
+    _runs_again(root, capsys, root)
+
+
 @pytest.mark.parametrize("where", ["no-repo", "no-git", "subdirectory"])
 def test_init_marks_a_project_outside_the_top_of_a_repo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], where: str

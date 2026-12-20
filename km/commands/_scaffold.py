@@ -648,16 +648,39 @@ def _undo(made: _Made, err: BaseException, failed: str, exists: str) -> int | No
     return None
 
 
+def _head(root: Path, env: dict[str, str]) -> bytes:
+    """The commit id of HEAD in the repo ``root``, empty in a repo with no
+    commit yet."""
+    try:
+        return _run(["git", "rev-parse", "--quiet", "--verify", "HEAD"], cwd=root, env=env)
+    except _StepError as err:
+        if err.status != 1:  # 1: no commit yet
+            raise
+        return b""
+
+
+def _moved(root: Path, env: dict[str, str], head: bytes) -> bool:
+    """Whether HEAD in ``root`` is no longer ``head``. False if git cannot
+    say."""
+    try:
+        return _head(root, env) != head
+    except _StepError:
+        return False
+
+
 def _mark(root: Path) -> int:
     """Mark the existing project ``root``, which has ``config.yaml`` and no
     :data:`refs.MARKER` (F-230 D4, state 2). km does not read
     ``config.yaml``.
 
     If ``root`` is the top of a git repo, km refuses when changes are
-    staged; else it writes the marker and commits only that file. If the
-    commit fails, or the user interrupts, km unstages the marker and
-    removes it. If ``root`` is not the top of a git repo, or ``git`` is not
-    on the PATH, km writes the marker and makes no commit (Decision A4)."""
+    staged; else it writes the marker and commits only that file. If HEAD
+    already holds that marker (the file was removed from the working
+    tree), km writes it and makes no commit. If the commit fails, or the
+    user interrupts before HEAD moves, km unstages the marker and removes
+    it; after HEAD moves, km keeps both. If ``root`` is not the top of a
+    git repo, or ``git`` is not on the PATH, km writes the marker and makes
+    no commit (Decision A4)."""
     marker = root / refs.MARKER
     no_repo = "`git` is not on the PATH"
     if shutil.which("git") is not None:
@@ -668,6 +691,7 @@ def _mark(root: Path) -> int:
                 no_repo = ""
         except _StepError:
             pass
+    head = b""
     if not no_repo:
         try:
             _run(["git", "diff", "--cached", "--quiet"], cwd=root, env=env)
@@ -675,21 +699,38 @@ def _mark(root: Path) -> int:
             if err.status == 1:
                 return _error(f"{root} has staged changes; commit or unstage them, then run km init again")
             return _error(f"cannot mark the project in {root}: {err.detail}")
+        try:
+            head = _head(root, env)
+        except _StepError as err:
+            return _error(f"cannot mark the project in {root}: {err.detail}")
     made = _Made(root)
     staged = False
+    committed = True
     try:
         with _held_interrupt():
             write_new(marker, "", root, made=made)
         if not no_repo:
             staged = True
             _run(["git", "add", "--force", "--", refs.MARKER], cwd=root, env=env)
-            _run(
-                ["git", "commit", "--quiet", "-m", f"km init: add {refs.MARKER}", "--", refs.MARKER],
-                cwd=root,
-                env=env,
-            )
+            try:
+                # HEAD already holds this marker (the user removed the file
+                # from the working tree): there is nothing to commit.
+                _run(["git", "diff", "--cached", "--quiet", "--", refs.MARKER], cwd=root, env=env)
+                committed = False
+            except _StepError as err:
+                if err.status != 1:
+                    raise
+                _run(
+                    ["git", "commit", "--quiet", "-m", f"km init: add {refs.MARKER}", "--", refs.MARKER],
+                    cwd=root,
+                    env=env,
+                )
     except BaseException as err:
         with _held_interrupt():
+            if staged and _moved(root, env, head):
+                # The commit landed before the interrupt: the project is
+                # marked, so km keeps the marker and its commit.
+                raise
             if staged:
                 # Back to HEAD's index entry: unstaged, also in a repo with
                 # no commit yet. A failure here leaves the marker staged.
@@ -707,6 +748,8 @@ def _mark(root: Path) -> int:
             f"km init wrote {refs.MARKER} in {root}; {no_repo}, so km made no commit. "
             f"If a repo tracks this directory, commit {refs.MARKER} there.\n",
         )
+    elif not committed:
+        _say(sys.stdout, f"km init wrote {refs.MARKER} in {root}; HEAD already holds it, so km made no commit\n")
     else:
         _say(sys.stdout, f"km init wrote {refs.MARKER} in {root} and committed it\n")
     return 0
