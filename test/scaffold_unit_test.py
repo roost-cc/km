@@ -48,8 +48,25 @@ def git_config(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mon
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     monkeypatch.setenv("HOME", str(base / "home"))
     monkeypatch.setenv("GNUPGHOME", str(base / "gnupg"))
-    monkeypatch.delenv("GIT_TEMPLATE_DIR", raising=False)
+    # git also reads `$XDG_CONFIG_HOME/git/` (config, attributes, ignore)
+    # and takes an identity and dates from the environment.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(base / "xdg"))
+    for name in (*_IDENTITY_VARIABLES, "GIT_TEMPLATE_DIR"):
+        monkeypatch.delenv(name, raising=False)
     return gitconfig
+
+
+_IDENTITY_VARIABLES = tuple(
+    f"GIT_{who}_{what}" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL", "DATE")
+) + ("EMAIL",)
+
+
+def test_git_config_isolates_git_inputs(git_config: Path) -> None:
+    """The fixture leaves no git input of the caller's: no identity or
+    date variable, no template, and its own XDG and global configuration."""
+    assert not {*_IDENTITY_VARIABLES, "GIT_TEMPLATE_DIR"} & set(os.environ)
+    assert os.environ["XDG_CONFIG_HOME"] == str(git_config.parent / "xdg")
+    assert os.environ["GIT_CONFIG_GLOBAL"] == str(git_config)
 
 
 def _gpg_home() -> str:
@@ -1102,8 +1119,6 @@ def test_init_without_identity_cleans_up(
     host name. An author identity from the environment, and no committer
     identity, fails too: km's own text, not git's, before any commit."""
     git_config.write_text("[user]\n\tuseConfigOnly = true\n")
-    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
-        monkeypatch.delenv(name, raising=False)
     if missing == "committer":
         monkeypatch.setenv("GIT_AUTHOR_NAME", "Author")
         monkeypatch.setenv("GIT_AUTHOR_EMAIL", "author@example.com")
