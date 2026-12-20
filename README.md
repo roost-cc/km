@@ -183,6 +183,9 @@ git-crypt ciphertext.
 - If `DIR` is not the top of a git repo (no repo, a subdirectory of a larger repo, or no `git` on
   the `PATH`), `km init` writes `.km`, makes no commit in any repo, prints that it made no
   commit and why, and exits 0. If a larger repo tracks `DIR`, commit `.km` there yourself.
+- If git fails to say whether `DIR` is the top of a repo (for example "detected dubious
+  ownership"), `km init` writes nothing and exits non-zero with git's error text. Fix git, then
+  run `km init` again.
 
 If `km init` is killed (SIGKILL, power loss) after it wrote `.km` and before its commit ends,
 the next run finds `.km` and does nothing. Ctrl+C before the commit, and every failed step,

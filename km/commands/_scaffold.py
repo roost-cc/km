@@ -680,17 +680,24 @@ def _mark(root: Path) -> int:
     user interrupts before HEAD moves, km unstages the marker and removes
     it; after HEAD moves, km keeps both. If ``root`` is not the top of a
     git repo, or ``git`` is not on the PATH, km writes the marker and makes
-    no commit (Decision A4)."""
+    no commit (Decision A4). If git fails to say whether ``root`` is the
+    top of a repo, km writes nothing and exits non-zero (Decision R1-2)."""
     marker = root / refs.MARKER
     no_repo = "`git` is not on the PATH"
     if shutil.which("git") is not None:
         no_repo = f"{root} is not the top of a git repo"
+        # Only a clean answer means no repo: `false`, or git's "not a git
+        # repository" error, which `LC_ALL=C` keeps in English. Any other
+        # failure, such as "detected dubious ownership", stops km before it
+        # writes anything (Decision R1-2).
         try:
             env = _repo_env(root)
-            if _run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root, env=env) == b"true\n":
+            out = _run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root, env={**env, "LC_ALL": "C"})
+            if out == b"true\n":
                 no_repo = ""
-        except _StepError:
-            pass
+        except _StepError as err:
+            if err.status is None or "not a git repository" not in err.detail:
+                return _error(f"cannot mark the project in {root}: {err.detail}")
     head = b""
     if not no_repo:
         try:

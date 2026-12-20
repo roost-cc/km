@@ -1708,6 +1708,31 @@ def test_init_marks_a_project_outside_the_top_of_a_repo(
     _runs_again(root, capsys, outer if where == "subdirectory" else None)
 
 
+@pytest.mark.parametrize("fail", ["dubious-owner", "git rev-parse --local-env-vars", "git rev-parse --is-inside"])
+def test_init_mark_stops_when_git_cannot_say_whether_it_is_a_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fail: str
+) -> None:
+    """git fails to say whether `DIR` is the top of a repo, with an error
+    other than "not a git repository": `km init` exits non-zero with git's
+    text, writes nothing and commits nothing. With the cause gone, a new
+    run commits `.km` (Decision R1-2)."""
+    root = _unmarked(tmp_path / "creds")
+    before = (_listing(root), _repo_state(root))
+    with monkeypatch.context() as m:
+        if fail == "dubious-owner":
+            m.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        else:
+            _fail_run(m, fail)
+        assert main(["init", str(root)]) == 1
+    out, err = capsys.readouterr()
+    text = "detected dubious ownership" if fail == "dubious-owner" else "boom"
+    assert out == "" and f"cannot mark the project in {root}: " in err and text in err, err
+    assert not (root / refs.MARKER).exists()
+    assert (_listing(root), _repo_state(root)) == before
+    assert main(["init", str(root)]) == 0
+    assert _git(root, "show", "--name-only", "--format=", "HEAD") == b".km\n"
+
+
 @pytest.mark.parametrize("repo", ["commit", "none"])
 @pytest.mark.parametrize("kind", ["directory", "broken-symlink"])
 def test_init_refuses_a_marker_that_is_not_a_regular_file(
