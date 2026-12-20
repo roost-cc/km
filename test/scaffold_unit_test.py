@@ -445,14 +445,17 @@ def test_init_interrupt_cleans_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("point", ["manifests", ".git", ".git-crypt", "link", "staging", "close", "output"])
+@pytest.mark.parametrize(
+    "point", ["manifests", ".git", ".git-crypt", "link", "staging", "close", "output", ".git-raises", "link-raises"]
+)
 def test_init_interrupt_after_a_change_cleans_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gpg_key: Callable[[str], str], point: str
 ) -> None:
     """Ctrl+C just after a mkdir or the link of `config.yaml` has made its
     change, while km removes a staging file, or while km prints the next
-    steps; and an `os.close` error after the link. Each time `km init`
-    removes what it made, and it can run again."""
+    steps; and an `os.close` error after the link. Ctrl+C during a mkdir
+    or a link that then raises its own error is still an interrupt (130).
+    Each time `km init` removes what it made, and it can run again."""
     key = gpg_key("alice")
     root = tmp_path / "d"
     mkdir, link, unlink, close, say = os.mkdir, os.link, os.unlink, os.close, _scaffold._say
@@ -462,12 +465,18 @@ def test_init_interrupt_after_a_change_cleans_up(
         signal.raise_signal(signal.SIGINT)
 
     def mkdir_then(path, *a, **k) -> None:
+        if point == ".git-raises" and Path(path) == root / ".git":
+            interrupt()
+            raise OSError(5, "Input/output error")
         mkdir(path, *a, **k)
         if Path(path) == root / point:
             interrupt()
 
     def link_then(src, dst, *a, **k) -> None:
         nonlocal linked
+        if point == "link-raises" and str(dst) == "config.yaml":
+            interrupt()
+            raise OSError(5, "Input/output error")
         link(src, dst, *a, **k)
         if str(dst) == "config.yaml":
             linked = True

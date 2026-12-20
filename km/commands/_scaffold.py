@@ -157,7 +157,8 @@ class _StepError(Exception):
 def _held_interrupt() -> Iterator[None]:
     """Hold back Ctrl+C (``SIGINT``) until the block ends, so that a change
     and its record in :class:`_Made` are never split. The interrupt then
-    raises as usual. Only the main thread can hold it."""
+    raises as usual, also when the block raised: the interrupt takes the
+    place of the block's error. Only the main thread can hold it."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
@@ -167,8 +168,8 @@ def _held_interrupt() -> Iterator[None]:
         yield
     finally:
         signal.signal(signal.SIGINT, old)
-    if got:
-        signal.raise_signal(signal.SIGINT)
+        if got:
+            signal.raise_signal(signal.SIGINT)
 
 
 class _Made:
