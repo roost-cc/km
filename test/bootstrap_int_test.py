@@ -206,6 +206,7 @@ def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> Non
             force=None,
             dry_run=False,
             revoke_old=False,
+            yes=False,
         )
     )
     assert rc == 0, "rotation failed"
