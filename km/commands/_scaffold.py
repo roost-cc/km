@@ -507,7 +507,13 @@ def init(args: argparse.Namespace) -> int:
     becomes a git repo on ``main`` with git-crypt, with the first commit;
     ``args.gpg`` names the GPG users that get the repo's key.
 
-    Every check comes before the first write. If a later step fails, or
+    The checks of ``DIR``, the tools, km's metadata and the GPG keys come
+    before the first write. After ``git init``, km checks git's identity
+    for a commit and, with ``--gpg``, the GPG program and keys again in the
+    new repo; after the commits, it checks the repo (:func:`_check_repo`).
+    With ``--gpg``, git-crypt makes one commit for each key that the repo
+    does not have yet, so two ids for one key give one commit. If a step
+    after the first write fails, or
     the user interrupts, ``km init`` removes what it made (see
     :class:`_Made`), so it can run again: a file that it did not write
     stays, also at a path where km wrote one. A path that km cannot remove
