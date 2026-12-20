@@ -947,6 +947,13 @@ def _sample_metadata(monkeypatch: pytest.MonkeyPatch, *urls: str) -> None:
         ("Repository", "no Repository URL"),
         ("Repository, ", "no Repository URL"),
         ("Repository, not a url", "no Repository URL"),
+        ("Repository, https://[", "no Repository URL"),
+        ("Repository, https://:123", "no Repository URL"),
+        ("Repository, https://example.org:port/km", "no Repository URL"),
+        ("Repository, https://bad host/km", "no Repository URL"),
+        ("Repository, https://example.org/km\n folded", "no Repository URL"),
+        ("Repository, https://example.org/km#readme", "no Repository URL"),
+        ("not-utf8", "cannot read km's package metadata: UnicodeDecodeError"),
     ],
 )
 def test_init_without_package_metadata_writes_nothing(
@@ -960,9 +967,11 @@ def test_init_without_package_metadata_writes_nothing(
     def metadata(name: str) -> email.message.Message:
         if case == "missing":
             raise PackageNotFoundError(name)
+        if case == "not-utf8":
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
         raise PermissionError(13, "Permission denied", "METADATA")
 
-    if case in ("missing", "unreadable"):
+    if case in ("missing", "unreadable", "not-utf8"):
         monkeypatch.setattr(_scaffold, "metadata", metadata)
     else:
         _sample_metadata(monkeypatch, case)

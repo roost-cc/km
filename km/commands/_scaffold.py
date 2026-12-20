@@ -321,22 +321,35 @@ def _readme_url() -> str:
     """The "New projects" section of km's README: km's ``Repository`` URL
     from the installed package's metadata (a ``Project-URL`` entry
     ``Repository, <url>``), then ``#new-projects``. Raises
-    :class:`_StepError` if km cannot read its metadata, or it has no such
-    entry with an ``http`` or ``https`` URL."""
+    :class:`_StepError` if km cannot read its metadata (also text that is
+    not UTF-8), or it has no such entry with an ``http`` or ``https`` URL
+    that has a host, no fragment and no white space."""
     fix = "install km again"
     try:
         entries = metadata("km").get_all("Project-URL") or []
     except PackageNotFoundError:
         raise _StepError(f"km has no package metadata; {fix}") from None
-    except OSError as err:
+    except (OSError, ValueError) as err:
         raise _StepError(f"cannot read km's package metadata: {describe_error(err)}; {fix}") from None
     for entry in entries:
-        label, _, url = (part.strip() for part in entry.partition(","))
-        if label == "Repository":
-            parts = urlsplit(url)
-            if parts.scheme in ("http", "https") and parts.netloc:
-                return f"{url}#new-projects"
+        label, _, url = (part.strip() for part in str(entry).partition(","))
+        if label == "Repository" and _usable_url(url):
+            return f"{url}#new-projects"
     raise _StepError(f"km's package metadata has no Repository URL; {fix}")
+
+
+def _usable_url(url: str) -> bool:
+    """Whether ``url`` is an ``http`` or ``https`` URL with a host and a
+    port that parse, with no fragment, and with no white space (a folded
+    metadata line holds a line break)."""
+    if any(c.isspace() for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 -- raises ValueError for a port that is not a number
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.hostname) and not parts.fragment and "#" not in url
 
 
 def _check_gpg(root: Path, ids: list[str], env: dict[str, str], *, in_repo: bool) -> None:
