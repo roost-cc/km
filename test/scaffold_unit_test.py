@@ -875,6 +875,14 @@ def test_init_writes_and_checks_one_layout(tmp_path: Path, monkeypatch: pytest.M
     assert _git(tmp_path, "cat-file", "blob", "HEAD:runbooks/.keep") == b""
 
 
+def test_init_config_takes_the_marker_name_from_refs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The comments of the new `config.yaml` name the marker by `refs.MARKER`."""
+    monkeypatch.setattr(refs, "MARKER", ".other")
+    assert main(["init", str(tmp_path)]) == 0
+    text = (tmp_path / "config.yaml").read_text()
+    assert text.count("`.other`") == 3 and ".km" not in text
+
+
 def test_init_encrypts_config_and_manifests_only(project: Path) -> None:
     assert _git(project, "cat-file", "blob", "HEAD:config.yaml").startswith(refs.GIT_CRYPT_HEADER)
     assert yaml.safe_load((project / "config.yaml").read_text())["schema"] == max(refs.SUPPORTED_SCHEMAS)

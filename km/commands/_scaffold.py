@@ -562,7 +562,7 @@ def init(args: argparse.Namespace) -> int:
 
     schema = max(refs.SUPPORTED_SCHEMAS)
     directories = ", ".join(f"{key}: {name}" for key, name in DEFAULT_DIRECTORIES.items())
-    text = render(schema, "project", schema=str(schema), directories=f"{{{directories}}}")
+    text = render(schema, "project", schema=str(schema), directories=f"{{{directories}}}", marker=refs.MARKER)
     attributes = "".join(
         f"{pattern} filter=git-crypt diff=git-crypt\n" for pattern in (f"/{_ENCRYPTED_FILE}", f"{_ENCRYPTED_DIR}/**")
     )

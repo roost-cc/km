@@ -1,5 +1,5 @@
-# A km credentials project: km uses this directory because it holds `.km`.
-# km searches for `.km` in the current directory (or `-C/--dir`), in each
+# A km credentials project: km uses this directory because it holds `${marker}`.
+# km searches for `${marker}` in the current directory (or `-C/--dir`), in each
 # directory above it and in their subdirectories, unless $$KM_PROJECT_DIR names
 # a directory that holds it.
 
@@ -9,7 +9,7 @@ schema: ${schema}
 
 # Optional: other credentials projects that a `$$ref` may read. Each key is an
 # absolute `https://` URL prefix that ends in `/`; each value is the directory
-# of a local, unlocked checkout of that project, which must hold `.km`. km never
+# of a local, unlocked checkout of that project, which must hold `${marker}`. km never
 # fetches the URL.
 #   projects:
 #     https://github.com/example/credentials/: $$HOME/work/credentials
