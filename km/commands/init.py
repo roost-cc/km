@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import argparse
 
+SUMMARY = (
+    "write a new credentials project in a missing or empty directory: config.yaml of the "
+    "newest schema and its directories, in a new git repo with git-crypt, with the first commit"
+)
+
 
 def add_parser(subparsers: argparse._SubParsersAction) -> None:
-    p = subparsers.add_parser(
-        "init",
-        help=(
-            "write a new credentials project in a missing or empty directory: config.yaml of the "
-            "newest schema and its directories, in a new git repo with git-crypt, with the first commit"
-        ),
-    )
+    # The same text in `km --help` and in `km init --help`.
+    p = subparsers.add_parser("init", help=SUMMARY, description=SUMMARY)
     p.add_argument(
         "dir",
         nargs="?",

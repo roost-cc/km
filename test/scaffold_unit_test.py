@@ -1396,6 +1396,16 @@ def test_init_writes_config_and_every_directory(project: Path) -> None:
     assert cfg.key_timeout_seconds == 120
 
 
+def test_init_help_describes_the_new_repo(capsys: pytest.CaptureFixture[str]) -> None:
+    """`km init --help` itself says what `km init` makes, as `km --help` does."""
+    with pytest.raises(SystemExit) as ei:
+        main(["init", "--help"])
+    assert ei.value.code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "a new credentials project in a missing or empty directory" in out, out
+    assert "in a new git repo with git-crypt, with the first commit" in out, out
+
+
 def test_init_in_a_named_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     assert main(["init", "creds"]) == 0
