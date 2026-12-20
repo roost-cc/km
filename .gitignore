@@ -5,6 +5,7 @@ logs/
 __pycache__/
 *.pyc
 *.egg-info/
+build/
 node_modules/
 config.yaml
 docs/test/

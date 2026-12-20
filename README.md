@@ -1,7 +1,7 @@
-# key-management
+# km
 
 The `km` CLI — a project-driven, plugin-extensible key-management tool.
-Manifests under `projects/<name>/manifests/` declare the secrets each
+Manifests under a project's `manifests/` directory declare the secrets each
 project owns; `km` mints fresh values via a registered **producer** and
 distributes them via one or more registered **publishers** (Infisical,
 env-file rendering, …). km itself ships a handful of built-in producers
@@ -10,15 +10,21 @@ project and are loaded by name at dispatch time.
 
 ## Install
 
+km needs Python ≥ 3.12 and [uv](https://docs.astral.sh/uv/).
+
 ```sh
+git clone https://github.com/roost-cc/km.git
 cd km
-uv sync            # the package and its test tools (the `dev` dependency group) into .venv/
-uv run km --help
-uv run pytest -q -m 'not integration'
+uv tool install .
+km --version
 ```
 
-`uv sync` installs the `dev` dependency group by default, so `uv run pytest` is the
-venv's pytest, not whatever is on `PATH`. The `.venv/` directory is gitignored.
+`uv tool install` puts the `km` command in uv's tool bin directory (`~/.local/bin` by
+default). If the shell does not find `km`, run `uv tool update-shell` and open a new shell.
+
+To update km, run `git pull`, then `uv tool install --reinstall .`. With
+`uv tool install --editable .`, `km` runs the code in the checkout, so `git pull` alone
+updates it.
 
 ## Commands
 
@@ -1140,6 +1146,17 @@ Exit codes: `0` valid; `1` invalid; `2` configuration / IO error
 (couldn't load config, couldn't reach a publisher to compute
 publication state, or a producer's `check` failed).
 
+## Development
+
+```sh
+uv sync            # the package and its test tools (the `dev` dependency group) into .venv/
+uv run km --help   # km from .venv/, not the installed one
+uv run pytest -q -m 'not integration'
+```
+
+`uv sync` installs the `dev` dependency group by default, so `uv run pytest` is the
+venv's pytest, not whatever is on `PATH`. The `.venv/` directory is gitignored.
+
 ## Tests
 
 ```sh
@@ -1198,6 +1215,9 @@ Without that access it skips, and the skip reason names that section, so
 - `git` 2.28 or later and `git-crypt`, for `km init` and the tests
 - `gpg`, for `km init --gpg` and the tests, and `gpgconf` (part of
   GnuPG), for the tests, which stop each test GPG home's agent with it
+- The credentials project unlocked (`git-crypt unlock`), if git-crypt
+  encrypts its `config.yaml` or manifests, as it does in a project from
+  `km init`
 - A file-name limit of at least 22 bytes in every directory km writes
   a file in, locally or on a remote target. km writes each file through
   a staging file beside it, named `.<name>.<16 hex>.tmp`, and cuts only
