@@ -273,6 +273,13 @@ def _git_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in names}
 
 
+def _repo_env(root: Path) -> dict[str, str]:
+    """The environment for git in the project ``root``: :func:`_git_env`,
+    and git looks for the repo in ``root`` only, never in a repo above it,
+    also if ``root/.git`` goes away during the run."""
+    return {**_git_env(), "GIT_CEILING_DIRECTORIES": str(root.parent)}
+
+
 def _run(argv: list[str], *, cwd: Path | None, env: dict[str, str]) -> bytes:
     """Run ``argv`` in ``cwd`` with ``env`` and no stdin; return its stdout.
     Raises :class:`_StepError` for an exit status that is not 0, and for a
@@ -503,7 +510,9 @@ def _commit_id(out: bytes) -> str:
 
 
 def init(args: argparse.Namespace) -> int:
-    """Write a new project in ``args.dir``, a missing or empty directory:
+    """``km init`` (F-230 D4). If ``args.dir`` holds :data:`refs.MARKER`,
+    do nothing. Else, if it has ``config.yaml``, mark it (:func:`_mark`).
+    Else write a new project in ``args.dir``, a missing or empty directory:
     every directory that ``config.yaml`` names, with a ``.gitkeep`` in it,
     ``config.yaml`` of the newest schema and a ``.gitattributes`` that makes
     git-crypt encrypt ``config.yaml`` and the manifests. The directory
@@ -526,20 +535,27 @@ def init(args: argparse.Namespace) -> int:
         root = refs.resolve(Path(args.dir))
     except OSError as err:
         return _error(f"cannot resolve {args.dir}: {describe_error(err)}")
-    not_empty = f"{root} is not empty; km init writes a new project in a missing or empty directory only"
+    if refs.is_project(root):
+        _say(sys.stdout, f"{refs.MARKER} already present in {root}\n")
+        return 0
+    not_empty = (
+        f"{root} is not empty and has no {refs.CONFIG_FILENAME}; km init writes a new project in a "
+        f"missing or empty directory, and marks a project that has {refs.CONFIG_FILENAME}"
+    )
     try:
-        if root.exists() and any(root.iterdir()):
+        existing = (root / refs.CONFIG_FILENAME).is_file()
+        if not existing and root.exists() and any(root.iterdir()):
             return _error(not_empty)
     except OSError as err:
         return _error(f"cannot read {root}: {describe_error(err)}")
+    if existing:
+        return _mark(root)
     for tool in ("git", "git-crypt"):
         if shutil.which(tool) is None:
             return _error(f"`{tool}` is not on the PATH; km init needs `git` and `git-crypt`")
     try:
         readme = _readme_url()
-        # git looks for the repo in `DIR` only, never in a repo above it,
-        # also if `DIR/.git` goes away during the run.
-        env = {**_git_env(), "GIT_CEILING_DIRECTORIES": str(root.parent)}
+        env = _repo_env(root)
     except _StepError as err:
         return _error(err.detail)
 
@@ -554,6 +570,8 @@ def init(args: argparse.Namespace) -> int:
         _ATTRIBUTES: attributes,
         **{f"{name}/{_PLACEHOLDER}": "" for name in DEFAULT_DIRECTORIES.values()},
         refs.CONFIG_FILENAME: text,
+        # Last: a run that stops half way leaves no marked directory.
+        refs.MARKER: "",
     }
     made = _Made(next(p for p in (root, *root.parents) if p.exists()))
     try:
@@ -598,23 +616,100 @@ def init(args: argparse.Namespace) -> int:
         return 0
     except BaseException as err:
         with _held_interrupt():
-            left = made.undo()
-            if left:
-                undone = f"km init could not remove {', '.join(left)}"
-            elif getattr(err, "__notes__", None):
-                # A note names a cleanup inside the failed step that failed
-                # too, such as the removal of a staging file (fileio).
-                undone = "km init removed the rest of what it made"
-            else:
-                undone = "km init removed what it made"
-            if isinstance(err, FileExistsError):
-                return _error(f"{not_empty}; {undone}" if left else not_empty)
-            if isinstance(err, _StepError | OSError):
-                detail = err.detail if isinstance(err, _StepError) else describe_error(err)
-                return _error(f"cannot write a project in {root}: {detail}; {undone}")
-            if left:
-                _error(f"km init stopped: {undone}")
+            status = _undo(made, err, f"cannot write a project in {root}", not_empty)
+            if status is not None:
+                return status
         raise
+
+
+def _undo(made: _Made, err: BaseException, failed: str, exists: str) -> int | None:
+    """After ``err`` stopped ``km init``: remove what it made
+    (:meth:`_Made.undo`) and report one error line. ``exists`` is the
+    message for a :class:`FileExistsError`; ``failed`` begins the message
+    for another :class:`OSError` or a :class:`_StepError`. Returns the exit
+    status, or None for another error, such as an interrupt, which the
+    caller raises again."""
+    left = made.undo()
+    if left:
+        undone = f"km init could not remove {', '.join(left)}"
+    elif getattr(err, "__notes__", None):
+        # A note names a cleanup inside the failed step that failed too,
+        # such as the removal of a staging file (fileio).
+        undone = "km init removed the rest of what it made"
+    else:
+        undone = "km init removed what it made"
+    if isinstance(err, FileExistsError):
+        return _error(f"{exists}; {undone}" if left else exists)
+    if isinstance(err, _StepError | OSError):
+        detail = err.detail if isinstance(err, _StepError) else describe_error(err)
+        return _error(f"{failed}: {detail}; {undone}")
+    if left:
+        _error(f"km init stopped: {undone}")
+    return None
+
+
+def _mark(root: Path) -> int:
+    """Mark the existing project ``root``, which has ``config.yaml`` and no
+    :data:`refs.MARKER` (F-230 D4, state 2). km does not read
+    ``config.yaml``.
+
+    If ``root`` is the top of a git repo, km refuses when changes are
+    staged; else it writes the marker and commits only that file. If the
+    commit fails, or the user interrupts, km unstages the marker and
+    removes it. If ``root`` is not the top of a git repo, or ``git`` is not
+    on the PATH, km writes the marker and makes no commit (Decision A4)."""
+    marker = root / refs.MARKER
+    no_repo = "`git` is not on the PATH"
+    if shutil.which("git") is not None:
+        no_repo = f"{root} is not the top of a git repo"
+        try:
+            env = _repo_env(root)
+            if _run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root, env=env) == b"true\n":
+                no_repo = ""
+        except _StepError:
+            pass
+    if not no_repo:
+        try:
+            _run(["git", "diff", "--cached", "--quiet"], cwd=root, env=env)
+        except _StepError as err:
+            if err.status == 1:
+                return _error(f"{root} has staged changes; commit or unstage them, then run km init again")
+            return _error(f"cannot mark the project in {root}: {err.detail}")
+    made = _Made(root)
+    staged = False
+    try:
+        with _held_interrupt():
+            write_new(marker, "", root, made=made)
+        if not no_repo:
+            staged = True
+            _run(["git", "add", "--force", "--", refs.MARKER], cwd=root, env=env)
+            _run(
+                ["git", "commit", "--quiet", "-m", f"km init: add {refs.MARKER}", "--", refs.MARKER],
+                cwd=root,
+                env=env,
+            )
+    except BaseException as err:
+        with _held_interrupt():
+            if staged:
+                # Back to HEAD's index entry: unstaged, also in a repo with
+                # no commit yet. A failure here leaves the marker staged.
+                with contextlib.suppress(_StepError):
+                    _run(["git", "reset", "--quiet", "--", refs.MARKER], cwd=root, env=env)
+            status = _undo(
+                made, err, f"cannot mark the project in {root}", f"{marker} exists and is not a regular file"
+            )
+            if status is not None:
+                return status
+        raise
+    if no_repo:
+        _say(
+            sys.stdout,
+            f"km init wrote {refs.MARKER} in {root}; {no_repo}, so km made no commit. "
+            f"If a repo tracks this directory, commit {refs.MARKER} there.\n",
+        )
+    else:
+        _say(sys.stdout, f"km init wrote {refs.MARKER} in {root} and committed it\n")
+    return 0
 
 
 def new(args: argparse.Namespace) -> int:

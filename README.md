@@ -34,7 +34,7 @@ km resolves the active project by walking up until a directory containing
 
 | Command                                                                       | Purpose                                                                                                                                                                      |
 | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `km init [DIR] [--gpg <id>]…`                                                 | Write a new project in a missing or empty `DIR` (default: the cwd), in a new git repo with git-crypt, with the first commit. See [New projects](#new-projects).              |
+| `km init [DIR] [--gpg <id>]…`                                                 | Mark the project in `DIR` (default: the cwd) with `.km`, or write a new project in a missing or empty `DIR`. See [New projects](#new-projects).                              |
 | `km new (login \| vendor) <slug>`                                             | Write manifest `<slug>` from km's template of that kind. See [New projects](#new-projects).                                                                                  |
 | `km publish <target> [<env>…] (--all \| --only <slug>[:<name>]…) [--execute]` | Write all or the selected manifest secrets to the target's destinations (dry run by default). See [Publishing](#publishing).                                                 |
 | `km validate <target> [<env>…] [--json] [--verbose] [--schema-only]`          | Verify the target is in a valid state (schema + freshness + publication). See [Validity](#validity) below.                                                                   |
@@ -73,19 +73,35 @@ built into `sh`, so the value is in no process's arguments:
 
 ### New projects
 
-`km init [DIR] [--gpg <id>]…` makes a new credentials project that is ready to push.
+A project directory holds a regular file named `.km`, the marker. Its content does not matter,
+and km never reads it. `km init [DIR] [--gpg <id>]…` (`DIR` default: the cwd) looks at `DIR` in
+this order:
 
-1. `DIR` (default: the cwd) must be missing or empty. If `DIR` is missing, `km init` creates it
-   and its missing parents. If `DIR` has any entry, also a dot file or a `.git`, `km init`
-   refuses it and writes nothing. To bring in existing data, copy it in after `km init`.
+1. `DIR` holds `.km`: `km init` changes nothing, prints `.km already present in <DIR>`, and
+   exits 0. It checks no tool first. So `km init` run again on its own result does nothing.
+2. `DIR` has `config.yaml` and no `.km`: `km init` marks the existing project (see
+   [An existing project](#an-existing-project)).
+3. `DIR` is missing or empty: `km init` makes a new credentials project that is ready to push,
+   with the steps below.
+
+In any other state, `km init` exits non-zero and writes nothing: a `DIR` that has any entry
+(also a dot file or a `.git`) and no `config.yaml`, or a `.km` that is not a regular file.
+`--gpg` acts only when `km init` makes a new project (state 3); in states 1 and 2, `km init`
+does not use it.
+
+A new project:
+
+1. If `DIR` is missing, `km init` creates it and its missing parents. To bring in existing data,
+   copy it in after `km init`.
 2. `km init` writes `config.yaml` with the newest `schema:` km supports, every `directories:`
    key, and empty `environments:` and `targets:`. It creates each directory, with an empty
-   `.gitkeep` in it.
+   `.gitkeep` in it. It writes the empty `.km` last, so a run that stops half way leaves no
+   marked directory.
 3. `DIR` becomes a git repo on branch `main`, whatever `init.defaultBranch` says, with git-crypt
    set up. `.gitattributes` makes git-crypt encrypt `/config.yaml` (only the one at the top of
    `DIR`) and `manifests/**`. Runbooks, producers, publishers and templates stay plain text.
-4. `km init` makes the first commit, `km init`, with `.gitattributes`, `config.yaml` and the
-   `.gitkeep` files. With `--gpg <id>`, `km init` then runs `git-crypt add-gpg-user <id>` for
+4. `km init` makes the first commit, `km init`, with `.gitattributes`, `config.yaml`, the
+   `.gitkeep` files and `.km`. With `--gpg <id>`, `km init` then runs `git-crypt add-gpg-user <id>` for
    each id, in order, and git-crypt adds one commit for each key that the repo does not have
    yet: two ids for one key (its fingerprint and its email) give one commit. Last, `km init`
    checks the result, because a git template (its `info/attributes` or hooks) can change it:
@@ -148,6 +164,26 @@ and `km init` fails too.
 
 If you change `directories.manifests` in `config.yaml`, change the `manifests/**` line of
 `.gitattributes` to match. Else git-crypt does not encrypt the manifests.
+
+#### An existing project
+
+A project that an older km made has `config.yaml` and no `.km`. `km init DIR` marks it. It
+does not read `config.yaml`, so it also works on a locked checkout, where `config.yaml` is
+git-crypt ciphertext.
+
+- If `DIR` is the top of a git repo, `km init` first checks that no change is staged. If one is,
+  `km init` exits non-zero, names the staged changes as the reason, and writes nothing. Commit
+  or unstage them, then run `km init` again. Else `km init` writes `.km` and makes one commit,
+  `km init: add .km`, that holds only `.km`. A modified or untracked file stays as it was.
+- If the commit fails (for example git has no identity), `km init` unstages `.km`, removes it,
+  and exits non-zero with git's error text. The next run starts from the same state.
+- If `DIR` is not the top of a git repo (no repo, a subdirectory of a larger repo, or no `git` on
+  the `PATH`), `km init` writes `.km`, makes no commit in any repo, prints that it made no
+  commit and why, and exits 0. If a larger repo tracks `DIR`, commit `.km` there yourself.
+
+If `km init` is killed (SIGKILL, power loss) after it wrote `.km` and before its commit ends,
+the next run finds `.km` and does nothing. Ctrl+C and every failed step still remove what
+`km init` made.
 
 `km new <kind> <slug>` writes `manifests/<slug>.yaml` (the project's `directories.manifests`)
 from the template of that kind for the project's `schema:`. A nested slug such as `a/b` creates
