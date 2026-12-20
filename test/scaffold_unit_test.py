@@ -1479,7 +1479,7 @@ def test_init_help_describes_the_new_repo(capsys: pytest.CaptureFixture[str]) ->
         main(["init", "--help"])
     assert ei.value.code == 0
     out = " ".join(capsys.readouterr().out.split())
-    assert "a new credentials project in a missing or empty directory" in out, out
+    assert "Missing or empty: write a new credentials project (" in out, out
     assert "in a new git repo with git-crypt, with the first commit" in out, out
     # The three states (F-230 D4), the refusal, the case with no repo, and `--gpg`.
     assert "With .km: do nothing." in out, out

@@ -1,17 +1,19 @@
 """km init — write a new credentials project in a new git repo (F-180 D4),
-or mark an existing one with .km (F-230 D4)."""
+or mark an existing one with the marker file (F-230 D4)."""
 
 from __future__ import annotations
 
 import argparse
 
+from km.refs import CONFIG_FILENAME, MARKER
+
 SUMMARY = (
-    "set up the credentials project in DIR, by what DIR holds. With .km: do nothing. "
-    "With config.yaml and no .km: write .km and commit only it, if DIR is the top of a git repo "
-    "with nothing staged (staged changes: refuse; no repo there: write .km, no commit). "
-    "Missing or empty: write a new credentials project in a missing or empty directory "
-    "(config.yaml of the newest schema, its directories and .km) in a new git repo with "
-    "git-crypt, with the first commit"
+    f"set up the credentials project in DIR, by what DIR holds. With {MARKER}: do nothing. "
+    f"With {CONFIG_FILENAME} and no {MARKER}: write {MARKER} and commit only it, if DIR is the top "
+    f"of a git repo with nothing staged (staged changes: refuse; no repo there: write {MARKER}, "
+    "no commit). Missing or empty: write a new credentials project "
+    f"({CONFIG_FILENAME} of the newest schema, its directories and {MARKER}) in a new git repo "
+    "with git-crypt, with the first commit"
 )
 
 
