@@ -80,11 +80,12 @@ built into `sh`, so the value is in no process's arguments:
    `DIR`) and `manifests/**`. Runbooks, producers, publishers and templates stay plain text.
 4. `km init` makes the first commit, `km init`, with `.gitattributes`, `config.yaml` and the
    `.gitkeep` files. With `--gpg <id>`, `km init` then runs `git-crypt add-gpg-user <id>` for
-   each id, in order, and git-crypt adds one commit for each. Last, `km init` checks the
-   result, because a git template (its `info/attributes` or hooks) can change it: the first
-   commit holds only km's files, a collaborator commit changes only `.git-crypt`, the committed
-   `.gitattributes` is km's, git encrypts `config.yaml` and the manifests and nothing else, the
-   committed `config.yaml` and `manifests/.gitkeep` are git-crypt ciphertext, and
+   each id, in order, and git-crypt adds one commit for each key that the repo does not have
+   yet: two ids for one key (its fingerprint and its email) give one commit. Last, `km init`
+   checks the result, because a git template (its `info/attributes` or hooks) can change it:
+   the first commit holds only km's files, a collaborator commit changes only `.git-crypt`, the
+   committed `.gitattributes` is km's, git encrypts `config.yaml` and the manifests and nothing
+   else, the committed `config.yaml` and `manifests/.gitkeep` are git-crypt ciphertext, and
    `git status` prints nothing.
 5. Before it writes anything, `km init` checks that `DIR` is missing or empty, that `git` and
    `git-crypt` are on the `PATH`, and, with `--gpg`, that the GPG program (git's `gpg.program`,

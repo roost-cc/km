@@ -930,6 +930,17 @@ def test_init_gpg_adds_each_user(tmp_path: Path, gpg_key: Callable[[str], str]) 
     assert _git(tmp_path, "status", "--short") == b""
 
 
+@pytest.mark.parametrize("second", ["fingerprint", "email"])
+def test_init_gpg_same_key_twice_adds_it_once(tmp_path: Path, gpg_key: Callable[[str], str], second: str) -> None:
+    """Two ids that name one key (the same id twice, or its fingerprint and
+    its email) give the repo that key once: one collaborator commit."""
+    key = gpg_key("alice")
+    other = key if second == "fingerprint" else "alice@example.com"
+    assert main(["init", str(tmp_path), "--gpg", key, "--gpg", other]) == 0
+    assert _lines(_git(tmp_path, "log", "--format=%s")) == ["Add 1 git-crypt collaborator", "km init"]
+    assert _git(tmp_path, "status", "--short") == b""
+
+
 def test_init_gpg_unknown_id_writes_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], gpg_key: Callable[[str], str]
 ) -> None:
