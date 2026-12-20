@@ -92,11 +92,16 @@ def _new_key(home: str, name: str) -> str:
 
 def _drop_gpg_home(home: str) -> None:
     """Stop the GPG agent of ``home`` and remove ``home``, also when
-    `gpgconf` cannot start (its error is raised after the removal)."""
+    `gpgconf` cannot start (its error is raised after the removal). A
+    file that it cannot remove, such as a private test key, raises an
+    :class:`OSError` that names it, also when `gpgconf` failed too."""
+    left: list[str] = []
     try:
         subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": home}, check=False)
     finally:
-        shutil.rmtree(home, ignore_errors=True)
+        shutil.rmtree(home, onexc=lambda _function, path, err: left.append(f"{path}: {err}"))
+        if left:
+            raise OSError(f"cannot remove the GPG home {home}: {'; '.join(left)}")
 
 
 def test_drop_gpg_home_removes_it_without_gpgconf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -105,6 +110,33 @@ def test_drop_gpg_home_removes_it_without_gpgconf(tmp_path: Path, monkeypatch: p
     with pytest.raises(FileNotFoundError):
         _drop_gpg_home(home)
     assert not Path(home).exists()
+
+
+@pytest.mark.parametrize("gpgconf", [True, False])
+def test_drop_gpg_home_names_a_key_it_cannot_remove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gpgconf: bool
+) -> None:
+    """A private key file that the teardown cannot remove is an error that
+    names it, with `gpgconf` and without it."""
+    home = _gpg_home()
+    _new_key(home, "alice")
+    unlink = os.unlink
+
+    def denied(path, *a, **k) -> None:
+        if str(path).endswith(".key"):
+            raise PermissionError(13, "Permission denied", str(path))
+        unlink(path, *a, **k)
+
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(os, "unlink", denied)
+            if not gpgconf:
+                m.setenv("PATH", str(tmp_path))
+            with pytest.raises(OSError, match=r"cannot remove the GPG home .*\.key: ") as raised:
+                _drop_gpg_home(home)
+        assert gpgconf or isinstance(raised.value.__context__, FileNotFoundError)
+    finally:
+        _drop_gpg_home(home)
 
 
 @pytest.fixture
