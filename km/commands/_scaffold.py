@@ -451,9 +451,10 @@ def init(args: argparse.Namespace) -> int:
     try:
         # The missing parents and `DIR`, one level at a time. km owns only
         # what its own mkdir made: a directory that another process made
-        # first is not km's to remove.
+        # first is not km's to remove. km makes nothing at or above
+        # `made.top`, which existed: if it went away, the next mkdir fails.
         for d in (*reversed(root.parents), root):
-            if not d.is_dir():
+            if made.top in d.parents and not d.is_dir():
                 with contextlib.suppress(FileExistsError):
                     made.mkdir(d)
         # `.git` before anything in `DIR`: `git init` also succeeds on a

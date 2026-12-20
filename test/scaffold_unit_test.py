@@ -618,6 +618,31 @@ def test_init_names_what_it_cannot_remove(
         assert f"{left[deny]}: PermissionError" in err or f"{left[deny]}/" in err, err
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_init_top_that_goes_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], nested: bool
+) -> None:
+    """The nearest directory that exists (an empty `DIR`, or the parent of
+    a missing `DIR`) goes away just after `km init` chose it as the top of
+    its cleanup. `km init` makes nothing at or above it: one error line,
+    no traceback, and nothing left."""
+    top = tmp_path / "p"
+    top.mkdir()
+    root = top / "d" if nested else top
+    init = _scaffold._Made.__init__
+
+    def then_remove(self, path: Path) -> None:
+        init(self, path)
+        path.rmdir()
+
+    with monkeypatch.context() as m:
+        m.setattr(_scaffold._Made, "__init__", then_remove)
+        assert main(["init", str(root)]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "No such file or directory" in err and "removed what it made" in err, err
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize("other_at", ["checks", "git"])
 def test_init_two_runs_on_one_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], other_at: str
