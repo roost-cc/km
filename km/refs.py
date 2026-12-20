@@ -58,6 +58,21 @@ REF = "$ref"
 
 CONFIG_FILENAME = "config.yaml"
 
+MARKER = ".km"
+"""The file that marks a project directory (F-230 D1): a regular file,
+also through a symlink, with any content."""
+
+
+def is_project(directory: Path) -> bool:
+    """Whether ``directory`` holds :data:`MARKER` as a regular file. km
+    never opens the file, so a FIFO there never blocks. A status that km
+    cannot read means no marker."""
+    try:
+        return (directory / MARKER).is_file()
+    except OSError:
+        return False
+
+
 # The layouts of ``config.yaml`` and the manifests that this km reads
 # (F-177 D11). The schema belongs to km; ``schema:`` names one of these.
 SUPPORTED_SCHEMAS = frozenset({2})
@@ -86,7 +101,8 @@ class RefError(ValueError):
 
 class RefUnavailable(RefError):
     """A file of another project that km cannot read (F-180 D2, D7): the
-    checkout directory or its config file is missing, the ``projects:``
+    checkout directory or its config file is missing, the checkout holds
+    no :data:`MARKER` (F-230 A3), the ``projects:``
     entry names an unset variable, km cannot open the file (it is missing
     or not readable), or the file is git-crypt ciphertext.
     The message names the fix."""
@@ -343,8 +359,17 @@ class Loader:
         else, and checks both (F-180 D6.1, D6.2). Raises :class:`RefError`
         for a file that is not a mapping, an unsupported schema or a wrong
         ``projects:``; the file's own load errors propagate as in
-        :meth:`File.written`."""
-        config = resolve(config)
+        :meth:`File.written`. A ``config`` that is a symlink to a file
+        in another directory is a :class:`RefError`: the project is the
+        directory that holds the marker, so its config file stays in it
+        (F-230 D1, D9)."""
+        real = resolve(config)
+        if real.parent != resolve(Path(config).parent):
+            raise RefError(
+                f"`{config}` is a link to `{real}`, a file in another directory; the config file "
+                f"of a project is in the directory that holds {MARKER}"
+            )
+        config = real
         loader = cls(config.parent, url=url)
         file = loader.file(config)
         data = file.written()
@@ -409,8 +434,8 @@ class Loader:
         that ``url`` starts with, its directory with ``$VAR`` expanded and
         resolved against this project's directory. Raises
         :class:`RefUnavailable` for an unset variable, a missing checkout, a
-        config file km cannot open, and a config file that is ciphertext
-        (F-180 D7)."""
+        checkout that holds no :data:`MARKER` (F-230 A3), a config file km
+        cannot open, and a config file that is ciphertext (F-180 D7)."""
         from km._envexpand import expand, undefined  # it imports this module
 
         prefix = max((k for k in self.projects if url.startswith(k)), key=len, default=None)
@@ -429,11 +454,13 @@ class Loader:
             )
         root = self.root / expand(written)
         config = root / CONFIG_FILENAME
+        loader = None
         try:
             root = resolve(root)
             config = root / CONFIG_FILENAME
             loader = self._registry.get(root)
-            if loader is None:
+            # A checkout that exists and holds no marker is not a project (F-230 A3).
+            if loader is None and not (root.is_dir() and not is_project(root)):
                 loader = Loader.open(config, url=prefix, registry=self._registry)
         except RefError as err:
             raise type(err)(f"`{config}` of `{prefix}`: {err.message}") from None
@@ -445,6 +472,11 @@ class Loader:
             ) from None
         except (UnicodeDecodeError, yaml.YAMLError) as err:
             raise RefError(f"cannot load `{config}` of `{prefix}`: {describe_error(err)}") from None
+        if loader is None:
+            raise RefUnavailable(
+                f"`{root}`, the checkout of `{prefix}`, is not a km project: it holds no `{MARKER}`; "
+                f"run `km init {root}` there"
+            )
         return loader, unquote(url[len(prefix) :])
 
 

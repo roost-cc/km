@@ -28,23 +28,56 @@ updates it.
 
 ## Commands
 
-km resolves the active project by walking up until a directory containing
-`config.yaml` is found. It starts from `-C/--dir` when given, else from
-`$KM_PROJECT_DIR` when set and non-empty, else from the cwd.
+A km project is a directory that holds a regular file named `.km`, beside its
+`config.yaml`. The content of `.km` does not matter. A `config.yaml` in a directory
+without `.km` is not a project: `km init <dir>` marks an existing project. The
+`config.yaml` of a project is in its directory: a `config.yaml` that is a link to a file in
+another directory is an error. km takes the first of these rules that applies:
 
-| Command                                                                       | Purpose                                                                                                                                                                      |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `km init [DIR] [--gpg <id>]…`                                                 | Write a new project in a missing or empty `DIR` (default: the cwd), in a new git repo with git-crypt, with the first commit. See [New projects](#new-projects).              |
-| `km new (login \| vendor) <slug>`                                             | Write manifest `<slug>` from km's template of that kind. See [New projects](#new-projects).                                                                                  |
-| `km publish <target> [<env>…] (--all \| --only <slug>[:<name>]…) [--execute]` | Write all or the selected manifest secrets to the target's destinations (dry run by default). See [Publishing](#publishing).                                                 |
-| `km validate <target> [<env>…] [--json] [--verbose] [--schema-only]`          | Verify the target is in a valid state (schema + freshness + publication). See [Validity](#validity) below.                                                                   |
-| `km rotate [<slug>] [--force <group>]`                                        | Rotate stale or forced groups of every manifest, or of the one named by `<slug>`.                                                                                            |
-| `km mfa <slug> [--no-copy]`                                                   | Print the current TOTP of manifest `<slug>`'s login and copy it to the clipboard. See [Logins](#logins).                                                                     |
-| `km login <slug> [--no-open]`                                                 | Open manifest `<slug>`'s login `url` or start its `command`, then copy username, password or MFA token on keypress, or answer a security key request. See [Logins](#logins). |
-| `km key <slug> [--timeout SECONDS]`                                           | Act as a USB security key for one register or sign-in request, with manifest `<slug>`'s passkey. See [Security key](#security-key).                                          |
-| `km exec <slug> --env NAME=<secret>… -- <command> [<arg>…]`                   | Run the command with each named secret of manifest `<slug>` in its environment variable `NAME`; km exits with the command's exit code.                                       |
-| `km infisical rotate-encryption-key <target> [--execute]`                     | Rotate the target's Infisical `ENCRYPTION_KEY` (dry run by default). See [Infisical master keys](#infisical-master-keys).                                                    |
-| `km infisical rotate-auth-secret <target> [--execute]`                        | Rotate the target's Infisical `AUTH_SECRET` and every token km records (dry run by default).                                                                                 |
+1. `--config <file>`: the file's directory must hold `.km`, else km exits with an
+   error. km does not search. An empty value is an error.
+2. `-C/--dir <dir>`: km searches from `<dir>` and does not read `$KM_PROJECT_DIR`. A
+   value that is empty or not a directory is an error that names `--dir`.
+3. `$KM_PROJECT_DIR`: if it names a directory that holds `.km`, that directory is
+   the project. Else (unset, empty, not a directory, no `.km`) km ignores it.
+4. km searches from the cwd.
+
+The search checks the start directory, then each directory above it. A directory
+that holds `.km` is the project, so km finds the project from any directory inside
+it. Else one subdirectory one level down, with no hidden name, that holds `.km` is
+the project: so km finds `$ROOST_DIR/credentials` from any sibling checkout. Two
+such subdirectories are an error that names both; set `$KM_PROJECT_DIR` to choose
+one. The nearest level wins. The search does not move up into a directory listed in
+`$KM_CEILING_DIRECTORIES` (absolute paths separated by `:`, as git reads
+`GIT_CEILING_DIRECTORIES`). If no project is found, km exits 2 and names the start
+directory and the directory where the search stopped.
+
+**Confirmation before a write.** If a subdirectory listing found the project, km asks
+before a command writes to it: `km rotate`, `km new`, `km publish --execute`,
+`km infisical rotate-encryption-key --execute` and `km infisical rotate-auth-secret --execute`.
+km asks on stderr before it reads `config.yaml`:
+`km <command> writes to the project <dir>, which km found by its search. Continue? [y/N]`.
+Only `y` or `yes`, in any case, continues. Any other answer prints `aborted: nothing written`
+and exits 1. `-y/--yes` skips the question. If stdin is not a terminal and `-y` is not given,
+km writes nothing and exits 2; pass `-y`, name the project with `-C <dir>` or
+`$KM_PROJECT_DIR`, or run km inside the project. km does not ask when the cwd or the `-C`
+directory is inside the project, when `--config` or `$KM_PROJECT_DIR` names it, for a dry run,
+or for a command that does not write.
+
+| Command                                                                            | Purpose                                                                                                                                                                      |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `km init [DIR] [--gpg <id>]…`                                                      | Mark the project in `DIR` (default: the cwd) with `.km`, or write a new project in a missing or empty `DIR`. See [New projects](#new-projects).                              |
+| `km new (login \| vendor) <slug> [-y]`                                             | Write manifest `<slug>` from km's template of that kind. See [New projects](#new-projects).                                                                                  |
+| `km which`                                                                         | Print the directory of the project that km uses.                                                                                                                             |
+| `km publish <target> [<env>…] (--all \| --only <slug>[:<name>]…) [--execute] [-y]` | Write all or the selected manifest secrets to the target's destinations (dry run by default). See [Publishing](#publishing).                                                 |
+| `km validate <target> [<env>…] [--json] [--verbose] [--schema-only]`               | Verify the target is in a valid state (schema + freshness + publication). See [Validity](#validity) below.                                                                   |
+| `km rotate [<slug>] [--force <group>] [-y]`                                        | Rotate stale or forced groups of every manifest, or of the one named by `<slug>`.                                                                                            |
+| `km mfa <slug> [--no-copy]`                                                        | Print the current TOTP of manifest `<slug>`'s login and copy it to the clipboard. See [Logins](#logins).                                                                     |
+| `km login <slug> [--no-open]`                                                      | Open manifest `<slug>`'s login `url` or start its `command`, then copy username, password or MFA token on keypress, or answer a security key request. See [Logins](#logins). |
+| `km key <slug> [--timeout SECONDS]`                                                | Act as a USB security key for one register or sign-in request, with manifest `<slug>`'s passkey. See [Security key](#security-key).                                          |
+| `km exec <slug> --env NAME=<secret>… -- <command> [<arg>…]`                        | Run the command with each named secret of manifest `<slug>` in its environment variable `NAME`; km exits with the command's exit code.                                       |
+| `km infisical rotate-encryption-key <target> [--execute] [-y]`                     | Rotate the target's Infisical `ENCRYPTION_KEY` (dry run by default). See [Infisical master keys](#infisical-master-keys).                                                    |
+| `km infisical rotate-auth-secret <target> [--execute] [-y]`                        | Rotate the target's Infisical `AUTH_SECRET` and every token km records (dry run by default).                                                                                 |
 
 `km login`, `km mfa` and `km key` take the slug of any manifest with a `login:` block (written
 there, or a `$ref` to another manifest's) and read its effective login. An unknown slug, or a manifest
@@ -73,19 +106,38 @@ built into `sh`, so the value is in no process's arguments:
 
 ### New projects
 
-`km init [DIR] [--gpg <id>]…` makes a new credentials project that is ready to push.
+A project directory holds a regular file named `.km`, the marker. Its content does not matter,
+and km never reads it. `km init [DIR] [--gpg <id>]…` (`DIR` default: the cwd) looks at `DIR` in
+this order:
 
-1. `DIR` (default: the cwd) must be missing or empty. If `DIR` is missing, `km init` creates it
-   and its missing parents. If `DIR` has any entry, also a dot file or a `.git`, `km init`
-   refuses it and writes nothing. To bring in existing data, copy it in after `km init`.
+1. `DIR` holds `.km`: `km init` changes nothing, prints `.km already present in <DIR>`, and
+   exits 0. It checks no tool first. So `km init` run again on its own result does nothing.
+2. `DIR` has `config.yaml` and no `.km`: `km init` marks the existing project (see
+   [An existing project](#an-existing-project)).
+3. `DIR` is missing or empty: `km init` makes a new credentials project that is ready to push,
+   with the steps below.
+
+In any other state, `km init` exits non-zero and writes nothing: a `DIR` that has any entry
+(also a dot file or a `.git`) and no `config.yaml`, a `config.yaml` that is not a regular
+file, or a `.km` that is not a regular file. The error names what it found. Two `km init` runs
+in one parent directory take turns: the second waits until the first ends, also until a failed
+first run has removed what it made, then looks at `DIR`.
+`--gpg` acts only when `km init` makes a new project (state 3); in states 1 and 2, `km init`
+does not use it.
+
+A new project:
+
+1. If `DIR` is missing, `km init` creates it and its missing parents. To bring in existing data,
+   copy it in after `km init`.
 2. `km init` writes `config.yaml` with the newest `schema:` km supports, every `directories:`
    key, and empty `environments:` and `targets:`. It creates each directory, with an empty
-   `.gitkeep` in it.
+   `.gitkeep` in it. It writes the empty `.km` last, so a run that stops half way leaves no
+   marked directory.
 3. `DIR` becomes a git repo on branch `main`, whatever `init.defaultBranch` says, with git-crypt
    set up. `.gitattributes` makes git-crypt encrypt `/config.yaml` (only the one at the top of
    `DIR`) and `manifests/**`. Runbooks, producers, publishers and templates stay plain text.
-4. `km init` makes the first commit, `km init`, with `.gitattributes`, `config.yaml` and the
-   `.gitkeep` files. With `--gpg <id>`, `km init` then runs `git-crypt add-gpg-user <id>` for
+4. `km init` makes the first commit, `km init`, with `.gitattributes`, `config.yaml`, the
+   `.gitkeep` files and `.km`. With `--gpg <id>`, `km init` then runs `git-crypt add-gpg-user <id>` for
    each id, in order, and git-crypt adds one commit for each key that the repo does not have
    yet: two ids for one key (its fingerprint and its email) give one commit. Last, `km init`
    checks the result, because a git template (its `info/attributes` or hooks) can change it:
@@ -148,6 +200,42 @@ and `km init` fails too.
 
 If you change `directories.manifests` in `config.yaml`, change the `manifests/**` line of
 `.gitattributes` to match. Else git-crypt does not encrypt the manifests.
+
+#### An existing project
+
+A project that an older km made has `config.yaml` and no `.km`. `km init DIR` marks it. It
+does not read `config.yaml`, so it also works on a locked checkout, where `config.yaml` is
+git-crypt ciphertext.
+
+- If `DIR` is the top of a git repo, `km init` first checks that no change is staged. If one is,
+  `km init` exits non-zero, names the staged changes as the reason, and writes nothing. Commit
+  or unstage them, then run `km init` again. Else `km init` writes `.km` and makes one commit,
+  `km init: add .km`, whose tree is the last commit's tree with `.km` added. km builds it with
+  git's plumbing in an index of its own, so no hook runs and no other file reaches the commit.
+  km moves the branch to it only if no other commit came in between, then adds `.km` to the
+  index. A modified or untracked file stays as it was.
+- If the last commit already holds `.km` and only the file is gone, `km init` writes `.km` again
+  and makes no commit.
+- If a step fails before the branch moves (for example git has no identity, or another commit
+  came in between), or you press Ctrl+C then, `km init` removes `.km` and exits non-zero with
+  git's error text. The repo is as it was, and the next run starts from the same state. If km
+  cannot remove `.km`, its error names it: remove it before the next run, else that run finds
+  `.km` and makes no commit.
+- After the branch moved, `km init` keeps `.km` and the commit, also on Ctrl+C. If git then
+  fails to add `.km` to the index, the error says to run `git reset -- .km`. If km cannot tell
+  whether the branch moved, it keeps `.km`, exits non-zero, and says how to check.
+- If `DIR` is not the top of a git repo (no repo, a subdirectory of a larger repo, or no `git` on
+  the `PATH`), `km init` writes `.km`, makes no commit in any repo, prints that it made no
+  commit and why, and exits 0. If a larger repo tracks `DIR`, commit `.km` there yourself.
+- If git fails to say whether `DIR` is the top of a repo (for example "detected dubious
+  ownership"), `km init` writes nothing and exits non-zero with git's error text. Fix git, then
+  run `km init` again.
+
+If `km init` is killed (SIGKILL, power loss) after it wrote `.km` and before the branch moves,
+the next run finds `.km` and does nothing. Ctrl+C before the branch moves, and every failed step
+before it, still remove what `km init` made. If `km init` is killed after the branch moves and
+before git adds `.km` to the index, `git status` shows `.km` as deleted and untracked: run
+`git reset -- .km` in `DIR`. A Ctrl+C there waits until git has added `.km` to the index.
 
 `km new <kind> <slug>` writes `manifests/<slug>.yaml` (the project's `directories.manifests`)
 from the template of that kind for the project's `schema:`. A nested slug such as `a/b` creates
@@ -359,7 +447,7 @@ string). Any value except `schema:` and `projects:` may be a `$ref`
 (see [References](#references)); km follows it after the expansion. The
 optional `projects:` maps an `https://` URL prefix to a local checkout of
 another credentials project, so a `$ref` can read that project's files
-(see [References](#references)); km expands its `$VAR` only when a
+(see [References](#references)); the checkout must hold `.km`. km expands its `$VAR` only when a
 reference uses the entry. Each
 target expands and follows its references on its own: a target that
 references an unset variable, or a `$ref` km cannot read, fails, naming
@@ -846,7 +934,9 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
   no key matches is an error that says to add a `projects:` entry. km
   expands `$VAR` in the directory when a reference uses the entry, so an
   unset variable fails only the references through that entry; a
-  relative directory resolves against the project directory. km reads
+  relative directory resolves against the project directory. A checkout
+  that exists and holds no `.km` is not a project: a reference into it
+  fails with an error that names the directory and `km init <dir>`. km reads
   the other project's `config.yaml` first and stops when its `schema:`
   is one km does not support. Each hop resolves against its own file and
   its own project's `projects:`, and each project opens once per run. km

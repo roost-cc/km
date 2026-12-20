@@ -8,10 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from km import otp
+from km import otp, refs
 from km.commands import _mfa
 from km.config import Directories, LoadedConfig
-from km.project import Project
 
 SECRET = base64.b32encode(b"12345678901234567890").decode("ascii")
 
@@ -23,9 +22,10 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         project_dir=tmp_path,
         directories=Directories(),
     )
-    monkeypatch.setattr(_mfa, "resolve_config_path", lambda explicit: str(cfg.path))
+    cfg.path.write_text("schema: 2\n")
+    (tmp_path / refs.MARKER).touch()
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(_mfa, "load_config", lambda path: cfg)
-    monkeypatch.setattr(_mfa, "resolve_project", lambda: Project(dir=tmp_path))
     manifests = tmp_path / "manifests"
     manifests.mkdir()
     return manifests

@@ -13,16 +13,16 @@ import argparse
 from km import login_menu, logins
 from km.commands import _key
 from km.config import load as load_config
-from km.config import resolve_config_path
 from km.errors import report_error as _error
+from km.location import find_project
 from km.manifest import manifest_path
-from km.project import resolve_project
+from km.project import load_project
 
 
 def run(args: argparse.Namespace, **menu_io) -> int:
     """Run ``km login``. ``menu_io`` overrides the menu's injected I/O (tests)."""
-    cfg = load_config(resolve_config_path(args.config))
-    project = resolve_project()
+    cfg = load_config(find_project(args.config).config)
+    project = load_project(cfg.project_dir)
     manifests_dir = logins.manifests_dir(cfg, project)
 
     slug = args.slug

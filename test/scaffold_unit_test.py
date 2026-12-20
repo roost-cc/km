@@ -7,11 +7,15 @@ test with its own git configuration and GPG home, and fail without them.
 from __future__ import annotations
 
 import email.message
+import io
 import os
+import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
@@ -19,7 +23,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from km import refs
+from km import fileio, refs
 from km.cli import main
 from km.commands import _scaffold
 from km.commands._validate import _validate_file
@@ -298,13 +302,21 @@ def _listing(root: Path) -> list[str]:
 
 @pytest.mark.parametrize(
     "existing",
-    ["file", "directory", "dotfile", "git", *(f"config-{s}" for s in ("file", "dangling", "loop", "directory"))],
+    [
+        "file",
+        "directory",
+        "dotfile",
+        "git",
+        "km-directory",
+        *(f"config-{s}" for s in ("dangling", "loop", "directory", "fifo")),
+    ],
 )
 def test_init_refuses_a_directory_that_is_not_empty(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], existing: str
 ) -> None:
-    """Any entry in `DIR`, also a dangling or looping symlink named
-    `config.yaml`, makes `km init` refuse before it writes anything."""
+    """Any entry in `DIR`, also a `.km` directory or a dangling or looping
+    symlink named `config.yaml`, makes `km init` refuse before it writes
+    anything when `DIR` has no regular file `config.yaml`."""
     config = tmp_path / "config.yaml"
     if existing == "file":
         (tmp_path / "notes.txt").write_text("x\n")
@@ -314,37 +326,56 @@ def test_init_refuses_a_directory_that_is_not_empty(
         (tmp_path / ".env").write_text("x\n")
     elif existing == "git":
         (tmp_path / ".git").mkdir()
-    elif existing == "config-file":
-        config.write_text("schema: 2\n")
+    elif existing == "km-directory":
+        (tmp_path / refs.MARKER).mkdir()
     elif existing == "config-dangling":
         config.symlink_to(tmp_path / "absent.yaml")
     elif existing == "config-loop":
         config.symlink_to(config)
+    elif existing == "config-fifo":
+        os.mkfifo(config)
     else:
         config.mkdir()
     before = _listing(tmp_path)
     assert main(["init", str(tmp_path)]) == 1
-    assert "is not empty" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    if existing.startswith("config-"):
+        assert f"{config} is not a regular file" in err and "has no config.yaml" not in err, err
+    else:
+        assert f"{tmp_path} is not empty and has no config.yaml" in err, err
     assert _listing(tmp_path) == before
 
 
+@pytest.mark.parametrize("kind", ["file", "directory"])
 def test_init_keeps_a_file_it_did_not_write(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], kind: str
 ) -> None:
     """A `config.yaml` made after the checks and before km's link is kept,
-    and `km init` removes everything it made."""
+    and `km init` removes everything it made. Its message names what is
+    there now: a config file, or an entry that is not one."""
     link = os.link
+    config = tmp_path / "config.yaml"
 
     def config_arrives(src, dst, *a, **k) -> None:
         if str(dst) == "config.yaml":
-            (tmp_path / "config.yaml").write_text("schema: 2\n")
+            if kind == "file":
+                config.write_text("schema: 2\n")
+            else:
+                config.mkdir()
         link(src, dst, *a, **k)
 
     monkeypatch.setattr(os, "link", config_arrives)
     assert main(["init", str(tmp_path)]) == 1
-    assert "is not empty" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    if kind == "file":
+        assert err == (
+            f"error: {tmp_path} has config.yaml and no .km now: it changed while km init ran; "
+            "run km init again to mark it\n"
+        )
+        assert config.read_text() == "schema: 2\n"
+    else:
+        assert err.startswith(f"error: {config} is not a regular file;"), err
     assert _listing(tmp_path) == ["config.yaml"]
-    assert (tmp_path / "config.yaml").read_text() == "schema: 2\n"
 
 
 @pytest.mark.parametrize("arrives", [".git", ".git-crypt", "manifests"])
@@ -415,7 +446,7 @@ def _fail_run(monkeypatch: pytest.MonkeyPatch, command: str, exc: BaseException 
 
 
 # km's files in the order `km init` links them.
-_LINKED = [".gitattributes", *_GITKEEPS_IN_ORDER, "config.yaml"]
+_LINKED = [".gitattributes", *_GITKEEPS_IN_ORDER, "config.yaml", refs.MARKER]
 
 
 @pytest.mark.parametrize("nested", [False, True])
@@ -724,39 +755,14 @@ def test_init_accounts_for_a_change_it_cannot_identify(
     assert main(["init", str(root)]) == 0
 
 
-@pytest.mark.parametrize("nested", [False, True])
-def test_init_top_that_goes_away(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], nested: bool
-) -> None:
-    """The nearest directory that exists (an empty `DIR`, or the parent of
-    a missing `DIR`) goes away just after `km init` chose it as the top of
-    its cleanup. `km init` makes nothing at or above it: one error line,
-    no traceback, and nothing left."""
-    top = tmp_path / "p"
-    top.mkdir()
-    root = top / "d" if nested else top
-    init = _scaffold._Made.__init__
-
-    def then_remove(self, path: Path) -> None:
-        init(self, path)
-        path.rmdir()
-
-    with monkeypatch.context() as m:
-        m.setattr(_scaffold._Made, "__init__", then_remove)
-        assert main(["init", str(root)]) == 1
-    err = capsys.readouterr().err
-    assert err.count("\n") == 1 and "No such file or directory" in err and "removed what it made" in err, err
-    assert list(tmp_path.iterdir()) == []
-
-
 @pytest.mark.parametrize("other_at", ["checks", "git"])
 def test_init_two_runs_on_one_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], other_at: str
 ) -> None:
     """Two `km init` runs on one missing `DIR`. Run B starts and finishes
     while run A waits after its checks, or after A made `DIR` and before
-    it makes `.git`. B succeeds; A fails as not empty, and removes nothing
-    that B needs."""
+    it makes `.git`. B succeeds; A finds B's project, says that `.km` is
+    present and exits 0, and removes nothing that B needs."""
     root = tmp_path / "d"
     results: dict[str, int] = {}
 
@@ -782,10 +788,11 @@ def test_init_two_runs_on_one_directory(
         m.setattr(_scaffold, "_git_env", env_then_b)
         m.setattr(os, "mkdir", mkdir_then_b)
         results["a"] = main(["init", str(root)])
-    assert results == {"a": 1, "b": 0}
-    assert "is not empty" in capsys.readouterr().err
+    assert results == {"a": 0, "b": 0}
+    out, err = capsys.readouterr()
+    assert out.endswith(f".km already present in {root}\n") and err == "", (out, err)
     assert _git(root, "status", "--short") == b""
-    assert sorted(_lines(_git(root, "ls-files"))) == sorted([".gitattributes", "config.yaml", *_GITKEEPS])
+    assert sorted(_lines(_git(root, "ls-files"))) == sorted([".gitattributes", "config.yaml", refs.MARKER, *_GITKEEPS])
     _git(root, "fsck", "--strict")
 
 
@@ -793,10 +800,12 @@ def test_init_makes_a_git_repo_on_main(project: Path) -> None:
     """The branch is `main` though the git configuration names `trunk`."""
     assert _git(project, "symbolic-ref", "--short", "HEAD") == b"main\n"
     assert _lines(_git(project, "log", "--format=%s")) == ["km init"]
-    assert sorted(_lines(_git(project, "ls-files"))) == sorted([".gitattributes", "config.yaml", *_GITKEEPS])
+    assert sorted(_lines(_git(project, "ls-files"))) == sorted(
+        [".gitattributes", "config.yaml", refs.MARKER, *_GITKEEPS]
+    )
     assert _git(project, "status", "--short") == b""
     assert [n for n in _listing(project) if n != ".git"] == sorted(
-        [".gitattributes", "config.yaml", *DEFAULT_DIRECTORIES.values()]
+        [".gitattributes", "config.yaml", refs.MARKER, *DEFAULT_DIRECTORIES.values()]
     )
 
 
@@ -825,6 +834,8 @@ def test_init_runs_only_its_commands(
         "git var",
         *check_gpg,
         "git-crypt init",
+        "git rev-parse",
+        "git rev-parse",
         "git add",
         "git commit",
         "git rev-parse",
@@ -834,7 +845,7 @@ def test_init_runs_only_its_commands(
         "git ls-tree",
         "git diff",
         "git ls-tree",
-        *["git cat-file"] * 5,
+        *["git cat-file"] * 6,
         "git check-attr",
         "git cat-file",
         "git cat-file",
@@ -860,9 +871,17 @@ def test_init_writes_and_checks_one_layout(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(_scaffold, "_PLACEHOLDER", ".keep")
     assert main(["init", str(tmp_path)]) == 0
     keeps = sorted(f"{name}/.keep" for name in DEFAULT_DIRECTORIES.values())
-    assert sorted(_lines(_git(tmp_path, "ls-files"))) == sorted([".gitattributes", "config.yaml", *keeps])
+    assert sorted(_lines(_git(tmp_path, "ls-files"))) == sorted([".gitattributes", "config.yaml", refs.MARKER, *keeps])
     assert _git(tmp_path, "cat-file", "blob", "HEAD:manifests/.keep").startswith(refs.GIT_CRYPT_HEADER)
     assert _git(tmp_path, "cat-file", "blob", "HEAD:runbooks/.keep") == b""
+
+
+def test_init_config_takes_the_marker_name_from_refs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The comments of the new `config.yaml` name the marker by `refs.MARKER`."""
+    monkeypatch.setattr(refs, "MARKER", ".other")
+    assert main(["init", str(tmp_path)]) == 0
+    text = (tmp_path / "config.yaml").read_text()
+    assert text.count("`.other`") == 4 and ".km" not in text
 
 
 def test_init_encrypts_config_and_manifests_only(project: Path) -> None:
@@ -1469,8 +1488,13 @@ def test_init_help_describes_the_new_repo(capsys: pytest.CaptureFixture[str]) ->
         main(["init", "--help"])
     assert ei.value.code == 0
     out = " ".join(capsys.readouterr().out.split())
-    assert "a new credentials project in a missing or empty directory" in out, out
+    assert "Missing or empty: write a new credentials project (" in out, out
     assert "in a new git repo with git-crypt, with the first commit" in out, out
+    # The three states (F-230 D4), the refusal, the case with no repo, and `--gpg`.
+    assert "With .km: do nothing." in out, out
+    assert "With config.yaml and no .km: write .km and commit only it" in out, out
+    assert "staged changes: refuse; no repo there: write .km, no commit" in out, out
+    assert "when km init creates the project" in out and "not used for a project that exists" in out, out
 
 
 def test_init_in_a_named_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1478,6 +1502,568 @@ def test_init_in_a_named_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert main(["init", "creds"]) == 0
     assert (tmp_path / "creds" / "config.yaml").is_file()
     assert (tmp_path / "creds" / "manifests").is_dir()
+
+
+# --- `.km`: a marked project, marking an existing one, running again (F-230 D4) ---
+
+
+def test_init_commits_an_empty_marker(project: Path) -> None:
+    """The first commit holds `.km`, an empty regular file. `km init`
+    links it last: see `_LINKED` in `test_init_step_failure_can_retry`."""
+    assert (project / refs.MARKER).read_bytes() == b""
+    assert _git(project, "cat-file", "blob", f"HEAD:{refs.MARKER}") == b""
+    assert refs.is_project(project)
+
+
+def _unmarked(root: Path, *, repo: str = "commit", config: bytes = b"schema: 2\n") -> Path:
+    """A project as km made it before `.km`: `config.yaml` in `root`. With
+    ``repo`` "commit", `root` is a git repo whose one commit holds it; with
+    "unborn", a git repo with no commit; with "none", no repo."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / refs.CONFIG_FILENAME).write_bytes(config)
+    if repo != "none":
+        _git(root.parent, "init", "--quiet", str(root))
+    if repo == "commit":
+        _git(root, "add", refs.CONFIG_FILENAME)
+        _git(root, "commit", "--quiet", "-m", "old")
+    return root
+
+
+def _repo_state(repo: Path) -> tuple[bytes, bytes, bytes]:
+    """HEAD (empty for no commit), the index and the working tree of ``repo``."""
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "HEAD"], capture_output=True).stdout
+    return head, _git(repo, "ls-files", "--stage"), _git(repo, "status", "--porcelain", "--untracked-files=all")
+
+
+def _runs_again(root: Path, capsys: pytest.CaptureFixture[str], repo: Path | None, *extra: str) -> None:
+    """`km init` on ``root``, a marked project, changes nothing in ``root``
+    or in ``repo``, prints that `.km` is there, and exits 0."""
+    capsys.readouterr()
+    before = (_listing(root), (root / refs.MARKER).lstat(), repo and _repo_state(repo))
+    assert main(["init", str(root), *extra]) == 0
+    assert capsys.readouterr() == (f".km already present in {root}\n", "")
+    assert (_listing(root), (root / refs.MARKER).lstat(), repo and _repo_state(repo)) == before
+
+
+@pytest.mark.parametrize("gpg", [False, True])
+def test_init_on_a_marked_project_does_nothing(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], gpg: bool
+) -> None:
+    """A second `km init`, also with `--gpg`, changes nothing and makes no
+    commit. It checks no tool first: it succeeds with an empty `PATH`."""
+    _runs_again(project, capsys, project, *(["--gpg", "x"] if gpg else []))
+    with monkeypatch.context() as m:
+        m.setenv("PATH", "")
+        assert main(["init", str(project)]) == 0
+    assert capsys.readouterr().out == f".km already present in {project}\n"
+
+
+@pytest.mark.parametrize("repo", ["commit", "unborn"])
+@pytest.mark.parametrize("config", ["plain", "ciphertext"])
+def test_init_marks_a_project_in_its_repo(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], repo: str, config: str
+) -> None:
+    """In the top of a repo with nothing staged, `km init` writes `.km` and
+    makes one commit that holds only `.km`. It does not read `config.yaml`
+    (also git-crypt ciphertext), and a modified or untracked file stays as
+    it was."""
+    text = b"schema: 2\n" if config == "plain" else refs.GIT_CRYPT_HEADER + b"\x00\xff"
+    root = _unmarked(tmp_path / "creds", repo=repo, config=text)
+    if repo == "commit":
+        (root / refs.CONFIG_FILENAME).write_bytes(text + b"# changed\n")
+    (root / "notes.txt").write_text("x\n")
+    status = _git(root, "status", "--porcelain")
+    head, _, _ = _repo_state(root)
+    assert main(["init", str(root)]) == 0
+    assert capsys.readouterr() == (f"km init wrote .km in {root} and committed it\n", "")
+    assert (root / refs.MARKER).read_bytes() == b""
+    assert _git(root, "show", "--name-only", "--format=", "HEAD") == b".km\n"
+    assert _lines(_git(root, "log", "--format=%s")) == ["km init: add .km", *(["old"] if repo == "commit" else [])]
+    if head:
+        assert _git(root, "rev-parse", "HEAD~1") == head
+    assert _git(root, "status", "--porcelain") == status
+    _runs_again(root, capsys, root, "--gpg", "x")
+
+
+def test_init_refuses_staged_changes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Changes already staged: `km init` exits non-zero, names them as the
+    reason, and writes and commits nothing."""
+    root = _unmarked(tmp_path / "creds")
+    (root / "notes.txt").write_text("x\n")
+    _git(root, "add", "notes.txt")
+    before = _repo_state(root)
+    assert main(["init", str(root)]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and f"{root} has staged changes; commit or unstage them" in err, err
+    assert not (root / refs.MARKER).exists()
+    assert _repo_state(root) == before
+
+
+def _git_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
+    """Put first on the PATH a `git` that runs ``script`` (sh, in the
+    command's working directory, with ``$real`` the real git and the
+    arguments in ``$@``) and then the real git. It stands in for the
+    external program, so km's own code runs unchanged."""
+    real = shutil.which("git")
+    assert real is not None
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    git = bin_dir / "git"
+    git.write_text(f'#!/bin/sh\nreal={shlex.quote(real)}\n{script}\nexec "$real" "$@"\n')
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+# Ctrl+C while git runs: SIGINT to km, whose wait for git then raises
+# KeyboardInterrupt.
+_INTERRUPT = 'kill -INT "$PPID"; sleep 2'
+
+
+@pytest.mark.parametrize("repo", ["commit", "unborn"])
+@pytest.mark.parametrize("fail", ["identity", "update-ref", "interrupt"])
+def test_init_mark_failure_leaves_the_project_as_it_was(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_config: Path,
+    repo: str,
+    fail: str,
+) -> None:
+    """The commit cannot be made (no identity), `git update-ref` fails, or
+    Ctrl+C comes before HEAD moves: `km init` exits non-zero, with git's
+    error text for a failed command, `.km` is gone, and HEAD, the index and
+    the working tree are as they were. With the cause gone, a new run marks
+    the project."""
+    root = _unmarked(tmp_path / "creds", repo=repo)
+    before = _repo_state(root)
+    identity = git_config.read_text()
+    with monkeypatch.context() as m:
+        if fail == "identity":
+            git_config.write_text("[user]\n\tuseConfigOnly = true\n")
+        elif fail == "update-ref":
+            _git_on_path(tmp_path, m, 'if [ "$1" = update-ref ]; then echo "fatal: boom" >&2; exit 1; fi')
+        else:
+            _git_on_path(tmp_path, m, f'if [ "$1" = commit-tree ]; then {_INTERRUPT}; fi')
+        assert main(["init", str(root)]) == (130 if fail == "interrupt" else 1)
+    err = capsys.readouterr().err
+    if fail != "interrupt":
+        assert f"cannot mark the project in {root}: " in err and "km init removed what it made" in err, err
+    assert {"identity": "Please tell me who you are", "update-ref": "fatal: boom", "interrupt": ""}[fail] in err, err
+    assert not (root / refs.MARKER).exists()
+    assert _repo_state(root) == before
+    git_config.write_text(identity)
+    assert main(["init", str(root)]) == 0
+    assert _git(root, "show", "--name-only", "--format=", "HEAD") == b".km\n"
+
+
+@pytest.mark.parametrize("stop", ["interrupt", "error"])
+@pytest.mark.parametrize("probe", ["works", "fails"])
+def test_init_mark_keeps_a_commit_that_landed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stop: str, probe: str
+) -> None:
+    """`git update-ref` moved HEAD to km's commit, and then Ctrl+C comes or
+    git exits non-zero. If git then says that HEAD is km's commit, `km init`
+    keeps `.km` and the commit and adds `.km` to the index. If git cannot
+    say where HEAD is, `km init` keeps `.km` too, exits non-zero, and says
+    how to check. It never removes a marker that HEAD may hold."""
+    root = _unmarked(tmp_path / "creds")
+    landed = tmp_path / "landed"
+    script = (
+        f'if [ "$1" = update-ref ]; then "$real" "$@" && touch {landed}; '
+        f"{_INTERRUPT if stop == 'interrupt' else 'exit 1'}; fi\n"
+    )
+    if probe == "fails":
+        script += f'if [ -e {landed} ] && [ "$1" = rev-parse ]; then echo "fatal: probe" >&2; exit 128; fi\n'
+    with monkeypatch.context() as m:
+        _git_on_path(tmp_path, m, script)
+        status = main(["init", str(root)])
+    out, err = capsys.readouterr()
+    assert (root / refs.MARKER).read_bytes() == b""
+    assert _lines(_git(root, "log", "--format=%s")) == ["km init: add .km", "old"]
+    if probe == "works":
+        assert status == (130 if stop == "interrupt" else 0)
+        assert err == ("\naborted\n" if stop == "interrupt" else ""), err
+        assert _git(root, "status", "--porcelain") == b""
+        _runs_again(root, capsys, root)
+    else:
+        assert status == (130 if stop == "interrupt" else 1)
+        assert f"cannot tell whether HEAD in {root} holds km's commit" in err, err
+        assert "fatal: probe" in err and f"remove {root / refs.MARKER} and run km init again" in err, err
+
+
+def test_init_mark_adds_the_marker_to_the_index_before_an_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ctrl+C comes while git adds the committed `.km` to the repo's index:
+    `km init` waits until git ends, then exits 130. HEAD and the index both
+    hold `.km`, so `git status` shows nothing and a new run finds `.km`."""
+    root = _unmarked(tmp_path / "creds")
+    with monkeypatch.context() as m:
+        _git_on_path(tmp_path, m, f'if [ "$1" = update-index ] && [ -z "$GIT_INDEX_FILE" ]; then {_INTERRUPT}; fi')
+        assert main(["init", str(root)]) == 130
+    assert capsys.readouterr().err == "\naborted\n"
+    assert _lines(_git(root, "log", "--format=%s")) == ["km init: add .km", "old"]
+    assert _git(root, "status", "--porcelain") == b""
+    _runs_again(root, capsys, root)
+
+
+def test_init_mark_does_not_take_another_commit_for_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Another commit lands after km read HEAD and before its `git
+    update-ref`: git refuses to move HEAD, and `km init` removes `.km`,
+    keeps the other commit, stages nothing and exits 1. A new run marks
+    the project on top of the other commit."""
+    root = _unmarked(tmp_path / "creds")
+    (root / "notes").write_text("x\n")
+    with monkeypatch.context() as m:
+        _git_on_path(tmp_path, m, 'if [ "$1" = update-ref ]; then "$real" add notes && "$real" commit -qm other; fi')
+        assert main(["init", str(root)]) == 1
+    err = capsys.readouterr().err
+    assert f"cannot mark the project in {root}: " in err and "km init removed what it made" in err, err
+    assert not (root / refs.MARKER).exists()
+    assert _lines(_git(root, "log", "--format=%s")) == ["other", "old"]
+    assert _git(root, "status", "--porcelain") == b""
+    assert main(["init", str(root)]) == 0
+    assert _lines(_git(root, "log", "--format=%s")) == ["km init: add .km", "other", "old"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores the permissions of a directory")
+def test_init_mark_names_a_marker_it_cannot_remove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`git update-ref` fails and km cannot remove `.km`: the error names
+    `.km` and says to remove it before the next run, and nothing is
+    staged. After that, a new run marks the project."""
+    root = _unmarked(tmp_path / "creds")
+    head, index, _ = _repo_state(root)
+    with monkeypatch.context() as m:
+        _git_on_path(tmp_path, m, 'if [ "$1" = update-ref ]; then chmod a-w .; echo "fatal: boom" >&2; exit 1; fi')
+        try:
+            assert main(["init", str(root)]) == 1
+        finally:
+            root.chmod(0o755)
+    err = capsys.readouterr().err
+    assert f"could not remove {root / refs.MARKER}: PermissionError" in err, err
+    assert "remove it before you run km init again" in err and "fatal: boom" in err, err
+    assert _repo_state(root) == (head, index, b"?? .km\n")
+    (root / refs.MARKER).unlink()
+    assert main(["init", str(root)]) == 0
+    assert _git(root, "show", "--name-only", "--format=", "HEAD") == b".km\n"
+
+
+def test_init_mark_says_how_to_fix_an_index_it_could_not_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """HEAD holds km's commit, and git fails to add `.km` to the index:
+    `km init` keeps both, exits 1, and names the command that puts the
+    index right."""
+    root = _unmarked(tmp_path / "creds")
+    with monkeypatch.context() as m:
+        _git_on_path(
+            tmp_path,
+            m,
+            'if [ "$1" = update-index ] && [ -z "$GIT_INDEX_FILE" ]; then echo "fatal: boom" >&2; exit 1; fi',
+        )
+        assert main(["init", str(root)]) == 1
+    err = capsys.readouterr().err
+    assert f"km init committed .km in {root}, but cannot add it to the index" in err, err
+    assert "fatal: boom" in err and "`git reset -- .km`" in err, err
+    assert _lines(_git(root, "log", "--format=%s")) == ["km init: add .km", "old"]
+    _git(root, "reset", "--quiet", "--", refs.MARKER)
+    assert _git(root, "status", "--porcelain") == b""
+
+
+@pytest.mark.parametrize("hook", ["git add notes", "git rm --cached --quiet -f .km"])
+def test_init_mark_commits_only_the_marker_whatever_a_hook_does(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hook: str
+) -> None:
+    """The repo's commit hooks stage another file, or unstage `.km`: km's
+    commit adds `.km` and nothing else, the index holds `.km` as HEAD does,
+    and the untracked file stays untracked."""
+    root = _unmarked(tmp_path / "creds")
+    (root / "notes").write_text("x\n")
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    for name in ("pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"):
+        (hooks / name).write_text(f"#!/bin/sh\n{hook}\n")
+        (hooks / name).chmod(0o755)
+    _git(root, "config", "core.hooksPath", str(hooks))
+    assert main(["init", str(root)]) == 0
+    assert _git(root, "diff-tree", "--no-commit-id", "--name-status", "-r", "HEAD") == b"A\t.km\n"
+    assert _lines(_git(root, "ls-files")) == [".km", "config.yaml"]
+    assert _git(root, "status", "--porcelain") == b"?? notes\n"
+
+
+def test_init_mark_refuses_to_replace_a_tracked_directory(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """HEAD tracks files under a directory `.km`, and the directory is gone
+    from the working tree, its removal not staged: a commit of the file
+    `.km` would also delete those files, so `km init` exits 1 and the
+    repo stays as it was."""
+    root = _unmarked(tmp_path / "creds")
+    (root / refs.MARKER).mkdir()
+    (root / refs.MARKER / "prior").write_text("p\n")
+    _git(root, "add", refs.MARKER)
+    _git(root, "commit", "--quiet", "-m", "prior")
+    shutil.rmtree(root / refs.MARKER)
+    before = _repo_state(root)
+    assert main(["init", str(root)]) == 1
+    assert f"cannot mark the project in {root}: " in capsys.readouterr().err
+    assert not (root / refs.MARKER).exists()
+    assert _repo_state(root) == before
+
+
+def test_init_mark_commits_in_no_repo_above_a_path_with_the_path_separator(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`DIR` is an untracked subdirectory of a repo whose path holds
+    `os.pathsep`, which git's ceiling list cannot hold: `km init` asks git
+    for the top of the repo, makes no commit in the outer repo, and says
+    why (Decision A8.1)."""
+    outer = tmp_path / f"outer{os.pathsep}colon"
+    _git(tmp_path, "init", "--quiet", str(outer))
+    _git(outer, "commit", "--quiet", "--allow-empty", "-m", "one")
+    root = _unmarked(outer / "sub", repo="none")
+    head, index, _ = _repo_state(outer)
+    assert main(["init", str(root)]) == 0
+    assert capsys.readouterr().out == (
+        f"km init wrote .km in {root}; {root} is not the top of a git repo, so km made no commit. "
+        "If a repo tracks this directory, commit .km there.\n"
+    )
+    assert _repo_state(outer)[:2] == (head, index)
+
+
+@pytest.mark.parametrize("held", [b"", b"x\n"])
+def test_init_marks_a_project_whose_head_holds_the_marker(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], held: bytes
+) -> None:
+    """HEAD holds `.km` and the working tree lacks it: `km init` writes
+    `.km`, and commits it only if HEAD's `.km` differs (not empty)."""
+    root = _unmarked(tmp_path / "creds")
+    (root / refs.MARKER).write_bytes(held)
+    _git(root, "add", refs.MARKER)
+    _git(root, "commit", "--quiet", "-m", "marked")
+    (root / refs.MARKER).unlink()
+    head, _, _ = _repo_state(root)
+    assert main(["init", str(root)]) == 0
+    out, err = capsys.readouterr()
+    assert err == "", err
+    assert (root / refs.MARKER).read_bytes() == b""
+    if held:
+        assert out == f"km init wrote .km in {root} and committed it\n"
+        assert _git(root, "rev-parse", "HEAD~1") == head
+    else:
+        assert out == f"km init wrote .km in {root}; HEAD already holds it, so km made no commit\n"
+        assert _repo_state(root)[0] == head
+    assert _git(root, "status", "--porcelain") == b""
+    _runs_again(root, capsys, root)
+
+
+@pytest.mark.parametrize("where", ["no-repo", "no-git", "subdirectory"])
+def test_init_marks_a_project_outside_the_top_of_a_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], where: str
+) -> None:
+    """No repo, no `git` on the PATH, or a project in a subdirectory of a
+    larger repo: `km init` writes `.km`, commits in no repo, says why, and
+    exits 0 (Decision A4)."""
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    if where == "subdirectory":
+        _git(tmp_path, "init", "--quiet", str(outer))
+        _git(outer, "commit", "--quiet", "--allow-empty", "-m", "one")
+    root = _unmarked(outer / "creds", repo="none")
+    before = _repo_state(outer) if where == "subdirectory" else None
+    with monkeypatch.context() as m:
+        if where == "no-git":
+            m.setenv("PATH", "")
+        assert main(["init", str(root)]) == 0
+    reason = "`git` is not on the PATH" if where == "no-git" else f"{root} is not the top of a git repo"
+    assert capsys.readouterr() == (
+        f"km init wrote .km in {root}; {reason}, so km made no commit. "
+        "If a repo tracks this directory, commit .km there.\n",
+        "",
+    )
+    assert (root / refs.MARKER).read_bytes() == b""
+    if where == "subdirectory":
+        head, index, _ = before
+        assert _repo_state(outer)[:2] == (head, index)
+    _runs_again(root, capsys, outer if where == "subdirectory" else None)
+
+
+_UNCLEAR = {
+    "dubious-owner": "",
+    "local-env-vars": 'if [ "$2" = --local-env-vars ]; then echo "fatal: not a git repository (boom)" >&2; exit 128; fi',
+    "malformed": 'if [ "$2" = --is-inside-work-tree ]; then echo broken; exit 0; fi',
+}
+
+
+@pytest.mark.parametrize("fail", _UNCLEAR)
+def test_init_mark_stops_when_git_cannot_say_whether_it_is_a_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fail: str
+) -> None:
+    """git does not give a clean answer to whether `DIR` is the top of a
+    repo: "detected dubious ownership" in a directory whose name holds "not
+    a git repository", a failure of `git rev-parse --local-env-vars` (also
+    with that phrase), or output that is not `true` or `false`. `km init`
+    exits non-zero with git's text, writes nothing and commits nothing.
+    With the cause gone, a new run commits `.km` (Decision R1-2)."""
+    root = _unmarked(tmp_path / "not a git repository")
+    before = (_listing(root), _repo_state(root))
+    with monkeypatch.context() as m:
+        if fail == "dubious-owner":
+            m.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        else:
+            _git_on_path(tmp_path, m, _UNCLEAR[fail])
+        assert main(["init", str(root)]) == 1
+    out, err = capsys.readouterr()
+    text = {"dubious-owner": "detected dubious ownership", "local-env-vars": "(boom)", "malformed": "b'broken\\n'"}
+    assert out == "" and f"cannot mark the project in {root}: " in err and text[fail] in err, err
+    assert not (root / refs.MARKER).exists()
+    assert (_listing(root), _repo_state(root)) == before
+    assert main(["init", str(root)]) == 0
+    assert _git(root, "show", "--name-only", "--format=", "HEAD") == b".km\n"
+
+
+@pytest.mark.parametrize("repo", ["commit", "none"])
+@pytest.mark.parametrize("kind", ["directory", "broken-symlink"])
+def test_init_refuses_a_marker_that_is_not_a_regular_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], repo: str, kind: str
+) -> None:
+    """A `.km` that is not a regular file, beside `config.yaml`: an error
+    that names it, and nothing written or committed."""
+    root = _unmarked(tmp_path / "creds", repo=repo)
+    marker = root / refs.MARKER
+    if kind == "directory":
+        marker.mkdir()
+    else:
+        marker.symlink_to(tmp_path / "absent")
+    before = (_listing(root), repo != "none" and _repo_state(root))
+    assert main(["init", str(root)]) == 1
+    err = capsys.readouterr().err
+    assert f"{marker} exists and is not a regular file" in err, err
+    assert (_listing(root), repo != "none" and _repo_state(root)) == before
+
+
+@pytest.mark.parametrize("repo", ["commit", "none"])
+def test_init_mark_reports_a_marker_that_appeared_after_its_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], repo: str
+) -> None:
+    """Another writer puts `.km`, a regular file, in `DIR` after `km init`
+    checked it: `km init` reports the project as marked, exits 0, and
+    keeps the other writer's file."""
+    root = _unmarked(tmp_path / "creds", repo=repo)
+    marker = root / refs.MARKER
+    with monkeypatch.context() as m:
+        # git runs after km's check of `DIR` and before km writes `.km`.
+        _git_on_path(
+            tmp_path, m, f'if [ "$2" = --is-inside-work-tree ]; then printf theirs > {shlex.quote(str(marker))}; fi'
+        )
+        assert main(["init", str(root)]) == 0
+    assert capsys.readouterr() == (f".km already present in {root}\n", "")
+    assert marker.read_text() == "theirs"
+
+
+@pytest.mark.parametrize("first", ["succeeds", "fails"])
+@pytest.mark.parametrize("state", ["new", "existing"])
+def test_init_runs_on_one_directory_take_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], first: str, state: str
+) -> None:
+    """Run B, a `km` process, starts while run A works on the same `DIR`
+    (A runs in this test, inside the lock that A takes on the parent of
+    `DIR`). B waits, and looks at `DIR` only after A ended: after A's
+    success it finds A's project and changes nothing; after A's failure,
+    which removed what A made, it makes the project itself. Either way,
+    the end is the project that a successful run promised."""
+    root = tmp_path / "creds"
+    if state == "existing":
+        _unmarked(root)
+    with fileio.locked([tmp_path], create=False):
+        b = subprocess.Popen(
+            [sys.executable, "-m", "km", "init", str(root)],
+            cwd=Path(__file__).resolve().parents[1],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                b.wait(timeout=2)  # B waits for A's turn to end
+            with monkeypatch.context() as m:
+                if first == "fails":
+                    _git_on_path(tmp_path, m, 'case "$1" in commit|update-ref) echo "fatal: boom" >&2; exit 1;; esac')
+                assert main(["init", str(root)]) == (1 if first == "fails" else 0)
+        except BaseException:
+            b.kill()
+            raise
+    out, err = b.communicate(timeout=120)
+    assert b.returncode == 0, err
+    if first == "succeeds":
+        assert out == os.fsencode(f".km already present in {root.resolve()}\n"), out
+    else:
+        assert b"already present" not in out, out
+    assert _git(root, "status", "--porcelain", "--untracked-files=all") == b""
+    assert {refs.MARKER, refs.CONFIG_FILENAME} <= set(_lines(_git(root, "ls-files")))
+
+
+@pytest.mark.parametrize("parent", ["exists", "made by the first run"])
+def test_init_waits_for_a_failed_run_to_remove_what_it_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], parent: str
+) -> None:
+    """Run A, a `km` process, makes a new project and fails its commit; its
+    `.git` holds many files, so its rollback takes a while. Run B starts
+    while A holds the lock, so B finds `DIR` (and the parent that A made)
+    there. B looks at `DIR` only after A removed what it made, also that
+    parent, and then makes the project itself."""
+    root = tmp_path / "new" / "creds" if parent != "exists" else tmp_path / "creds"
+    started = tmp_path / "started"
+    _git_on_path(
+        tmp_path,
+        monkeypatch,
+        f'if [ "$1" = commit ] && [ -n "$KM_TEST_FAIL" ]; then i=0; while [ $i -lt 3000 ]; do : > .git/junk$i; '
+        f'i=$((i+1)); done; touch {started}; sleep 2; echo "fatal: boom" >&2; exit 1; fi',
+    )
+    a = subprocess.Popen(
+        [sys.executable, "-m", "km", "init", str(root)],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "KM_TEST_FAIL": "1"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not started.exists():
+            assert a.poll() is None and time.monotonic() < deadline, a.communicate()
+            time.sleep(0.05)
+        assert main(["init", str(root)]) == 0  # B waits for A's lock
+    finally:
+        _, a_err = a.communicate(timeout=120)
+    assert a.returncode == 1 and b"fatal: boom" in a_err, a_err
+    assert "already present" not in capsys.readouterr().out
+    assert _git(root, "status", "--porcelain", "--untracked-files=all") == b""
+    assert {refs.MARKER, refs.CONFIG_FILENAME} <= set(_lines(_git(root, "ls-files")))
+
+
+@pytest.mark.parametrize("case", ["no repo", "commit", "head holds it"])
+def test_init_reports_a_directory_whose_name_is_not_utf8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A strict UTF-8 stdout and a `DIR` whose name is not UTF-8: `km init`
+    marks the project, exits 0 and prints the name's bytes, and a second
+    run says that `.km` is present, also with those bytes."""
+    root = _unmarked(tmp_path / os.fsdecode(b"caf\xe9"), repo="none" if case == "no repo" else "commit")
+    if case == "head holds it":
+        (root / refs.MARKER).touch()
+        _git(root, "add", refs.MARKER)
+        _git(root, "commit", "--quiet", "-m", "marked")
+        (root / refs.MARKER).unlink()
+    out = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(out, encoding="utf-8", errors="strict"))
+    assert main(["init", str(root)]) == 0
+    assert main(["init", str(root)]) == 0
+    name = os.fsencode(root)
+    assert out.getvalue().startswith(b"km init wrote .km in " + name), out.getvalue()
+    assert out.getvalue().endswith(b".km already present in " + name + b"\n"), out.getvalue()
+    if case != "no repo":
+        assert _git(root, "status", "--porcelain") == b""
 
 
 def test_new_login(project: Path) -> None:
@@ -1499,6 +2085,21 @@ def test_new_vendor(project: Path) -> None:
     assert list(m["rotation"]["groups"]) == ["y"]
 
 
+class _ClosedPipe(io.RawIOBase):
+    """The write end of a pipe whose reader is gone, until the test sets
+    ``closed_reader`` false."""
+
+    closed_reader = True
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data) -> int:
+        if self.closed_reader:
+            raise BrokenPipeError(32, "Broken pipe")
+        return len(data)
+
+
 @pytest.mark.parametrize("closed", [False, True])
 def test_new_reports_the_write(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], closed: bool
@@ -1506,13 +2107,11 @@ def test_new_reports_the_write(
     """`km new` reports its file once it is written. A closed stdout does
     not fail the write."""
     capsys.readouterr()
+    pipe = _ClosedPipe()
     if closed:
-
-        def broken(_text: str) -> int:
-            raise BrokenPipeError(32, "Broken pipe")
-
-        monkeypatch.setattr(_scaffold.sys.stdout, "write", broken)
+        monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BufferedWriter(pipe)))
     assert main(["new", "login", "x"]) == 0
+    pipe.closed_reader = False
     monkeypatch.undo()
     path = project / "manifests" / "x.yaml"
     assert path.is_file()
@@ -1559,6 +2158,7 @@ def test_new_refuses_manifest_paths_outside_project(
     project.mkdir()
     manifests = manifests.format(outside=outside)
     (project / "config.yaml").write_text(f"schema: 2\ndirectories: {{manifests: '{manifests}'}}\n")
+    (project / refs.MARKER).touch()
     monkeypatch.chdir(project)
     assert main(["new", "login", slug]) == 1
     assert "is outside the project directory" in capsys.readouterr().err
@@ -1591,6 +2191,7 @@ def test_new_reports_a_config_symlink_loop_as_a_config_error(
 ) -> None:
     loop = tmp_path / "config.yaml"
     loop.symlink_to(loop)
+    (tmp_path / refs.MARKER).touch()
     with pytest.raises(SystemExit) as ei:
         main(["--config", str(loop), "new", "login", "x"])
     assert ei.value.code == 2

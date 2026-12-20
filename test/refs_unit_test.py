@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 from pathlib import Path
 
@@ -109,7 +110,7 @@ def test_a_host_and_a_valid_port_pass_both_url_inputs(tmp_path: Path, authority:
 
 @pytest.mark.parametrize("text", ["a%00b.yaml#/v", "file:///a%00b.yaml#/v", "https://example.test/other/a%00b.yaml#/v"])
 def test_a_nul_in_a_reference_path_is_a_ref_error(tmp_path: Path, text: str) -> None:
-    _files(tmp_path, {"other/config.yaml": "schema: 2\n"})
+    _files(tmp_path, {"other/config.yaml": "schema: 2\n", f"other/{refs.MARKER}": ""})
     _files(tmp_path, {"config.yaml": "schema: 2\nprojects: {'https://example.test/other/': other}\n"})
     loader = Loader.open(tmp_path / "config.yaml")
     with pytest.raises(RefError, match="is not a file name"):
@@ -803,7 +804,7 @@ def _projects(tmp_path: Path, projects: str, files: dict[str, str]) -> Loader:
     """The home project at ``tmp_path/home``, whose config's ``projects:``
     is ``projects``, after writing ``files`` (paths under ``tmp_path``).
     ``other/config.yaml`` is ``schema: 2`` unless ``files`` names it."""
-    files = {"other/config.yaml": "schema: 2\n", **files}
+    files = {"other/config.yaml": "schema: 2\n", f"other/{refs.MARKER}": "", **files}
     files["home/config.yaml"] = f"schema: 2\nprojects: {projects}\n"
     _files(tmp_path, files)
     return Loader.open(tmp_path / "home" / "config.yaml")
@@ -853,6 +854,7 @@ def test_the_longest_matching_prefix_wins(tmp_path: Path) -> None:
         "{'https://example.test/': ../short, 'https://example.test/other/': ../other}",
         {
             "short/config.yaml": "schema: 2\n",
+            f"short/{refs.MARKER}": "",
             "short/other/m.yaml": "v: short\n",
             "short/x.yaml": "v: x\n",
             "other/m.yaml": "v: long\n",
@@ -1078,6 +1080,8 @@ def _unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> L
         monkeypatch.setenv("KM_TEST_OTHER", str(tmp_path / "absent"))
     elif case == "no-config":
         (tmp_path / "other" / "config.yaml").unlink()
+    elif case == "unmarked":
+        (tmp_path / "other" / refs.MARKER).unlink()
     elif case == "locked":
         (tmp_path / "other" / "manifests" / "user.yaml").write_bytes(CIPHERTEXT)
     elif case == "locked-config":
@@ -1116,6 +1120,8 @@ _FIXES = {
     "unset": "needs undefined env var(s): $KM_TEST_OTHER; set it to the directory of a checkout",
     "no-checkout": "FileNotFoundError",
     "no-config": "FileNotFoundError",
+    # A checkout that holds no `.km` is not a project (F-230 A3).
+    "unmarked": "is not a km project: it holds no `.km`; run `km init ",
     "locked": "is git-crypt ciphertext; run `git-crypt unlock` in",
     "locked-config": "is git-crypt ciphertext; run `git-crypt unlock` in",
     "no-file": "FileNotFoundError",
@@ -1146,6 +1152,17 @@ def test_a_file_of_another_project_km_cannot_read_is_ref_unavailable(
     if case in ("no-file", "denied", "loop"):
         assert f"update the checkout of `{OTHER}` at {tmp_path / 'other'}" in message
     assert "SECRET-VALUE" not in message and "YAML" not in message
+
+
+def test_an_unmarked_checkout_names_the_directory_and_km_init(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """F-230 A3: a `projects:` checkout that exists and holds no `.km` is
+    not a project, also when its config file is fine."""
+    home = _unreadable(tmp_path, monkeypatch, "unmarked")
+    with pytest.raises(refs.RefUnavailable) as ei:
+        home.file("m.yaml").read("/login")
+    other = tmp_path / "other"
+    assert f"`{other}`, the checkout of `{OTHER}`, is not a km project" in str(ei.value)
+    assert f"run `km init {other}` there" in str(ei.value)
 
 
 def test_a_missing_pointer_in_a_readable_file_of_another_project_is_a_plain_ref_error(
@@ -1241,3 +1258,49 @@ def test_the_readme_references_parse(tmp_path: Path) -> None:
             assert target.startswith("https://")
         else:
             assert target.is_relative_to(tmp_path)
+
+
+# --- is_project (F-230 D1) ---
+
+
+@pytest.mark.parametrize(
+    ("kind", "marked"),
+    [
+        ("empty", True),
+        ("text", True),
+        ("missing", False),
+        ("directory", False),
+        ("fifo", False),
+        ("symlink", True),
+        ("broken-symlink", False),
+    ],
+)
+def test_is_project(tmp_path: Path, kind: str, marked: bool) -> None:
+    """A regular file named `.km`, with any content, also through a symlink,
+    marks a project; nothing else does. A FIFO answers at once: km never
+    opens the file."""
+    marker = tmp_path / refs.MARKER
+    if kind == "empty":
+        marker.write_text("")
+    elif kind == "text":
+        marker.write_text("anything\\n")
+    elif kind == "directory":
+        marker.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(marker)
+    elif kind == "symlink":
+        (tmp_path / "target").write_text("")
+        marker.symlink_to(tmp_path / "target")
+    elif kind == "broken-symlink":
+        marker.symlink_to(tmp_path / "absent")
+    assert refs.is_project(tmp_path) is marked
+
+
+def test_is_project_is_false_for_a_status_km_cannot_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / refs.MARKER).write_text("")
+
+    def denied(self: Path, *a, **k) -> bool:
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "is_file", denied)
+    assert refs.is_project(tmp_path) is False

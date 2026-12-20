@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from _malformed_yaml import PYYAML_FAILURES, SECRET, text_and_ending
 
+from km import refs
 from km.cli import build_parser
 from km.commands import _exec, _manifests
 
@@ -35,6 +36,7 @@ def proj(tmp_path: Path) -> Path:
     proj = tmp_path / "proj"
     (proj / "manifests").mkdir(parents=True)
     (proj / "config.yaml").write_text("schema: 2\n")
+    (proj / refs.MARKER).touch()
     (proj / "manifests" / "cf.yaml").write_text(
         f"secrets:\n  api_token: {TOKEN}\n  account_id: acc-1\n  empty: null\n  blank: ''\n"
     )

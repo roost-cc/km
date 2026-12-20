@@ -21,11 +21,10 @@ from unittest.mock import Mock
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from km import login_menu, login_screen, otp
+from km import login_menu, login_screen, otp, refs
 from km.commands import _key, _login
 from km.config import Directories, LoadedConfig
 from km.login_menu import MenuExit, NotATTY, run_login_menu
-from km.project import Project
 from km.refs import GIT_CRYPT_HEADER
 from km.security_key import Passkey
 
@@ -1218,9 +1217,10 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         project_dir=tmp_path,
         directories=Directories(),
     )
-    monkeypatch.setattr(_login, "resolve_config_path", lambda explicit: str(cfg.path))
+    cfg.path.write_text("schema: 2\n")
+    (tmp_path / refs.MARKER).touch()
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(_login, "load_config", lambda path: cfg)
-    monkeypatch.setattr(_login, "resolve_project", lambda: Project(dir=tmp_path))
     manifests = tmp_path / "manifests"
     manifests.mkdir()
     return manifests

@@ -34,6 +34,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from km import refs
 from km.commands import _publish, _validate
 from km.infisical import InfisicalClient
 
@@ -142,6 +143,7 @@ def _project(tmp_path: Path, host: str) -> Path:
     proj = tmp_path / "proj"
     for d in ("manifests/infisical", "mappings", "runbooks", "templates"):
         (proj / d).mkdir(parents=True)
+    (proj / refs.MARKER).touch()
     (proj / "config.yaml").write_text(CONFIG.format(host=host))
     (proj / "runbooks" / "r.md").write_text("# stub\n")
     (proj / "templates" / "client.tmpl.env").write_text("TOKEN=${token}\nPROJECT=${project}\n")
@@ -160,6 +162,7 @@ def _publish_args(proj: Path) -> argparse.Namespace:
         all=True,
         only=None,
         execute=True,
+        yes=False,
     )
 
 

@@ -1,6 +1,8 @@
-"""Project config loading + path resolution for `km`.
+"""Project config loading for `km`.
 
-Each project carries its own ``config.yaml`` at the project root. The
+Each project carries its own ``config.yaml`` at the project root, beside
+the marker ``.km`` (F-230 D1). :func:`km.location.find_project` finds the
+project and names its config file; :func:`load` reads and checks it. The
 file holds:
 
 - ``schema:`` — required: the integer number of the layout of
@@ -84,6 +86,7 @@ part of that read (F-178 D10).
 from __future__ import annotations
 
 import importlib
+import stat
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -98,7 +101,6 @@ from km._envexpand import undefined as _undefined_env_vars
 from km.errors import describe_error
 from km.errors import report_error as _error
 from km.manifest import manifest_files
-from km.refs import CONFIG_FILENAME
 
 DEFAULT_DIRECTORIES: dict[str, str] = {
     "manifests": "manifests",
@@ -136,47 +138,6 @@ _LOAD_CHECKS = frozenset(
 
 _TARGET_KEYS = frozenset({"manifests", "destinations"})
 _TARGET_SHAPE = "`{manifests: [<slug>…], destinations: [...]}`"
-
-
-def find_config(start: Path | None = None) -> Path:
-    """Walk up from ``start`` to find ``config.yaml``.
-
-    ``start`` defaults to :func:`km.location.default_start` (``-C/--dir``, then
-    ``$KM_PROJECT_DIR``, then the cwd).
-
-    Errors out via :class:`SystemExit` if the walk reaches the filesystem
-    root without finding one.
-    """
-    from km.location import default_start
-
-    cur = (start or default_start()).resolve()
-    origin = cur
-    while True:
-        candidate = cur / CONFIG_FILENAME
-        if candidate.is_file():
-            return candidate
-        if cur.parent == cur:
-            break
-        cur = cur.parent
-    sys.stderr.write(f"no {CONFIG_FILENAME} found walking up from {origin}\n")
-    raise SystemExit(2)
-
-
-def resolve_config_path(explicit: str | None, *hints: Path) -> str:
-    """Pick the right config.yaml for this command run.
-
-    Resolution order:
-    1. ``--config`` (whatever the user passed) — used as-is.
-    2. Walk up from the first ``hints`` directory (a path given on the command line).
-    3. Walk up from :func:`km.location.default_start` (``-C/--dir``, then
-       ``$KM_PROJECT_DIR``, then the cwd).
-    """
-    if explicit:
-        return explicit
-    for h in hints:
-        if h is not None:
-            return str(find_config(h))
-    return str(find_config())
 
 
 @dataclass
@@ -352,18 +313,31 @@ def _fail(path: Path, msg: str) -> None:
 
 
 def load(config_path: str | Path) -> LoadedConfig:
+    """The config file ``config_path``, read and checked. Each fault of the file exits 2 with a
+    message that names it: a file km cannot read or that is not a regular file (a FIFO would
+    block the read), text that is not UTF-8, YAML that does not parse or that refers to itself
+    without end, and every check of the sections below."""
     try:
         path = refs.resolve(Path(config_path))
+        if not stat.S_ISREG(path.stat().st_mode):
+            _fail(path, "not a regular file")
         # The loader reads and checks `schema:` and `projects:` first (F-180 D6.1).
-        loader = refs.Loader.open(path)
+        loader = refs.Loader.open(Path(config_path))
     except OSError as e:
         sys.stderr.write(f"Failed to read config from {config_path}: {describe_error(e)}\n")
         raise SystemExit(2) from e
-    except yaml.YAMLError as e:
+    except (yaml.YAMLError, UnicodeDecodeError) as e:
         sys.stderr.write(f"Failed to parse config {path}: {describe_error(e)}\n")
         raise SystemExit(2) from e
     except refs.RefError as e:
         _fail(path, e.message)
+    try:
+        return _load(path, loader)
+    except RecursionError:
+        _fail(path, "a YAML alias refers to the node that holds it, so the data has no end")
+
+
+def _load(path: Path, loader: refs.Loader) -> LoadedConfig:
     file = loader.file(path)
     raw = file.written() or {}
 

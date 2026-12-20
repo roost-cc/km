@@ -1,4 +1,4 @@
-"""Unit tests for km.config config resolution and km.cli registration."""
+"""Unit tests for km.cli registration."""
 
 from __future__ import annotations
 
@@ -6,29 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from km import refs
 from km.cli import build_parser
-from km.config import find_config
-
-
-def test_find_config_walks_up_to_nearest(tmp_path: Path) -> None:
-    outer = tmp_path / "outer"
-    inner = outer / "mid" / "inner"
-    inner.mkdir(parents=True)
-    outer_cfg = outer / "config.yaml"
-    outer_cfg.write_text("schema: 2\n")
-
-    assert find_config(inner) == outer_cfg
-
-
-def test_find_config_prefers_closest_match(tmp_path: Path) -> None:
-    outer = tmp_path / "outer"
-    inner = outer / "mid" / "inner"
-    inner.mkdir(parents=True)
-    (outer / "config.yaml").write_text("schema: 2\n")
-    inner_cfg = inner / "config.yaml"
-    inner_cfg.write_text("schema: 2\n")
-
-    assert find_config(inner) == inner_cfg
 
 
 def test_shells_subcommand_no_longer_registered(capsys) -> None:
@@ -103,6 +82,7 @@ def test_validate_parses_target_and_envs(capsys) -> None:
 
 
 def _project(tmp_path: Path) -> Path:
+    (tmp_path / refs.MARKER).touch()
     (tmp_path / "config.yaml").write_text(
         "schema: 2\n"
         "environments: [dev, test]\n"
@@ -136,3 +116,48 @@ def test_undeclared_target_or_env_is_a_usage_error(tmp_path, capsys, command) ->
         main(["-C", str(proj), command, "local", "prod", *extra])
     assert exc.value.code == 2
     assert "unknown environment(s) prod; config.yaml declares: dev, test" in (capsys.readouterr().err)
+
+
+# F-230 R1-31, R1-32: the help, the README, the example config and the config template name
+# the marker and the variables that km reads. The tests look for those names, not for prose.
+_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _option_help(flag: str) -> str:
+    """The help text of the global option ``flag``, on one line."""
+    action = next(a for a in build_parser()._actions if flag in a.option_strings)
+    return " ".join(action.help.split())
+
+
+def test_the_global_help_names_the_marker_and_the_variable() -> None:
+    from km.location import ENV_VAR
+
+    config, directory = _option_help("--config"), _option_help("-C")
+    assert refs.MARKER in config
+    assert refs.MARKER in directory
+    assert f"${ENV_VAR}" in directory
+    assert "overrides" in directory
+
+
+def test_the_readme_names_what_km_reads_to_find_the_project() -> None:
+    from km.location import CEILING_VAR, ENV_VAR
+
+    readme = (_ROOT / "README.md").read_text(encoding="utf-8")
+    for token in (refs.MARKER, ENV_VAR, CEILING_VAR, "km init", "| `km which`", "-y/--yes", "An existing project"):
+        assert token in readme, token
+
+
+def test_the_example_config_names_the_marker() -> None:
+    assert f"`{refs.MARKER}`" in (_ROOT / "config.example.yaml").read_text(encoding="utf-8")
+
+
+def test_the_config_template_names_the_marker_and_the_variable() -> None:
+    from km.commands._scaffold import render
+    from km.location import ENV_VAR
+
+    text = render(
+        max(refs.SUPPORTED_SCHEMAS), "project", schema="2", directories="{}", marker=refs.MARKER, env_var=ENV_VAR
+    )
+    assert refs.MARKER in text
+    assert f"${ENV_VAR}" in text
+    assert "${" not in text

@@ -46,6 +46,7 @@ from pathlib import Path
 import pytest
 from _mappings import write_mapping
 
+from km import refs
 from km.commands import _publish, _rotate
 from km.infisical import InfisicalClient
 
@@ -176,6 +177,7 @@ def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> Non
     (proj / "manifests").mkdir(parents=True)
     (proj / "runbooks").mkdir()
     (proj / "runbooks" / "r.md").write_text("# stub\n")
+    (proj / refs.MARKER).touch()
     (proj / "config.yaml").write_text(CONFIG_TEMPLATE.format(host=INFISICAL_HOST))
     (proj / "credentials.yaml").write_text(
         "infisical:\n"
@@ -204,6 +206,7 @@ def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> Non
             force=None,
             dry_run=False,
             revoke_old=False,
+            yes=False,
         )
     )
     assert rc == 0, "rotation failed"
@@ -216,6 +219,7 @@ def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> Non
             envs=[INFISICAL_ENVIRONMENT],
             all=True,
             execute=True,
+            yes=False,
         )
     )
     assert rc == 0, "publish failed"

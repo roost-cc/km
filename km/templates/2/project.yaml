@@ -1,5 +1,8 @@
-# A km credentials project. km finds this file by walking up from the
-# current directory (or from `-C/--dir`, or from $$KM_PROJECT_DIR).
+# A km credentials project: km uses this directory because it holds `${marker}`.
+# km searches for `${marker}` from a start directory, in each directory above it
+# and in their subdirectories. `-C/--dir` names the start directory; else
+# $$${env_var} is the project if it names a directory that holds `${marker}`;
+# else the search starts at the current directory.
 
 # Required: the number of the layout of this file, of every manifest and of
 # every mapping file. The schema belongs to km.
@@ -7,7 +10,8 @@ schema: ${schema}
 
 # Optional: other credentials projects that a `$$ref` may read. Each key is an
 # absolute `https://` URL prefix that ends in `/`; each value is the directory
-# of a local, unlocked checkout of that project. km never fetches the URL.
+# of a local, unlocked checkout of that project, which must hold `${marker}`. km never
+# fetches the URL.
 #   projects:
 #     https://github.com/example/credentials/: $$HOME/work/credentials
 

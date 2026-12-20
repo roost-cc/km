@@ -87,11 +87,22 @@ class _Publish:
 def rig(tmp_path: Path, monkeypatch):
     """A project whose target `t` is one infisical destination over a fake
     instance that ensure set up, with its master keys recorded."""
+    proj, admin = instance_project(tmp_path, monkeypatch, _config())
+    recorder = _Publish(admin, proj)
+    monkeypatch.setattr(_publish, "run", recorder)
+    return proj, admin, recorder
+
+
+def instance_project(tmp_path: Path, monkeypatch, config: str) -> tuple[Path, FakeAdmin]:
+    """``tmp_path/proj`` with the config file ``config``, whose target `t`
+    has an infisical destination over a fake instance that ensure set up,
+    with its master keys recorded; and that instance."""
     proj = tmp_path / "proj"
     for d in ("manifests", "mappings", "runbooks"):
         (proj / d).mkdir(parents=True)
     (proj / "mappings" / "infisical.yaml").write_text("{}\n")
-    (proj / "config.yaml").write_text(_config())
+    (proj / refs.MARKER).touch()
+    (proj / "config.yaml").write_text(config)
     (proj / "runbooks" / "r.md").write_text("# r\n")
     (proj / "manifests" / "m.yaml").write_text(
         "service: m\nsecrets: {a: A}\nrotation:\n  runbook: r.md\n  groups:\n"
@@ -118,9 +129,7 @@ def rig(tmp_path: Path, monkeypatch):
     admin.projects["proj-1"].add("test")
     refs.Loader(proj).file(manifest).write({"/secrets/encryption_key": "key-0", "/secrets/auth_secret": "secret-0"})
     admin.calls.clear()
-    recorder = _Publish(admin, proj)
-    monkeypatch.setattr(_publish, "run", recorder)
-    return proj, admin, recorder
+    return proj, admin
 
 
 def _run(proj: Path, command: str, *, execute: bool) -> int:
@@ -130,6 +139,7 @@ def _run(proj: Path, command: str, *, execute: bool) -> int:
             target="t",
             infisical_command=command,
             execute=execute,
+            yes=False,
         )
     )
 
