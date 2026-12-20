@@ -27,7 +27,7 @@ import stat
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from importlib.metadata import PackageNotFoundError, metadata
 from importlib.resources import files
 from pathlib import Path
@@ -80,15 +80,14 @@ def write_new(path: Path, text: str, root: Path | None = None, *, made: _Made | 
         name = Path(path.name)
         tmp = fileio.stage_beside(name, text, mode=None, dir_fd=fd)
         if made:
-            staged = os.stat(tmp, dir_fd=fd, follow_symlinks=False)
-            made.add(path.parent / tmp, staged)
+            staged = made.add(path.parent / tmp, lambda: os.stat(tmp, dir_fd=fd, follow_symlinks=False))
         try:
             os.link(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
         except BaseException as err:
             fileio.discard(tmp, err, dir_fd=fd)
             raise
         if made:
-            made.add(path, staged)
+            made.add(path, lambda: staged)
         try:
             os.unlink(tmp, dir_fd=fd)
         except OSError as err:
@@ -118,7 +117,10 @@ def _open_dirs(root: Path, parts: tuple[str, ...], made: _Made | None = None) ->
             with contextlib.suppress(FileExistsError):
                 os.mkdir(part, dir_fd=fd)
                 if made:
-                    made.add(root.joinpath(*parts[: i + 1]), os.stat(part, dir_fd=fd, follow_symlinks=False))
+                    made.add(
+                        root.joinpath(*parts[: i + 1]),
+                        lambda part=part, fd=fd: os.stat(part, dir_fd=fd, follow_symlinks=False),
+                    )
             child = os.open(part, flags | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd)
             fd = child
@@ -181,14 +183,25 @@ class _Made:
     :meth:`undo` removes an entry only while its path, followed from
     ``top`` through no symlink, still leads to that same file or
     directory: an entry that another process replaced or moved is not
-    km's any more, and stays."""
+    km's any more, and stays. An entry whose identity km could not read
+    has none, and :meth:`undo` removes what is at its path."""
 
     def __init__(self, top: Path) -> None:
         self.top = top
-        self.entries: dict[Path, tuple[tuple[int, int], bool]] = {}
+        self.entries: dict[Path, tuple[tuple[int, int] | None, bool]] = {}
 
-    def add(self, path: Path, st: os.stat_result, *, tree: bool = False) -> None:
+    def add(self, path: Path, lookup: Callable[[], os.stat_result], *, tree: bool = False) -> os.stat_result:
+        """Record ``path``, which km's own call has just made, with the
+        identity that ``lookup()`` reads, and return what it read. If
+        ``lookup`` fails, record ``path`` with no identity, so that cleanup
+        still removes it, and raise the error."""
+        try:
+            st = lookup()
+        except BaseException:
+            self.entries[path] = (None, tree)
+            raise
         self.entries[path] = ((st.st_dev, st.st_ino), tree)
+        return st
 
     def drop(self, path: Path) -> None:
         del self.entries[path]
@@ -198,7 +211,7 @@ class _Made:
         :class:`FileExistsError` for a path that exists: it is not km's."""
         with _held_interrupt():
             os.mkdir(path)
-            self.add(path, os.lstat(path), tree=tree)
+            self.add(path, lambda: os.lstat(path), tree=tree)
 
     def undo(self) -> list[str]:
         """Remove each entry, newest first. Returns ``<path>: <error>`` for
@@ -211,7 +224,7 @@ class _Made:
                 left.append(f"{path}: {describe_error(err)}")
         return left
 
-    def _remove(self, path: Path, identity: tuple[int, int], tree: bool, left: list[str]) -> None:
+    def _remove(self, path: Path, identity: tuple[int, int] | None, tree: bool, left: list[str]) -> None:
         *dirs, name = path.relative_to(self.top).parts
         fd = os.open(self.top, os.O_RDONLY | os.O_DIRECTORY)
         try:
@@ -228,7 +241,7 @@ class _Made:
                 st = os.stat(name, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
                 return
-            if (st.st_dev, st.st_ino) != identity:
+            if identity is not None and (st.st_dev, st.st_ino) != identity:
                 return
             if tree:
                 parent = path.parent
@@ -493,7 +506,14 @@ def init(args: argparse.Namespace) -> int:
     except BaseException as err:
         with _held_interrupt():
             left = made.undo()
-            undone = f"km init could not remove {', '.join(left)}" if left else "km init removed what it made"
+            if left:
+                undone = f"km init could not remove {', '.join(left)}"
+            elif getattr(err, "__notes__", None):
+                # A note names a cleanup inside the failed step that failed
+                # too, such as the removal of a staging file (fileio).
+                undone = "km init removed the rest of what it made"
+            else:
+                undone = "km init removed what it made"
             if isinstance(err, FileExistsError):
                 return _error(f"{not_empty}; {undone}" if left else not_empty)
             if isinstance(err, _StepError | OSError):

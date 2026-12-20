@@ -618,6 +618,59 @@ def test_init_names_what_it_cannot_remove(
         assert f"{left[deny]}: PermissionError" in err or f"{left[deny]}/" in err, err
 
 
+@pytest.mark.parametrize("case", ["lstat", "stat", "stage"])
+def test_init_accounts_for_a_change_it_cannot_identify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """km's mkdir of `manifests` or its staging file of `config.yaml`
+    succeeds, and reading its identity fails: cleanup still removes it,
+    and a retry succeeds. A staging file that fails and cannot be removed
+    either is named, and `km init` does not say that it removed all."""
+    root = tmp_path / "d"
+    root.mkdir()
+    lstat, stat, fdopen, unlink = os.lstat, os.stat, os.fdopen, os.unlink
+    failed: list[str] = []
+
+    def lstat_fails(path, *a, **k):
+        if case == "lstat" and Path(path) == root / "manifests" and not failed:
+            failed.append("lstat")
+            raise OSError(5, "Input/output error")
+        return lstat(path, *a, **k)
+
+    def stat_fails(path, *a, **k):
+        if case == "stat" and str(path).startswith(".config.yaml.") and not failed:
+            failed.append("stat")
+            raise OSError(5, "Input/output error")
+        return stat(path, *a, **k)
+
+    def fdopen_fails(fd, *a, **k):
+        if case == "stage" and not failed:
+            failed.append("fdopen")
+            raise OSError(5, "Input/output error")
+        return fdopen(fd, *a, **k)
+
+    def unlink_denied(path, *a, **k) -> None:
+        if case == "stage" and str(path).endswith(".tmp"):
+            raise PermissionError(13, "Permission denied", str(path))
+        unlink(path, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "lstat", lstat_fails)
+        m.setattr(os, "stat", stat_fails)
+        m.setattr(os, "fdopen", fdopen_fails)
+        m.setattr(os, "unlink", unlink_denied)
+        assert main(["init", str(root)]) == 1
+    err = capsys.readouterr().err
+    assert failed and err.count("\n") == 1 and "Input/output error" in err, err
+    if case == "stage":
+        assert "removing the staging file" in err and "removed the rest of what it made" in err, err
+        assert [p.name.startswith(".") and p.name.endswith(".tmp") for p in root.iterdir()] == [True]
+        return
+    assert "km init removed what it made" in err, err
+    assert list(root.iterdir()) == []
+    assert main(["init", str(root)]) == 0
+
+
 @pytest.mark.parametrize("nested", [False, True])
 def test_init_top_that_goes_away(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], nested: bool
