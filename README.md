@@ -97,11 +97,18 @@ built into `sh`, so the value is in no process's arguments:
    and an `includeIf` on the repo's path or branch, or a template's `config`, applies only
    there. These checks come before `km init` writes its files. If a step fails, or you press
    Ctrl+C, `km init` removes everything it made, and `DIR` is as it was before. A file that
-   `km init` did not write stays, also one that took the place of a file that `km init` wrote.
-   If `km init` cannot remove something that it made, its error names it.
+   `km init` did not write stays. If `km init` cannot remove something that it made, its error
+   names it.
 
 `km init` runs git and git-crypt without git's repo variables (`GIT_DIR` and the others that
 `git rev-parse --local-env-vars` lists), so a `GIT_DIR` set for another repo does not change it.
+It also sets `GIT_CEILING_DIRECTORIES` to the parent of `DIR`, so git never uses a repo above
+`DIR`.
+
+`km init` does not defend against another process that renames, replaces or deletes `DIR`,
+`DIR/.git` or another path that `km init` made while it runs. Then `km init` may commit into
+another repo, or its cleanup may remove a file that took the place of one of its own. Do not
+change `DIR` while `km init` runs.
 
 `km init` leaves the repo's key in `.git` and does not export it. It prints the next steps,
 which are these. Without `--gpg`:

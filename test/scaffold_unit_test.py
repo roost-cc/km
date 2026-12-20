@@ -1398,6 +1398,32 @@ def test_init_gpg_program_of_the_new_repo_is_the_one_checked(
     assert _git(root, "cat-file", "blob", "HEAD:config.yaml").startswith(refs.GIT_CRYPT_HEADER)
 
 
+def test_init_never_uses_a_repo_above_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`DIR` is inside another repo, and its `.git` goes away during the
+    run. git looks no higher than `DIR`, so the step fails, and the other
+    repo gets no commit, no git-crypt setting and no change of its index."""
+    outer = tmp_path / "outer"
+    _git(tmp_path, "init", "--quiet", str(outer))
+    _git(outer, "commit", "--quiet", "--allow-empty", "-m", "one")
+    config = (outer / ".git" / "config").read_text()
+    index = (outer / ".git" / "index").read_bytes() if (outer / ".git" / "index").exists() else None
+    root = outer / "inner"
+    run = _scaffold._run
+
+    def moving(argv: list[str], **k) -> bytes:
+        if argv[:2] == ["git-crypt", "init"]:
+            (root / ".git").rename(tmp_path / "moved")
+        return run(argv, **k)
+
+    monkeypatch.setattr(_scaffold, "_run", moving)
+    assert main(["init", str(root)]) == 1
+    assert _git(outer, "rev-list", "--count", "HEAD") == b"1\n"
+    assert (outer / ".git" / "config").read_text() == config
+    assert not (outer / ".git" / "git-crypt").exists()
+    after = (outer / ".git" / "index").read_bytes() if (outer / ".git" / "index").exists() else None
+    assert after == index
+
+
 @pytest.mark.parametrize("gpg", [False, True])
 def test_init_prints_next_steps(
     tmp_path: Path,

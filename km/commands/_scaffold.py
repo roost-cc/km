@@ -185,7 +185,12 @@ class _Made:
     ``top`` through no symlink, still leads to that same file or
     directory: an entry that another process replaced or moved is not
     km's any more, and stays. An entry whose identity km could not read
-    has none, and :meth:`undo` removes what is at its path."""
+    has none, and :meth:`undo` removes what is at its path.
+
+    This does not defend against a process that moves km's paths while km
+    records or removes them, or that adds to a tree of km's: Linux has no
+    call that removes a path only if it is still a given inode. The
+    operator accepted that limit (S-2173, settles R2-2 and R2-3)."""
 
     def __init__(self, top: Path) -> None:
         self.top = top
@@ -532,7 +537,9 @@ def init(args: argparse.Namespace) -> int:
             return _error(f"`{tool}` is not on the PATH; km init needs `git` and `git-crypt`")
     try:
         readme = _readme_url()
-        env = _git_env()
+        # git looks for the repo in `DIR` only, never in a repo above it,
+        # also if `DIR/.git` goes away during the run.
+        env = {**_git_env(), "GIT_CEILING_DIRECTORIES": str(root.parent)}
     except _StepError as err:
         return _error(err.detail)
 
