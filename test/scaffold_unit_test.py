@@ -501,9 +501,7 @@ def test_init_step_failure_can_retry(
                 "git var GIT_AUTHOR_IDENT": "git has no identity",
                 "git var GIT_COMMITTER_IDENT": "git has no identity",
                 "git cat-file blob HEAD:config.yaml": "the committed config.yaml is not git-crypt ciphertext",
-                "git cat-file blob HEAD:manifests/.gitkeep": (
-                    "the committed manifests/.gitkeep is not git-crypt ciphertext"
-                ),
+                "git cat-file blob HEAD:manifests/.gitkeep": "the committed manifests/.gitkeep is not the one km wrote",
             }.get(fail, f"`{fail}` failed: boom")
         else:
             m.setattr(os, "mkdir", failing_mkdir)
@@ -845,9 +843,8 @@ def test_init_runs_only_its_commands(
         "git ls-tree",
         "git diff",
         "git ls-tree",
-        *["git cat-file"] * 6,
+        *["git cat-file"] * 7,
         "git check-attr",
-        "git cat-file",
         "git cat-file",
         "git status",
     ]
@@ -867,12 +864,12 @@ def test_init_branch_has_one_definition(
 def test_init_writes_and_checks_one_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The writer and the checks take the placeholder's name from one
     definition: another name gives a project that passes the checks, with
-    that name in each km directory and the manifests one encrypted."""
+    that name in each km directory, plain text in each."""
     monkeypatch.setattr(_scaffold, "_PLACEHOLDER", ".keep")
     assert main(["init", str(tmp_path)]) == 0
     keeps = sorted(f"{name}/.keep" for name in DEFAULT_DIRECTORIES.values())
     assert sorted(_lines(_git(tmp_path, "ls-files"))) == sorted([".gitattributes", "config.yaml", refs.MARKER, *keeps])
-    assert _git(tmp_path, "cat-file", "blob", "HEAD:manifests/.keep").startswith(refs.GIT_CRYPT_HEADER)
+    assert _git(tmp_path, "cat-file", "blob", "HEAD:manifests/.keep") == b""
     assert _git(tmp_path, "cat-file", "blob", "HEAD:runbooks/.keep") == b""
 
 
@@ -884,7 +881,7 @@ def test_init_config_takes_the_marker_name_from_refs(tmp_path: Path, monkeypatch
     assert text.count("`.other`") == 4 and ".km" not in text
 
 
-def test_init_encrypts_config_and_manifests_only(project: Path) -> None:
+def test_init_encrypts_all_but_the_allow_list(project: Path) -> None:
     assert _git(project, "cat-file", "blob", "HEAD:config.yaml").startswith(refs.GIT_CRYPT_HEADER)
     assert yaml.safe_load((project / "config.yaml").read_text())["schema"] == max(refs.SUPPORTED_SCHEMAS)
     (project / "manifests" / "a").mkdir()
@@ -894,8 +891,9 @@ def test_init_encrypts_config_and_manifests_only(project: Path) -> None:
     _git(project, "commit", "--quiet", "-m", "add")
     assert _git(project, "cat-file", "blob", "HEAD:manifests/a/b.yaml").startswith(refs.GIT_CRYPT_HEADER)
     assert _git(project, "cat-file", "blob", "HEAD:runbooks/x.md") == b"# x\n"
-    encrypted = ["config.yaml", "manifests/x.yaml", "manifests/a/b.yaml"]
-    plain = ["runbooks/config.yaml", *(f"{n}/x.yaml" for k, n in DEFAULT_DIRECTORIES.items() if k != "manifests")]
+    encrypted = ["config.yaml", "x.yaml", "mappings/a.yaml", "manifests/x.yaml", "manifests/a/b.yaml", "templates/x"]
+    plain = [".gitignore", refs.MARKER, "README.md", "manifests/.gitkeep", "runbooks/config.yaml"]
+    plain += [f"{DEFAULT_DIRECTORIES[k]}/a/x.yaml" for k in ("runbooks", "producers", "publishers")]
     out = _lines(_git(project, "check-attr", "filter", "--", *encrypted, *plain))
     assert out == [f"{p}: filter: git-crypt" for p in encrypted] + [f"{p}: filter: unspecified" for p in plain]
 
@@ -906,13 +904,13 @@ _HOOK_STAGES = "#!/bin/sh\necho notes > notes.txt\ngit add notes.txt\n"
 @pytest.mark.parametrize(
     ("case", "detail"),
     [
-        ("manifests-plain", "git's filter for manifests/.gitkeep is `unspecified`, not `git-crypt`"),
+        ("config-plain", "git's filter for config.yaml is `unspecified`, not `git-crypt`"),
         ("runbooks-encrypted", "the committed runbooks/.gitkeep is not the one km wrote"),
+        ("top-yaml-plain", "git's filter for x.yaml is `unspecified`, not `git-crypt`"),
         ("manifests-yaml-plain", "git's filter for manifests/x.yaml is `unspecified`, not `git-crypt`"),
         ("runbooks-md-encrypted", "git's filter for runbooks/x.md is `git-crypt`, not `unspecified`"),
         ("runbooks-config-encrypted", "git's filter for runbooks/config.yaml is `git-crypt`, not `unspecified`"),
-        ("templates-yaml-encrypted", "git's filter for templates/x.yaml is `git-crypt`, not `unspecified`"),
-        ("attributes-file", "the committed runbooks/.gitkeep is not the one km wrote"),
+        ("templates-yaml-plain", "git's filter for templates/x.yaml is `unspecified`, not `git-crypt`"),
         ("hook-rewrites-attributes", ".gitattributes is not the text km wrote"),
         ("staged-before", "the first commit differs from km's files in other.txt"),
         ("hook-stages", "the first commit differs from km's files in notes.txt"),
@@ -971,19 +969,17 @@ def test_init_checks_what_git_committed(
         name, text = hooks[case]
         (template / "hooks" / name).write_text(text)
         (template / "hooks" / name).chmod(0o755)
-    elif case == "manifests-plain":
-        (template / "info" / "attributes").write_text("manifests/** !filter\n")
+    elif case == "config-plain":
+        (template / "info" / "attributes").write_text("/config.yaml !filter\n")
     elif case == "runbooks-encrypted":
         (template / "info" / "attributes").write_text("runbooks/** filter=git-crypt\n")
-    elif case == "attributes-file":
-        (tmp_path / "attributes").write_text("runbooks/** filter=git-crypt\n")
-        git_config.write_text(git_config.read_text() + f"[core]\n\tattributesFile = {tmp_path / 'attributes'}\n")
     elif case.endswith(("-plain", "-encrypted")):
         rule = {
+            "top-yaml-plain": "/x.yaml !filter",
             "manifests-yaml-plain": "manifests/**/*.yaml !filter",
             "runbooks-md-encrypted": "runbooks/*.md filter=git-crypt",
             "runbooks-config-encrypted": "runbooks/config.yaml filter=git-crypt",
-            "templates-yaml-encrypted": "templates/*.yaml filter=git-crypt",
+            "templates-yaml-plain": "templates/*.yaml !filter",
         }[case]
         (template / "info" / "attributes").write_text(f"{rule}\n")
     root = tmp_path / "d"
