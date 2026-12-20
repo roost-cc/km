@@ -58,6 +58,21 @@ REF = "$ref"
 
 CONFIG_FILENAME = "config.yaml"
 
+MARKER = ".km"
+"""The file that marks a project directory (F-230 D1): a regular file,
+also through a symlink, with any content."""
+
+
+def is_project(directory: Path) -> bool:
+    """Whether ``directory`` holds :data:`MARKER` as a regular file. km
+    never opens the file, so a FIFO there never blocks. A status that km
+    cannot read means no marker."""
+    try:
+        return (directory / MARKER).is_file()
+    except OSError:
+        return False
+
+
 # The layouts of ``config.yaml`` and the manifests that this km reads
 # (F-177 D11). The schema belongs to km; ``schema:`` names one of these.
 SUPPORTED_SCHEMAS = frozenset({2})

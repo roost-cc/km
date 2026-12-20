@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 from pathlib import Path
 
@@ -1241,3 +1242,49 @@ def test_the_readme_references_parse(tmp_path: Path) -> None:
             assert target.startswith("https://")
         else:
             assert target.is_relative_to(tmp_path)
+
+
+# --- is_project (F-230 D1) ---
+
+
+@pytest.mark.parametrize(
+    ("kind", "marked"),
+    [
+        ("empty", True),
+        ("text", True),
+        ("missing", False),
+        ("directory", False),
+        ("fifo", False),
+        ("symlink", True),
+        ("broken-symlink", False),
+    ],
+)
+def test_is_project(tmp_path: Path, kind: str, marked: bool) -> None:
+    """A regular file named `.km`, with any content, also through a symlink,
+    marks a project; nothing else does. A FIFO answers at once: km never
+    opens the file."""
+    marker = tmp_path / refs.MARKER
+    if kind == "empty":
+        marker.write_text("")
+    elif kind == "text":
+        marker.write_text("anything\\n")
+    elif kind == "directory":
+        marker.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(marker)
+    elif kind == "symlink":
+        (tmp_path / "target").write_text("")
+        marker.symlink_to(tmp_path / "target")
+    elif kind == "broken-symlink":
+        marker.symlink_to(tmp_path / "absent")
+    assert refs.is_project(tmp_path) is marked
+
+
+def test_is_project_is_false_for_a_status_km_cannot_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / refs.MARKER).write_text("")
+
+    def denied(self: Path, *a, **k) -> bool:
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "is_file", denied)
+    assert refs.is_project(tmp_path) is False
