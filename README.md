@@ -28,9 +28,27 @@ updates it.
 
 ## Commands
 
-km resolves the active project by walking up until a directory containing
-`config.yaml` is found. It starts from `-C/--dir` when given, else from
-`$KM_PROJECT_DIR` when set and non-empty, else from the cwd.
+A km project is a directory that holds a regular file named `.km`, beside its
+`config.yaml`. The content of `.km` does not matter. A `config.yaml` in a directory
+without `.km` is not a project: `km init <dir>` marks an existing project. km takes
+the first of these rules that applies:
+
+1. `--config <file>`: the file's directory must hold `.km`, else km exits with an
+   error. km does not search.
+2. `-C/--dir <dir>`: km searches from `<dir>` and does not read `$KM_PROJECT_DIR`.
+3. `$KM_PROJECT_DIR`: if it names a directory that holds `.km`, that directory is
+   the project. Else (unset, empty, not a directory, no `.km`) km ignores it.
+4. km searches from the cwd.
+
+The search checks the start directory, then each directory above it. A directory
+that holds `.km` is the project, so km finds the project from any directory inside
+it. Else one subdirectory one level down, with no hidden name, that holds `.km` is
+the project: so km finds `$ROOST_DIR/credentials` from any sibling checkout. Two
+such subdirectories are an error that names both; set `$KM_PROJECT_DIR` to choose
+one. The nearest level wins. The search does not move up into a directory listed in
+`$KM_CEILING_DIRECTORIES` (absolute paths separated by `:`, as git reads
+`GIT_CEILING_DIRECTORIES`). If no project is found, km exits 2 and names the start
+directory and the directory where the search stopped.
 
 | Command                                                                       | Purpose                                                                                                                                                                      |
 | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -401,7 +419,7 @@ string). Any value except `schema:` and `projects:` may be a `$ref`
 (see [References](#references)); km follows it after the expansion. The
 optional `projects:` maps an `https://` URL prefix to a local checkout of
 another credentials project, so a `$ref` can read that project's files
-(see [References](#references)); km expands its `$VAR` only when a
+(see [References](#references)); the checkout must hold `.km`. km expands its `$VAR` only when a
 reference uses the entry. Each
 target expands and follows its references on its own: a target that
 references an unset variable, or a `$ref` km cannot read, fails, naming
@@ -888,7 +906,9 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
   no key matches is an error that says to add a `projects:` entry. km
   expands `$VAR` in the directory when a reference uses the entry, so an
   unset variable fails only the references through that entry; a
-  relative directory resolves against the project directory. km reads
+  relative directory resolves against the project directory. A checkout
+  that exists and holds no `.km` is not a project: a reference into it
+  fails with an error that names the directory and `km init <dir>`. km reads
   the other project's `config.yaml` first and stops when its `schema:`
   is one km does not support. Each hop resolves against its own file and
   its own project's `projects:`, and each project opens once per run. km

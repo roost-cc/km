@@ -5,7 +5,8 @@ schema: 2
 
 # Optional: other credentials projects that a `$ref` may read. Each key is an
 # absolute `https://` URL prefix that ends in `/` (no query or fragment); each
-# value is the directory of a local, unlocked checkout of that project. A
+# value is the directory of a local, unlocked checkout of that project, which
+# must hold `.km` (`km init <dir>` marks it). A
 # `$ref` whose URL starts with a key reads the rest of the URL as a file of
 # that checkout, for example
 #   login: { $ref: "https://github.com/roost-cc/credentials/manifests/cloudflare-user.yaml#/login" }

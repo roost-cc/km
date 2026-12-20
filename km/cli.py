@@ -8,6 +8,7 @@ import sys
 from km import __version__
 from km.errors import describe_error
 from km.errors import report_error as _error
+from km.refs import CONFIG_FILENAME, MARKER
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -18,7 +19,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--config",
         default=None,
-        help=("path to config.yaml (default: walk up from cwd, fallback to <km install dir>/config.yaml)"),
+        help=(
+            f"path to the project's {CONFIG_FILENAME}; its directory must hold {MARKER}, and km does not "
+            "search (default: search for the project)"
+        ),
     )
     parser.add_argument(
         "-C",
@@ -27,8 +31,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="DIR",
         help=(
-            "credentials project directory to start from (walks up to config.yaml); "
-            "overrides $KM_PROJECT_DIR, which overrides the cwd"
+            f"directory to search from for the project: DIR or a directory above it holds {MARKER}, "
+            "or has one subdirectory that holds it; overrides $KM_PROJECT_DIR and the cwd"
         ),
     )
     parser.add_argument(

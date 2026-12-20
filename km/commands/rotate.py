@@ -18,7 +18,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--project",
         default=None,
-        help="project name (subdir of credentials_root); only used for batch mode (default: walk up from cwd)",
+        help="project name (subdir of credentials_root); only used for batch mode (default: the project that km finds)",
     )
     p.add_argument(
         "--env",
