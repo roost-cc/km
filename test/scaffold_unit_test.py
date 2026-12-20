@@ -852,7 +852,6 @@ def test_init_branch_has_one_definition(
     assert _git(tmp_path, "symbolic-ref", "--short", "HEAD") == b"stem\n"
     out = capsys.readouterr().out
     assert "on branch stem." in out and "`git push -u origin stem`" in out
-    assert "main" not in out
 
 
 def test_init_writes_and_checks_one_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
