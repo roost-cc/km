@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 TEST_DIR = Path(__file__).resolve().parent
+CHECKOUT = TEST_DIR.parent
 DOTENV_PATH = TEST_DIR / ".env"
 
 
@@ -124,11 +125,13 @@ def pytest_collection_modifyitems(config, items):
 def _isolate_project_location(monkeypatch, tmp_path):
     """Keep every test independent of the developer's $KM_PROJECT_DIR and -C/--dir, and stop the
     project search below the directory that holds the checkout and below the one that holds the
-    test's temporary directory, so no test finds a real project (F-230 D8)."""
+    test's temporary directory, so no test finds a real project (F-230 D8). Each test starts in
+    the checkout, whatever directory pytest runs from, so a search from the cwd stays inside it."""
     from km import location
 
     monkeypatch.delenv(location.ENV_VAR, raising=False)
-    monkeypatch.setenv(location.CEILING_VAR, os.pathsep.join([str(Path.cwd().parent), str(tmp_path.parent)]))
+    monkeypatch.setenv(location.CEILING_VAR, os.pathsep.join([str(CHECKOUT.parent), str(tmp_path.parent)]))
+    monkeypatch.chdir(CHECKOUT)
     location.set_cli_dir(None)
     yield
     location.set_cli_dir(None)

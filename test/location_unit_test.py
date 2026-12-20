@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -275,9 +277,30 @@ def test_the_suite_finds_nothing_from_a_temporary_directory(tmp_path, monkeypatc
 
 
 def test_the_suite_finds_nothing_from_the_checkout(capsys):
-    start = Path.cwd().resolve()
+    checkout = Path(__file__).resolve().parents[1]
+    assert Path.cwd().resolve() == checkout
     err = _fails(capsys)
-    assert f"neither {start} nor a directory above it up to {start} " in err
+    assert f"neither {checkout} nor a directory above it up to {checkout} " in err
+
+
+def test_the_suite_finds_nothing_when_pytest_runs_outside_the_checkout(tmp_path):
+    """Run pytest from a directory with a marked subdirectory: the test above still finds nothing."""
+    _project(tmp_path, "creds")
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "-q",
+            f"{__file__}::test_the_suite_finds_nothing_from_the_checkout",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
 
 
 def test_cli_parses_dir_option():
