@@ -7,19 +7,11 @@ import os
 from pathlib import Path
 
 import pytest
+from location_unit_test import _project
 
 from km import location, refs
 from km.cli import main
 from km.location import find_project
-
-
-def _project(root: Path, name: str, *, config: str | None = "schema: 2\n") -> Path:
-    d = root / name
-    d.mkdir(parents=True)
-    if config is not None:
-        (d / refs.CONFIG_FILENAME).write_text(config)
-    (d / refs.MARKER).touch()
-    return d.resolve()
 
 
 def _which(capsys, *argv: str) -> str:
@@ -58,7 +50,6 @@ def test_km_project_dir_prints_that_project(tmp_path, monkeypatch, capsys):
 
 def test_cwd_inside_the_project(tmp_path, monkeypatch, capsys):
     proj = _project(tmp_path, "p")
-    (proj / "manifests").mkdir()
     monkeypatch.chdir(proj / "manifests")
     assert _which(capsys) == f"{proj}\n"
 

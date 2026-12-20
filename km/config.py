@@ -86,6 +86,7 @@ part of that read (F-178 D10).
 from __future__ import annotations
 
 import importlib
+import stat
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -312,18 +313,31 @@ def _fail(path: Path, msg: str) -> None:
 
 
 def load(config_path: str | Path) -> LoadedConfig:
+    """The config file ``config_path``, read and checked. Each fault of the file exits 2 with a
+    message that names it: a file km cannot read or that is not a regular file (a FIFO would
+    block the read), text that is not UTF-8, YAML that does not parse or that refers to itself
+    without end, and every check of the sections below."""
     try:
         path = refs.resolve(Path(config_path))
+        if not stat.S_ISREG(path.stat().st_mode):
+            _fail(path, "not a regular file")
         # The loader reads and checks `schema:` and `projects:` first (F-180 D6.1).
-        loader = refs.Loader.open(path)
+        loader = refs.Loader.open(Path(config_path))
     except OSError as e:
         sys.stderr.write(f"Failed to read config from {config_path}: {describe_error(e)}\n")
         raise SystemExit(2) from e
-    except yaml.YAMLError as e:
+    except (yaml.YAMLError, UnicodeDecodeError) as e:
         sys.stderr.write(f"Failed to parse config {path}: {describe_error(e)}\n")
         raise SystemExit(2) from e
     except refs.RefError as e:
         _fail(path, e.message)
+    try:
+        return _load(path, loader)
+    except RecursionError:
+        _fail(path, "a YAML alias refers to the node that holds it, so the data has no end")
+
+
+def _load(path: Path, loader: refs.Loader) -> LoadedConfig:
     file = loader.file(path)
     raw = file.written() or {}
 

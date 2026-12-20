@@ -129,8 +129,16 @@ def _isolate_project_location(monkeypatch, tmp_path):
     the checkout, whatever directory pytest runs from, so a search from the cwd stays inside it."""
     from km import location
 
+    ceilings = [str(CHECKOUT.parent), str(tmp_path.parent)]
+    split = [c for c in ceilings if os.pathsep in c]
+    if split:  # the list would split it in two, and the search would move up past it
+        pytest.fail(
+            f"{location.CEILING_VAR} cannot hold {', '.join(split)}: the path holds {os.pathsep!r}, which "
+            "separates its entries; run pytest from a checkout, and with a --basetemp, whose path does not",
+            pytrace=False,
+        )
     monkeypatch.delenv(location.ENV_VAR, raising=False)
-    monkeypatch.setenv(location.CEILING_VAR, os.pathsep.join([str(CHECKOUT.parent), str(tmp_path.parent)]))
+    monkeypatch.setenv(location.CEILING_VAR, os.pathsep.join(ceilings))
     monkeypatch.chdir(CHECKOUT)
     location.set_cli_dir(None)
     yield

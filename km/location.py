@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from km import refs
+from km.errors import describe_error
 
 ENV_VAR = "KM_PROJECT_DIR"
 CEILING_VAR = "KM_CEILING_DIRECTORIES"
@@ -37,9 +38,10 @@ _cli_dir: str | None = None
 
 
 def set_cli_dir(path: str | None) -> None:
-    """Record ``-C/--dir`` from the command line (``None`` clears it)."""
+    """Record ``-C/--dir`` from the command line (``None`` clears it; an empty value stays, and
+    :func:`find_project` refuses it)."""
     global _cli_dir
-    _cli_dir = path or None
+    _cli_dir = path
 
 
 @dataclass(frozen=True)
@@ -53,15 +55,22 @@ class Found:
 
 def find_project(config: str | None = None) -> Found:
     """The project of this run, by the rules of F-230 D3 (see the module docstring). ``config``
-    is ``--config``. Each failure writes one line to stderr and exits 2."""
-    if config:
+    is ``--config``. Each failure writes one line to stderr and exits 2. An option that is given
+    selects the project or fails; only a ``KM_PROJECT_DIR`` that km cannot use falls through."""
+    if config is not None:
+        if not config:
+            _fail("--config: an empty value; name the project's config file")
         try:
             path = refs.resolve(Path(config))
         except OSError:  # a symlink loop: the config load names it; the directory is still real
             path = Path(config).absolute()
             with contextlib.suppress(OSError):  # a loop in the directory: not a project
                 path = refs.resolve(path.parent) / path.name
-        if path.is_dir():
+        try:
+            is_dir = path.is_dir()
+        except OSError as err:  # for example a name too long
+            _fail(f"--config {path}: {describe_error(err)}")
+        if is_dir:
             _fail(
                 f"--config {path}: a directory; --config names the config file "
                 f"(for example {path / refs.CONFIG_FILENAME}), and -C {path} searches from it"
@@ -72,11 +81,11 @@ def find_project(config: str | None = None) -> Found:
                 f'(run "km init {path.parent}" to mark an existing project)'
             )
         return Found(path.parent, path, False)
-    if _cli_dir:
-        return _search(_checked(Path(_cli_dir).expanduser(), "--dir"))
-    env = os.environ.get(ENV_VAR, "").strip()
-    if env and refs.is_project(Path(env).expanduser()):
-        return _found(refs.resolve(Path(env).expanduser()), False)
+    if _cli_dir is not None:
+        return _search(_checked(_cli_dir, "--dir"))
+    env = _real(os.environ.get(ENV_VAR, "").strip())
+    if env is not None and refs.is_project(env):
+        return _found(env, False)
     return _search(Path.cwd())
 
 
@@ -129,19 +138,14 @@ def _search(start: Path) -> Found:
 
 def _marked_children(directory: Path) -> list[Path]:
     """The real paths of the subdirectories of ``directory``, one level down and with no hidden
-    name, that hold the marker, sorted. A directory that km cannot list has none."""
+    name, that hold the marker, sorted. Each is resolved before its marker is checked, so the
+    path that km checks is the path that it returns. A directory that km cannot list has none."""
     try:
         children = list(directory.iterdir())
     except OSError:
         return []
-    found: set[Path] = set()
-    for child in children:
-        if not child.name.startswith(".") and refs.is_project(child):
-            try:
-                found.add(refs.resolve(child))
-            except OSError:
-                continue
-    return sorted(found)
+    real = (_real(str(child)) for child in children if not child.name.startswith("."))
+    return sorted({child for child in real if child is not None and refs.is_project(child)})
 
 
 def _found(directory: Path, searched: bool) -> Found:
@@ -153,7 +157,19 @@ def _fail(message: str) -> NoReturn:
     raise SystemExit(2)
 
 
-def _checked(path: Path, source: str) -> Path:
-    if not path.is_dir():
-        _fail(f"{source}={path}: not a directory")
+def _real(value: str) -> Path | None:
+    """The real path of the directory ``value`` (``~`` expanded), or None if it is empty, not a
+    directory, or a path that km cannot expand or read."""
+    try:
+        path = refs.resolve(Path(value).expanduser()) if value else None
+        return path if path is not None and path.is_dir() else None
+    except (OSError, RuntimeError):  # RuntimeError: ``~user`` of an unknown user
+        return None
+
+
+def _checked(value: str, source: str) -> Path:
+    """The real path of the directory that the option ``source`` names, or exit 2."""
+    path = _real(value)
+    if path is None:
+        _fail(f"{source}={value}: not a directory" if value else f"{source}: an empty value; name a directory")
     return path

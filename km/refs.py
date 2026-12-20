@@ -359,8 +359,17 @@ class Loader:
         else, and checks both (F-180 D6.1, D6.2). Raises :class:`RefError`
         for a file that is not a mapping, an unsupported schema or a wrong
         ``projects:``; the file's own load errors propagate as in
-        :meth:`File.written`."""
-        config = resolve(config)
+        :meth:`File.written`. A ``config`` that is a symlink to a file
+        in another directory is a :class:`RefError`: the project is the
+        directory that holds the marker, so its config file stays in it
+        (F-230 D1, D9)."""
+        real = resolve(config)
+        if real.parent != resolve(Path(config).parent):
+            raise RefError(
+                f"`{config}` is a link to `{real}`, a file in another directory; the config file "
+                f"of a project is in the directory that holds {MARKER}"
+            )
+        config = real
         loader = cls(config.parent, url=url)
         file = loader.file(config)
         data = file.written()
