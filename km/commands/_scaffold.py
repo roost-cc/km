@@ -414,8 +414,7 @@ def _check_repo(root: Path, env: dict[str, str], first: str, attributes: str, pa
     if git("cat-file", "blob", "HEAD:.gitattributes") != attributes.encode():
         raise _StepError("the committed .gitattributes is not the one km wrote")
     encrypted = [refs.CONFIG_FILENAME, f"{DEFAULT_DIRECTORIES['manifests']}/.gitkeep"]
-    out = names(git("check-attr", "-z", "filter", "--", *paths))
-    for path, value in zip(out[0::3], out[2::3], strict=True):
+    for path, value in _filters(git("check-attr", "-z", "filter", "--", *paths), paths).items():
         wanted = "git-crypt" if path in encrypted else "unspecified"
         if value != wanted:
             raise _StepError(f"git's filter for {path} is `{value}`, not `{wanted}`")
@@ -425,6 +424,27 @@ def _check_repo(root: Path, env: dict[str, str], first: str, attributes: str, pa
     status = names(git("status", "--porcelain", "-z"))
     if status:
         raise _StepError(f"git status is not clean after the commits: {', '.join(status)}")
+
+
+def _filters(out: bytes, paths: list[str]) -> dict[str, str]:
+    """The ``filter`` value of each of ``paths`` from the output of
+    ``git check-attr -z filter -- <paths>``: one ``<path> NUL filter NUL
+    <value> NUL`` record for each path, in order (a value can be empty).
+    Raises :class:`_StepError` for output of another shape."""
+    fields = [os.fsdecode(field) for field in out.split(b"\0")]
+    records = [fields[i : i + 3] for i in range(0, len(fields) - 1, 3)]
+    if len(fields) != 3 * len(paths) + 1 or fields[-1] or [r[:2] for r in records] != [[p, "filter"] for p in paths]:
+        raise _StepError("`git check-attr` printed output that km cannot read")
+    return {path: value for path, _, value in records}
+
+
+def _commit_id(out: bytes) -> str:
+    """The commit id that ``git rev-parse`` printed. Raises
+    :class:`_StepError` if ``out`` is not one SHA-1 or SHA-256 id."""
+    text = out.removesuffix(b"\n")
+    if len(text) not in (40, 64) or text.strip(b"0123456789abcdef"):
+        raise _StepError("`git rev-parse HEAD` printed no commit id")
+    return text.decode()
 
 
 def init(args: argparse.Namespace) -> int:
@@ -506,12 +526,12 @@ def init(args: argparse.Namespace) -> int:
         _run(["git-crypt", "init"], cwd=root, env=env)
         _run(["git", "add", "--force", "--", *paths], cwd=root, env=env)
         _run(["git", "commit", "--quiet", "-m", "km init"], cwd=root, env=env)
-        first = _run(["git", "rev-parse", "HEAD"], cwd=root, env=env).strip()
+        first = _commit_id(_run(["git", "rev-parse", "HEAD"], cwd=root, env=env))
         if args.gpg:
             made.mkdir(root / ".git-crypt", tree=True)
         for gpg_id in args.gpg:
             _run(["git-crypt", "add-gpg-user", "--", gpg_id], cwd=root, env=env)
-        _check_repo(root, env, first.decode(), attributes, paths)
+        _check_repo(root, env, first, attributes, paths)
         # Inside the `try`: an interrupt while km prints is an interrupt of
         # `km init` too.
         _say(sys.stdout, _next_steps(root, bool(args.gpg), readme))

@@ -884,6 +884,54 @@ def test_init_checks_what_git_committed(
     assert (_listing(root) if root.exists() else []) == kept.get(case, [])
 
 
+@pytest.mark.parametrize(
+    ("case", "detail"),
+    [
+        ("check-attr-short", "`git check-attr` printed output that km cannot read"),
+        ("check-attr-empty", "`git check-attr` printed output that km cannot read"),
+        ("check-attr-empty-value", "git's filter for config.yaml is ``, not `git-crypt`"),
+        ("rev-parse-not-utf8", "`git rev-parse HEAD` printed no commit id"),
+    ],
+)
+def test_init_refuses_git_output_it_cannot_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_config: Path,
+    case: str,
+    detail: str,
+) -> None:
+    """Output of `git check-attr` or `git rev-parse HEAD` of a shape that
+    km does not expect (a record cut short, no record, a value that is
+    empty, bytes that are no commit id) fails `km init` with one error
+    line and cleanup, not a traceback or a success."""
+    root = tmp_path / "d"
+    if case == "check-attr-empty-value":
+        template = tmp_path / "template"
+        (template / "info").mkdir(parents=True)
+        (template / "info" / "attributes").write_text("config.yaml filter=\n")
+        git_config.write_text(git_config.read_text() + f"[init]\n\ttemplateDir = {template}\n")
+    fake = {
+        "check-attr-short": ("git check-attr", b"config.yaml\0filter\0"),
+        "check-attr-empty": ("git check-attr", b""),
+        "rev-parse-not-utf8": ("git rev-parse HEAD", b"\xff\n"),
+    }
+    run = _scaffold._run
+
+    def faking(argv: list[str], **k) -> bytes:
+        out = run(argv, **k)
+        if case in fake and " ".join(argv).startswith(fake[case][0]):
+            return fake[case][1]
+        return out
+
+    with monkeypatch.context() as m:
+        m.setattr(_scaffold, "_run", faking)
+        assert main(["init", str(root)]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and detail in err and "removed what it made" in err, err
+    assert not root.exists()
+
+
 @pytest.mark.parametrize("tool", ["git", "git-crypt"])
 def test_init_missing_tool_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tool: str
