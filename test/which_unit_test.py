@@ -81,6 +81,22 @@ def test_a_relative_dir_prints_an_absolute_path(tmp_path, monkeypatch, capsys):
     assert Path(out.rstrip("\n")).is_absolute() and out == f"{proj}\n"
 
 
+@pytest.mark.parametrize("config", ["{t}/link/loop", "link/loop", "m/../m/loop", "{t}/m/loop"])
+def test_config_symlink_loop_prints_the_real_directory(tmp_path, monkeypatch, capsys, config):
+    """A `--config` that loops: `km which` still prints the real path of its directory (R1-9)."""
+    proj = _project(tmp_path, "m", config=None)
+    (proj / "loop").symlink_to(proj / "loop")
+    (tmp_path / "link").symlink_to(proj)
+    monkeypatch.chdir(tmp_path)
+    assert _which(capsys, "--config", config.format(t=tmp_path)) == f"{proj}\n"
+
+
+def test_config_in_a_looping_directory_is_not_a_project(tmp_path, monkeypatch, capsys):
+    (tmp_path / "d").symlink_to(tmp_path / "d")
+    monkeypatch.chdir(tmp_path)
+    assert "is not a km project" in _which_fails(capsys, "--config", "d/config.yaml")
+
+
 @pytest.mark.parametrize("config", [None, "schema: [\n", "schema: 99\n"])
 def test_which_does_not_read_config_yaml(tmp_path, monkeypatch, capsys, config):
     proj = _project(tmp_path, "p", config=config)

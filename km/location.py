@@ -21,6 +21,7 @@ paths, separated by ``os.pathsep``, as git reads ``GIT_CEILING_DIRECTORIES``).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 from dataclasses import dataclass
@@ -56,8 +57,10 @@ def find_project(config: str | None = None) -> Found:
     if config:
         try:
             path = refs.resolve(Path(config))
-        except OSError:  # a symlink loop: the config load names it
+        except OSError:  # a symlink loop: the config load names it; the directory is still real
             path = Path(config).absolute()
+            with contextlib.suppress(OSError):  # a loop in the directory: not a project
+                path = refs.resolve(path.parent) / path.name
         if path.is_dir():
             _fail(
                 f"--config {path}: a directory; --config names the config file "
