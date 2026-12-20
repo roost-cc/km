@@ -374,7 +374,7 @@ def _fail_run(monkeypatch: pytest.MonkeyPatch, command: str, exc: BaseException 
 
     def failing(argv: list[str], **k) -> bytes:
         if " ".join(argv).startswith(command):
-            if command == "git cat-file":
+            if command.startswith("git cat-file"):
                 return b"plain"
             raise exc or _scaffold._StepError(f"`{command}` failed: boom")
         return run(argv, **k)
@@ -398,7 +398,8 @@ _LINKED = [".gitattributes", *_GITKEEPS_IN_ORDER, "config.yaml"]
         "git-crypt init",
         "git add",
         "git commit",
-        "git cat-file",
+        "git cat-file blob HEAD:config.yaml",
+        "git cat-file blob HEAD:manifests/.gitkeep",
     ],
 )
 def test_init_step_failure_can_retry(
@@ -436,7 +437,10 @@ def test_init_step_failure_can_retry(
             detail = {
                 "git var GIT_AUTHOR_IDENT": "git has no identity",
                 "git var GIT_COMMITTER_IDENT": "git has no identity",
-                "git cat-file": "the committed .gitattributes is not the one km wrote",
+                "git cat-file blob HEAD:config.yaml": "the committed config.yaml is not git-crypt ciphertext",
+                "git cat-file blob HEAD:manifests/.gitkeep": (
+                    "the committed manifests/.gitkeep is not git-crypt ciphertext"
+                ),
             }.get(fail, f"`{fail}` failed: boom")
         else:
             m.setattr(os, "mkdir", failing_mkdir)
@@ -1124,7 +1128,9 @@ def test_init_without_identity_cleans_up(
         monkeypatch.setenv("GIT_AUTHOR_EMAIL", "author@example.com")
     assert main(["init", str(tmp_path / "a" / "b")]) == 1
     err = capsys.readouterr().err
-    assert _scaffold._NO_IDENTITY in err and "Please tell me who you are" not in err, err
+    assert "git has no identity for a commit" in err and "Please tell me who you are" not in err, err
+    assert "`git config --global user.name <name>`" in err, err
+    assert "`git config --global user.email <email>`" in err, err
     assert list(tmp_path.iterdir()) == []
 
 
@@ -1133,11 +1139,23 @@ def test_init_ignores_git_dir_of_another_repo(tmp_path: Path, monkeypatch: pytes
     _git(tmp_path, "init", "--quiet", str(other))
     _git(other, "commit", "--quiet", "--allow-empty", "-m", "one")
     config = (other / ".git" / "config").read_text()
-    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    index = (other / ".git" / "index").read_bytes()
+    # git's repo variables, each naming a part of the other repo.
+    variables = {
+        "GIT_DIR": other / ".git",
+        "GIT_WORK_TREE": other,
+        "GIT_INDEX_FILE": other / ".git" / "index",
+        "GIT_OBJECT_DIRECTORY": other / ".git" / "objects",
+        "GIT_COMMON_DIR": other / ".git",
+    }
+    for name, path in variables.items():
+        monkeypatch.setenv(name, str(path))
     assert main(["init", str(tmp_path / "new")]) == 0
     assert (tmp_path / "new" / ".git").is_dir()
+    assert _lines(_git(tmp_path / "new", "log", "--format=%s")) == ["km init"]
     assert _git(other, "rev-list", "--count", "HEAD") == b"1\n"
     assert (other / ".git" / "config").read_text() == config
+    assert (other / ".git" / "index").read_bytes() == index
 
 
 def test_init_gpg_adds_each_user(tmp_path: Path, gpg_key: Callable[[str], str]) -> None:
@@ -1150,12 +1168,25 @@ def test_init_gpg_adds_each_user(tmp_path: Path, gpg_key: Callable[[str], str]) 
 
 
 @pytest.mark.parametrize("second", ["fingerprint", "email"])
-def test_init_gpg_same_key_twice_adds_it_once(tmp_path: Path, gpg_key: Callable[[str], str], second: str) -> None:
+def test_init_gpg_same_key_twice_adds_it_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gpg_key: Callable[[str], str], second: str
+) -> None:
     """Two ids that name one key (the same id twice, or its fingerprint and
-    its email) give the repo that key once: one collaborator commit."""
+    its email) give the repo that key once: km runs `add-gpg-user` for each
+    id, and git-crypt makes one collaborator commit."""
     key = gpg_key("alice")
     other = key if second == "fingerprint" else "alice@example.com"
+    run = _scaffold._run
+    added: list[list[str]] = []
+
+    def recording(argv: list[str], **k) -> bytes:
+        if argv[:2] == ["git-crypt", "add-gpg-user"]:
+            added.append(argv[2:])
+        return run(argv, **k)
+
+    monkeypatch.setattr(_scaffold, "_run", recording)
     assert main(["init", str(tmp_path), "--gpg", key, "--gpg", other]) == 0
+    assert added == [["--", key], ["--", other]]
     assert _lines(_git(tmp_path, "log", "--format=%s")) == ["Add 1 git-crypt collaborator", "km init"]
     assert _git(tmp_path, "status", "--short") == b""
 
