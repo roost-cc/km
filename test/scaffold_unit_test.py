@@ -350,7 +350,10 @@ def test_init_keeps_a_file_it_did_not_write(
 
     monkeypatch.setattr(os, "link", config_arrives)
     assert main(["init", str(tmp_path)]) == 1
-    assert "is not empty" in capsys.readouterr().err
+    assert (
+        capsys.readouterr().err == f"error: {tmp_path} has config.yaml and no .km now: it changed while km init ran; "
+        "run km init again to mark it\n"
+    )
     assert _listing(tmp_path) == ["config.yaml"]
     assert (tmp_path / "config.yaml").read_text() == "schema: 2\n"
 
@@ -763,8 +766,8 @@ def test_init_two_runs_on_one_directory(
 ) -> None:
     """Two `km init` runs on one missing `DIR`. Run B starts and finishes
     while run A waits after its checks, or after A made `DIR` and before
-    it makes `.git`. B succeeds; A fails as not empty, and removes nothing
-    that B needs."""
+    it makes `.git`. B succeeds; A finds B's project, says that `.km` is
+    present and exits 0, and removes nothing that B needs."""
     root = tmp_path / "d"
     results: dict[str, int] = {}
 
@@ -790,8 +793,9 @@ def test_init_two_runs_on_one_directory(
         m.setattr(_scaffold, "_git_env", env_then_b)
         m.setattr(os, "mkdir", mkdir_then_b)
         results["a"] = main(["init", str(root)])
-    assert results == {"a": 1, "b": 0}
-    assert "is not empty" in capsys.readouterr().err
+    assert results == {"a": 0, "b": 0}
+    out, err = capsys.readouterr()
+    assert out.endswith(f".km already present in {root}\n") and err == "", (out, err)
     assert _git(root, "status", "--short") == b""
     assert sorted(_lines(_git(root, "ls-files"))) == sorted([".gitattributes", "config.yaml", refs.MARKER, *_GITKEEPS])
     _git(root, "fsck", "--strict")
@@ -1759,6 +1763,30 @@ def test_init_refuses_a_marker_that_is_not_a_regular_file(
     err = capsys.readouterr().err
     assert f"{marker} exists and is not a regular file" in err, err
     assert (_listing(root), repo != "none" and _repo_state(root)) == before
+
+
+@pytest.mark.parametrize("repo", ["commit", "none"])
+def test_init_mark_reports_a_marker_that_appeared_after_its_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], repo: str
+) -> None:
+    """Another writer puts `.km`, a regular file, in `DIR` after `km init`
+    checked it: `km init` reports the project as marked, exits 0, and
+    keeps the other writer's file."""
+    root = _unmarked(tmp_path / "creds", repo=repo)
+    marker = root / refs.MARKER
+    is_project = refs.is_project
+
+    def then_marked(directory: Path) -> bool:
+        result = is_project(directory)
+        if not marker.exists():
+            marker.write_text("theirs")
+        return result
+
+    with monkeypatch.context() as m:
+        m.setattr(refs, "is_project", then_marked)
+        assert main(["init", str(root)]) == 0
+    assert capsys.readouterr() == (f".km already present in {root}\n", "")
+    assert marker.read_text() == "theirs"
 
 
 def test_new_login(project: Path) -> None:

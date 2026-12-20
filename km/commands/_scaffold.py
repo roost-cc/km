@@ -539,14 +539,10 @@ def init(args: argparse.Namespace) -> int:
     if refs.is_project(root):
         _say(sys.stdout, f"{refs.MARKER} already present in {root}\n")
         return 0
-    not_empty = (
-        f"{root} is not empty and has no {refs.CONFIG_FILENAME}; km init writes a new project in a "
-        f"missing or empty directory, and marks a project that has {refs.CONFIG_FILENAME}"
-    )
     try:
         existing = (root / refs.CONFIG_FILENAME).is_file()
         if not existing and root.exists() and any(root.iterdir()):
-            return _error(not_empty)
+            return _error(_not_empty(root))
     except OSError as err:
         return _error(f"cannot read {root}: {describe_error(err)}")
     if existing:
@@ -617,20 +613,33 @@ def init(args: argparse.Namespace) -> int:
         return 0
     except BaseException as err:
         with _held_interrupt():
-            status = _undo(made, err, f"cannot write a project in {root}", not_empty)
+            status = _undo(made, err, f"cannot write a project in {root}", root)
             if status is not None:
                 return status
         raise
 
 
-def _undo(made: _Made, err: BaseException, failed: str, exists: str) -> int | None:
-    """After ``err`` stopped ``km init``: remove what it made
-    (:meth:`_Made.undo`) and report one error line. ``exists`` is the
-    message for a :class:`FileExistsError`; ``failed`` begins the message
+def _not_empty(root: Path) -> str:
+    return (
+        f"{root} is not empty and has no {refs.CONFIG_FILENAME}; km init writes a new project in a "
+        f"missing or empty directory, and marks a project that has {refs.CONFIG_FILENAME}"
+    )
+
+
+def _undo(made: _Made, err: BaseException, failed: str, root: Path) -> int | None:
+    """After ``err`` stopped ``km init`` on ``root``: remove what it made
+    (:meth:`_Made.undo`) and report one line. A :class:`FileExistsError`
+    means that another run, or the user, wrote in ``root`` after km's
+    checks: km reports what ``root`` holds now, and if it is a project,
+    says so and exits 0 (F-230 D4, state 1). ``failed`` begins the message
     for another :class:`OSError` or a :class:`_StepError`. Returns the exit
     status, or None for another error, such as an interrupt, which the
     caller raises again."""
     left = made.undo()
+    if isinstance(err, FileExistsError) and refs.is_project(root):
+        # What km could not remove is in the project that the other writer made.
+        _say(sys.stdout, f"{refs.MARKER} already present in {root}\n")
+        return 0
     if left:
         undone = f"km init could not remove {', '.join(left)}"
     elif getattr(err, "__notes__", None):
@@ -640,6 +649,16 @@ def _undo(made: _Made, err: BaseException, failed: str, exists: str) -> int | No
     else:
         undone = "km init removed what it made"
     if isinstance(err, FileExistsError):
+        marker = root / refs.MARKER
+        if os.path.lexists(marker):
+            exists = f"{marker} exists and is not a regular file"
+        elif (root / refs.CONFIG_FILENAME).is_file():
+            exists = (
+                f"{root} has {refs.CONFIG_FILENAME} and no {refs.MARKER} now: it changed while km init ran; "
+                f"run km init again to mark it"
+            )
+        else:
+            exists = _not_empty(root)
         return _error(f"{exists}; {undone}" if left else exists)
     if isinstance(err, _StepError | OSError):
         detail = err.detail if isinstance(err, _StepError) else describe_error(err)
@@ -744,9 +763,7 @@ def _mark(root: Path) -> int:
                 # no commit yet. A failure here leaves the marker staged.
                 with contextlib.suppress(_StepError):
                     _run(["git", "reset", "--quiet", "--", refs.MARKER], cwd=root, env=env)
-            status = _undo(
-                made, err, f"cannot mark the project in {root}", f"{marker} exists and is not a regular file"
-            )
+            status = _undo(made, err, f"cannot mark the project in {root}", root)
             if status is not None:
                 return status
         raise
