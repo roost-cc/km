@@ -74,6 +74,9 @@ def run(args: argparse.Namespace) -> int:
     if args.execute:
         confirm_write(located, f"infisical {args.infisical_command}", args.yes)
     cfg = load_config(located.config)
+    # Each nested `km publish`, dry run or not, uses this project: a search
+    # now could find another one, which nobody confirmed.
+    args = argparse.Namespace(**{**vars(args), "config": str(cfg.path)})
     project = load_project(cfg.project_dir)
     loaded = build_destinations(cfg, project, args.target)
     try:

@@ -3,26 +3,22 @@
 from __future__ import annotations
 
 import io
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from infisical_rotate_unit_test import rig  # noqa: F401  (a fixture)
-from publishers_unit_test import (
-    G_MANIFEST,
-    G_SECTIONS,
-    _FakePublisher,
-    _make_project,
-    _patch_destinations,
-    _write_manifest,
-)
+from _fake_infisical import FakeAdmin, recorded
+from _mappings import write_mapping
+from infisical_rotate_unit_test import _config as instance_config
+from infisical_rotate_unit_test import instance_project
+from publishers_unit_test import G_MANIFEST, _make_project, _write_manifest
 from scaffold_unit_test import git_config  # noqa: F401  (an autouse fixture: km init runs git)
 
 from km import location, refs
 from km.cli import build_parser, main
-from km.commands import _publish
 from km.location import Found, confirm_write
 
 QUESTION = "km {command} writes to the project {dir}, which km found by its search. Continue? [y/N] "
@@ -218,65 +214,104 @@ def test_rotate_dry_run_does_not_ask(creds, monkeypatch, capsys):
     assert "Continue?" not in capsys.readouterr().err
 
 
+_RENDERED = """      - publisher: template_file
+        mapping: mappings/template_file.yaml
+        envs: [dev]
+        root: ./out
+"""
+
+
 @pytest.fixture
-def published(tmp_path: Path, monkeypatch) -> tuple[Path, _FakePublisher]:
-    """The project of `publishers_unit_test` at ``tmp_path/proj``, its target ``t`` a fake
-    publisher, and the cwd ``tmp_path/app``."""
-    fake = _FakePublisher()
-    _patch_destinations(monkeypatch, _publish, fake)
-    proj = _make_project(tmp_path)
-    _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
+def published(tmp_path: Path, monkeypatch) -> Path:
+    """The project of `publishers_unit_test` at ``tmp_path/proj``, its target ``t`` one
+    ``template_file`` destination that renders the manifest ``g`` into ``out/g.dev.env``, and the
+    cwd ``tmp_path/app``."""
+    proj = _make_project(
+        tmp_path, "environments: [dev, test]\ntargets:\n  t:\n    manifests: [g]\n    destinations:\n" + _RENDERED
+    )
+    (proj / "templates").mkdir()
+    (proj / "templates" / "g.tmpl").write_text("CLIENT_ID=${client_id}\n")
+    spec = {"template": "g.tmpl", "output": "g.{env}.env", "envs": {"dev": {"client_id": "client_id"}}}
+    _write_manifest(proj, "g.yaml", G_MANIFEST, {"template_file": [spec]})
     (tmp_path / "app").mkdir()
     monkeypatch.chdir(tmp_path / "app")
-    return proj.resolve(), fake
+    return proj.resolve()
 
 
 def test_publish_execute_stops_without_a_terminal(published, monkeypatch, capsys):
-    proj, fake = published
-    _stops_without_a_terminal(monkeypatch, capsys, proj, ["publish", "t", "dev", "--all", "--execute"])
-    assert fake.calls == []
+    _stops_without_a_terminal(monkeypatch, capsys, published, ["publish", "t", "dev", "--all", "--execute"])
+    assert not (published / "out").exists()
 
 
 def test_publish_execute_with_yes_writes(published, monkeypatch):
-    _proj, fake = published
     _stdin(monkeypatch, tty=False)
     assert main(["publish", "t", "dev", "--all", "--execute", "-y"]) == 0
-    assert fake.store == {("dev", "/oauth/g/client_id"): "CID"}
+    assert (published / "out" / "g.dev.env").read_text() == "CLIENT_ID=CID\n"
 
 
 def test_publish_dry_run_does_not_ask(published, monkeypatch, capsys):
-    _proj, fake = published
     _stdin(monkeypatch, tty=False)
     assert main(["publish", "t", "dev", "--all"]) == 0
     assert "Continue?" not in capsys.readouterr().err
-    assert fake.store == {}
+    assert not (published / "out").exists()
 
 
 @pytest.fixture
-def beside_rig(rig, monkeypatch):  # noqa: F811
-    """The `infisical_rotate_unit_test` rig, with the cwd ``app`` beside its project."""
-    proj, admin, recorder = rig
-    (proj.parent / "app").mkdir()
-    monkeypatch.chdir(proj.parent / "app")
-    return proj.resolve(), admin, recorder
+def beside_rig(tmp_path: Path, monkeypatch) -> tuple[Path, FakeAdmin]:
+    """A project whose target ``t`` has an infisical destination over a fake instance and a
+    ``template_file`` destination that renders the instance's keys into ``out/``; the fake instance
+    restarts on the rendered keys when km waits for it, as ``apply`` would restart Infisical. The
+    cwd is ``app``, beside the project. ``km publish`` runs for real."""
+    proj, admin = instance_project(tmp_path, monkeypatch, instance_config() + _RENDERED)
+    (proj / "templates").mkdir()
+    (proj / "templates" / "keys.tmpl").write_text("ENCRYPTION_KEY=${key}\nAUTH_SECRET=${secret}\n")
+    (proj / "templates" / "services.tmpl").write_text("TOKEN=${token}\n")
+    keys = {"encryption_key": "key", "auth_secret": "secret"}
+    write_mapping(
+        proj,
+        "infisical/t",
+        {
+            "template_file": [
+                {"template": "keys.tmpl", "output": "keys.{env}.env", "envs": {"dev": keys}},
+                {
+                    "template": "services.tmpl",
+                    "output": "services.{env}.env",
+                    "envs": {"dev": {"services_token": "token"}},
+                },
+            ]
+        },
+    )
+
+    def restart(_timeout_s: float) -> None:
+        rendered = dict(line.split("=", 1) for line in (proj / "out" / "keys.dev.env").read_text().splitlines())
+        admin.restart(encryption_key=rendered["ENCRYPTION_KEY"], auth_secret=rendered["AUTH_SECRET"])
+
+    admin.wait_ready = restart  # type: ignore[method-assign]
+    (tmp_path / "app").mkdir()
+    monkeypatch.chdir(tmp_path / "app")
+    return proj.resolve(), admin
 
 
 @pytest.mark.parametrize("command", ["rotate-encryption-key", "rotate-auth-secret"])
 def test_infisical_execute_stops_without_a_terminal(beside_rig, monkeypatch, capsys, command):
-    proj, admin, recorder = beside_rig
+    proj, admin = beside_rig
     before = {p: p.read_bytes() for p in (proj / "manifests").rglob("*") if p.is_file()}
     err = _stops_without_a_terminal(monkeypatch, capsys, proj, ["infisical", command, "t", "--execute"])
     assert f"km infisical {command} writes" in err
-    assert (admin.calls, recorder.calls) == ([], [])
+    assert admin.calls == []
     assert {p: p.read_bytes() for p in (proj / "manifests").rglob("*") if p.is_file()} == before
+    assert not (proj / "out").exists()
 
 
 @pytest.mark.parametrize("command", ["rotate-encryption-key", "rotate-auth-secret"])
 def test_infisical_execute_with_yes_rotates(beside_rig, monkeypatch, capsys, command):
-    _proj, _admin, recorder = beside_rig
+    proj, _admin = beside_rig
     _stdin(monkeypatch, tty=False)
     assert main(["infisical", command, "t", "--execute", "-y"]) == 0, capsys.readouterr().err
-    assert any(execute for _slot, execute in recorder.calls)
+    secrets = recorded(proj / "manifests" / "infisical" / "t.yaml")
+    rendered = (proj / "out" / "keys.dev.env").read_text()
+    assert f"ENCRYPTION_KEY={secrets['encryption_key']}\nAUTH_SECRET={secrets['auth_secret']}\n" == rendered
+    assert (secrets["encryption_key"], secrets["auth_secret"]) != ("key-0", "secret-0")
 
 
 @pytest.mark.parametrize("command", ["rotate-encryption-key", "rotate-auth-secret"])
@@ -284,6 +319,29 @@ def test_infisical_dry_run_does_not_ask(beside_rig, monkeypatch, capsys, command
     _stdin(monkeypatch, tty=False)
     assert main(["infisical", command, "t"]) == 0
     assert "Continue?" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["rotate-encryption-key", "rotate-auth-secret"])
+def test_infisical_publishes_only_to_the_project_it_asked_about(beside_rig, monkeypatch, capsys, command):
+    """The user confirms the project beside the cwd. Then, before the first nested ``km publish``
+    (also a dry run), a nearer marked project with the same target appears below the cwd. Every
+    nested publish still goes to the confirmed project, and none to the new one, which nobody
+    confirmed."""
+    proj, admin = beside_rig
+    nearer = Path.cwd() / "b"
+    session = admin.session
+
+    def then_a_nearer_project(token):
+        if not nearer.exists():
+            shutil.copytree(proj, nearer)
+        return session(token)
+
+    admin.session = then_a_nearer_project  # type: ignore[method-assign]
+    _stdin(monkeypatch, tty=True, line="y\n")
+    assert main(["infisical", command, "t", "--execute"]) == 0, capsys.readouterr().err
+    assert nearer.is_dir() and not (nearer / "out").exists()
+    secrets = recorded(proj / "manifests" / "infisical" / "t.yaml")
+    assert f"AUTH_SECRET={secrets['auth_secret']}\n" in (proj / "out" / "keys.dev.env").read_text()
 
 
 # --- no question when the project was not found by a listing ---
@@ -320,16 +378,15 @@ def test_new_and_rotate_do_not_ask_when_the_project_is_named(creds, monkeypatch,
 
 @pytest.mark.parametrize("name", NAMED, ids=lambda f: f.__name__.lstrip("_"))
 def test_publish_does_not_ask_when_the_project_is_named(published, monkeypatch, name: Callable):
-    proj, fake = published
     _stdin(monkeypatch, tty=False)
-    assert main([*name(proj, monkeypatch), "publish", "t", "dev", "--all", "--execute"]) == 0
-    assert fake.store == {("dev", "/oauth/g/client_id"): "CID"}
+    assert main([*name(published, monkeypatch), "publish", "t", "dev", "--all", "--execute"]) == 0
+    assert (published / "out" / "g.dev.env").read_text() == "CLIENT_ID=CID\n"
 
 
 @pytest.mark.parametrize("command", ["rotate-encryption-key", "rotate-auth-secret"])
 @pytest.mark.parametrize("name", NAMED, ids=lambda f: f.__name__.lstrip("_"))
 def test_infisical_does_not_ask_when_the_project_is_named(beside_rig, monkeypatch, capsys, name, command):
-    proj, _admin, _recorder = beside_rig
+    proj, _admin = beside_rig
     _stdin(monkeypatch, tty=False)
     assert main([*name(proj, monkeypatch), "infisical", command, "t", "--execute"]) == 0, capsys.readouterr().err
 
@@ -377,20 +434,25 @@ def test_help_describes_the_question_yes_and_no_terminal(path, capsys):
     assert "no terminal on stdin it writes nothing and exits 2" in out
 
 
-def test_only_the_five_write_entry_points_call_confirm_write():
-    km = Path(__file__).resolve().parent.parent / "km"
-    calls = {
-        str(p.relative_to(km)): p.read_text().count("confirm_write(")
-        for p in km.rglob("*.py")
-        if "confirm_write(" in p.read_text()
-    }
-    assert calls == {
-        "location.py": 1,  # the definition
-        "commands/_rotate.py": 2,  # _run_single and _run_batch
-        "commands/_scaffold.py": 1,
-        "commands/_publish.py": 1,
-        "commands/_infisical.py": 1,
-    }
+@pytest.mark.parametrize("path", READERS, ids=" ".join)
+def test_the_other_commands_do_not_ask(creds, monkeypatch, capsys, path):
+    """Beside a project that the search finds, with no terminal on stdin, a command that writes
+    nothing to the project never asks: it fails or succeeds on its own terms."""
+    _stdin(monkeypatch, tty=False)
+    argv = {
+        "key": ["key", "x"],
+        "login": ["login", "x"],
+        "validate": ["validate", "local"],
+        "mfa": ["mfa", "x"],
+        "exec": ["exec", "--env", "A=a", "x", "--", "true"],
+        "init": ["init", str(creds)],
+        "which": ["which"],
+    }[path[0]]
+    try:
+        main(argv)
+    except SystemExit:
+        pass
+    assert "found by its search" not in capsys.readouterr().err
 
 
 def test_the_question_ends_without_a_newline_and_is_flushed(tmp_path, monkeypatch):

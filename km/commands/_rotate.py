@@ -33,6 +33,7 @@ from typing import Any
 from km import logins
 from km.commands import _key
 from km.commands._manifests import load_or_report, project_manifests, resolve_slug
+from km.config import LoadedConfig
 from km.config import load as load_config
 from km.errors import describe_error
 from km.errors import report_error as _error
@@ -312,12 +313,18 @@ def _normalize_produce_result(raw: Any) -> ProduceResult | None:
     return None
 
 
-def _run_single(args: argparse.Namespace) -> int:
+def _project(args: argparse.Namespace) -> tuple[LoadedConfig, Project]:
+    """The config and the project of ``km rotate``: found, asked about before a write (F-230 D7),
+    then loaded."""
     located = find_project(args.config)
     if not args.dry_run:
         confirm_write(located, "rotate", args.yes)
     cfg = load_config(located.config)
-    project = load_project(cfg.project_dir)
+    return cfg, load_project(cfg.project_dir)
+
+
+def _run_single(args: argparse.Namespace) -> int:
+    cfg, project = _project(args)
     manifest_path = resolve_slug(project, cfg, args.slug)
 
     loaded, parsed = load_or_report(cfg.loader, manifest_path)
@@ -357,11 +364,7 @@ def _run_single(args: argparse.Namespace) -> int:
 
 
 def _run_batch(args: argparse.Namespace) -> int:
-    located = find_project(args.config)
-    if not args.dry_run:
-        confirm_write(located, "rotate", args.yes)
-    cfg = load_config(located.config)
-    project = load_project(cfg.project_dir)
+    cfg, project = _project(args)
     files = project_manifests(project, cfg).items()
 
     total_rotated = 0
