@@ -134,8 +134,11 @@ A new project:
    `.gitkeep` in it. It writes the empty `.km` last, so a run that stops half way leaves no
    marked directory.
 3. `DIR` becomes a git repo on branch `main`, whatever `init.defaultBranch` says, with git-crypt
-   set up. `.gitattributes` makes git-crypt encrypt `/config.yaml` (only the one at the top of
-   `DIR`) and `manifests/**`. Runbooks, producers, publishers and templates stay plain text.
+   set up. `.gitattributes` makes git-crypt encrypt every file by default, then allow-lists what
+   stays plain text: `.gitattributes`, `.gitignore`, `.km`, `**/.gitkeep`, `README.md`,
+   `runbooks/**`, `producers/**` and `publishers/**`. So `config.yaml`, the manifests, the
+   templates and any file outside that list, such as a mapping file, are encrypted. A repo may
+   add its own lines below km's.
 4. `km init` makes the first commit, `km init`, with `.gitattributes`, `config.yaml`, the
    `.gitkeep` files and `.km`. With `--gpg <id>`, `km init` then runs `git-crypt add-gpg-user <id>` for
    each id, in order, and git-crypt adds one commit for each key that the repo does not have
@@ -144,9 +147,9 @@ A new project:
    the branch is `main`; the history is the first commit and one collaborator commit for each
    key; the first commit holds only km's files, a collaborator commit changes only `.git-crypt`,
    and `.git-crypt` holds the key of each GPG user and no other; each of km's files has km's
-   text; git encrypts `config.yaml` and the manifests and nothing else (km asks git about
-   sample paths in each directory); the committed `config.yaml` and `manifests/.gitkeep` are
-   git-crypt ciphertext; and `git status` prints nothing, also no ignored file.
+   text; git encrypts every path but the allow list (km asks git about sample paths at the top
+   and in each directory); the committed `config.yaml` is git-crypt ciphertext; and
+   `git status` prints nothing, also no ignored file.
 5. Before it writes anything, `km init` checks that `DIR` is missing or empty, and that `git`
    and `git-crypt` are on the `PATH`. After `git init`, it checks that git has an identity for a
    commit. With `--gpg`, it then checks, in the new repo and with `DIR` as the working
@@ -198,8 +201,9 @@ far you trust that person's signatures on other keys. It does not make that pers
 valid. Without a valid key, `git-crypt add-gpg-user` fails with GPG's `Unusable public key`,
 and `km init` fails too.
 
-If you change `directories.manifests` in `config.yaml`, change the `manifests/**` line of
-`.gitattributes` to match. Else git-crypt does not encrypt the manifests.
+If you change `directories.runbooks`, `directories.producers` or `directories.publishers` in
+`config.yaml`, change that line of `.gitattributes` to match. Else git-crypt encrypts that
+directory's files.
 
 #### An existing project
 

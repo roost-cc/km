@@ -312,19 +312,51 @@ _PLACEHOLDER = ".gitkeep"
 """The empty file in each km directory, so that git keeps the directory."""
 _GIT_CRYPT = ".git-crypt"
 """The tree that `git-crypt add-gpg-user` commits the GPG users' keys in."""
-_ENCRYPTED_FILE = refs.CONFIG_FILENAME
-"""git-crypt encrypts the file of this name at the top of the repo..."""
-_ENCRYPTED_DIR = DEFAULT_DIRECTORIES["manifests"]
-"""... and every file below this directory, and nothing else."""
+_PLAIN_DIRECTORIES = ("runbooks", "producers", "publishers")
+"""The km directories (keys of ``directories:``) whose files stay plain text."""
 _SAMPLES = (_PLACEHOLDER, "x.yaml", "x.md", refs.CONFIG_FILENAME, "a/b.yaml", "a/b.md")
-"""Paths below each km directory whose effective git-crypt filter
-`_check_repo` checks: names, extensions and depths that later files have."""
+"""Paths at the top of the repo and below each km directory whose
+effective git-crypt filter `_check_repo` checks: names, extensions and
+depths that later files have."""
+
+
+def _plain() -> tuple[str, ...]:
+    """The allow list of km's ``.gitattributes``, in its order: git-crypt
+    encrypts every path that no pattern matches. A pattern without a
+    ``/``, and ``**/<name>``, match that name at any depth; ``<dir>/**``
+    matches everything below that km directory."""
+    return (
+        _ATTRIBUTES,
+        ".gitignore",
+        refs.MARKER,
+        f"**/{_PLACEHOLDER}",
+        "README.md",
+        *(f"{DEFAULT_DIRECTORIES[key]}/**" for key in _PLAIN_DIRECTORIES),
+    )
+
+
+def _attributes() -> str:
+    """The text of km's ``.gitattributes``: encrypt everything by default,
+    then the allow list (:func:`_plain`)."""
+    return "".join(
+        [
+            "# km standard: encrypt everything by default, then allow-list what stays readable.\n",
+            "* filter=git-crypt diff=git-crypt\n",
+            *(f"{pattern} !filter !diff\n" for pattern in _plain()),
+        ]
+    )
 
 
 def _encrypted(path: str) -> bool:
     """Whether km's ``.gitattributes`` makes git-crypt encrypt ``path``, a
     path relative to the top of the repo."""
-    return path == _ENCRYPTED_FILE or path.startswith(f"{_ENCRYPTED_DIR}/")
+    name = path.rsplit("/", 1)[-1]
+    for pattern in _plain():
+        if pattern.endswith("/**") and path.startswith(pattern[:-2]):
+            return False
+        if not pattern.endswith("/**") and pattern.removeprefix("**/") == name:
+            return False
+    return True
 
 
 _NO_IDENTITY = (
@@ -448,8 +480,8 @@ def _check_repo(root: Path, env: dict[str, str], first: str, files: dict[str, st
       commit too if git-crypt does not encrypt it. Git's effective
       ``filter`` (which also reads a template's ``info/attributes`` and
       ``core.attributesFile``) is ``git-crypt`` for km's files and the
-      sample paths (:data:`_SAMPLES`) that :func:`_encrypted` names, and
-      unspecified for the others.
+      sample paths (:data:`_SAMPLES`, at the top and in each km directory)
+      that :func:`_encrypted` names, and unspecified for the others.
     - The committed files with that filter are git-crypt ciphertext.
     - ``git status`` shows nothing, also no ignored file."""
 
@@ -481,7 +513,7 @@ def _check_repo(root: Path, env: dict[str, str], first: str, files: dict[str, st
             raise _StepError(f"{path} is not the text km wrote")
         if not _encrypted(path) and git("cat-file", "blob", f"HEAD:{path}") != text.encode():
             raise _StepError(f"the committed {path} is not the one km wrote")
-    samples = [_ENCRYPTED_FILE, *(f"{name}/{sample}" for name in DEFAULT_DIRECTORIES.values() for sample in _SAMPLES)]
+    samples = [*_SAMPLES, *(f"{name}/{sample}" for name in DEFAULT_DIRECTORIES.values() for sample in _SAMPLES)]
     checked = list(dict.fromkeys([*files, *samples]))
     for path, value in _filters(git("check-attr", "-z", "filter", "--", *checked), checked).items():
         wanted = "git-crypt" if _encrypted(path) else "unspecified"
@@ -522,7 +554,7 @@ def init(args: argparse.Namespace) -> int:
     Else write a new project in ``args.dir``, a missing or empty directory:
     every directory that ``config.yaml`` names, with a ``.gitkeep`` in it,
     ``config.yaml`` of the newest schema and a ``.gitattributes`` that makes
-    git-crypt encrypt ``config.yaml`` and the manifests. The directory
+    git-crypt encrypt every file but its allow list (:func:`_plain`). The directory
     becomes a git repo on ``main`` with git-crypt, with the first commit;
     ``args.gpg`` names the GPG users that get the repo's key.
 
@@ -632,12 +664,9 @@ def _init(args: argparse.Namespace, root: Path, made: _Made) -> int:
         marker=refs.MARKER,
         env_var=location.ENV_VAR,
     )
-    attributes = "".join(
-        f"{pattern} filter=git-crypt diff=git-crypt\n" for pattern in (f"/{_ENCRYPTED_FILE}", f"{_ENCRYPTED_DIR}/**")
-    )
     # km's files, in the order km writes them (path relative to `DIR`: text).
     files = {
-        _ATTRIBUTES: attributes,
+        _ATTRIBUTES: _attributes(),
         **{f"{name}/{_PLACEHOLDER}": "" for name in DEFAULT_DIRECTORIES.values()},
         refs.CONFIG_FILENAME: text,
         # Last: a run that stops half way leaves no marked directory.
