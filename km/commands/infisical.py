@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 
+from km.commands import add_yes_option
+
 
 def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
@@ -28,6 +30,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
             action="store_true",
             help="actually rotate (default: dry-run)",
         )
+        add_yes_option(c)
         c.set_defaults(func=run)
 
 

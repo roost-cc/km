@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 
+from km.commands import add_yes_option
+
 
 def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
@@ -37,6 +39,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="actually mint and write (default: dry-run)",
     )
+    add_yes_option(p)
     p.epilog = "exactly one of --all or --only is required: writing everything is said out loud"
     p.set_defaults(func=run)
 

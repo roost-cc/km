@@ -162,6 +162,7 @@ def _publish_args(proj: Path) -> argparse.Namespace:
         all=True,
         only=None,
         execute=True,
+        yes=False,
     )
 
 

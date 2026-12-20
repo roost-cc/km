@@ -437,7 +437,7 @@ def test_publish_renders_from_a_template_path_expanded_in_the_mapping_file(tmp_p
         "        mapping: mappings/template_file.yaml\n        root: ./out\n"
     )
     args = argparse.Namespace(
-        config=str(proj / "config.yaml"), target="local", envs=[], all=True, only=None, execute=True
+        config=str(proj / "config.yaml"), target="local", envs=[], all=True, only=None, execute=True, yes=False
     )
     assert _publish.run(args) == 0
     assert (proj / "out" / "db.dev.env").read_text() == "PASSWORD=hunter2\n"

@@ -65,7 +65,7 @@ from km.config import load as load_config
 from km.errors import describe_error
 from km.errors import report_error as _error
 from km.loader import load_producer
-from km.location import find_project
+from km.location import confirm_write, find_project
 from km.manifest_io import load_manifest, write_secrets
 from km.producers.contract import ProduceContext, ProduceResult, Secret, group_entries
 from km.project import Project, load_project
@@ -254,7 +254,10 @@ def _reload(manifests: list[_Manifest], cfg: LoadedConfig) -> dict[str, set[str]
 
 
 def run(args: argparse.Namespace) -> int:
-    cfg = load_config(find_project(args.config).config)
+    located = find_project(args.config)
+    if args.execute:
+        confirm_write(located, "publish", args.yes)
+    cfg = load_config(located.config)
     project = load_project(cfg.project_dir)
     target_name: str = args.target
     target_cfg = cfg.target(target_name)

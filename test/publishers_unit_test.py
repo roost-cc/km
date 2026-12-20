@@ -239,6 +239,7 @@ def _publish_args(
         all=only is None,
         only=only,
         execute=execute,
+        yes=False,
     )
 
 

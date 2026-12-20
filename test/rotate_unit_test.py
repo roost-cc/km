@@ -34,6 +34,7 @@ def _make_args(**kw) -> argparse.Namespace:
         "force": None,
         "dry_run": False,
         "revoke_old": False,
+        "yes": False,
     }
     defaults.update(kw)
     return argparse.Namespace(**defaults)

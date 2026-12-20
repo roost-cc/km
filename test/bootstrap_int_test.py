@@ -218,6 +218,7 @@ def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> Non
             envs=[INFISICAL_ENVIRONMENT],
             all=True,
             execute=True,
+            yes=False,
         )
     )
     assert rc == 0, "publish failed"

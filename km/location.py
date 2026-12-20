@@ -80,6 +80,26 @@ def find_project(config: str | None = None) -> Found:
     return _search(Path.cwd())
 
 
+def confirm_write(found: Found, command: str, yes: bool) -> None:
+    """Ask before ``km <command>`` writes to a project that a subdirectory listing found (F-230
+    D7). It returns at once if the search did not find the project that way, or if ``yes``
+    (``-y``). With no terminal on stdin it exits 2; a declined question exits 1."""
+    if not found.searched or yes:
+        return
+    if not sys.stdin.isatty():
+        _fail(
+            f"km {command} writes to the project {found.dir}, which km found by its search, and stdin "
+            f"is not a terminal to ask; nothing written (pass -y, name the project with -C <dir> or "
+            f"{ENV_VAR}, or run km inside the project)"
+        )
+    sys.stderr.write(f"km {command} writes to the project {found.dir}, which km found by its search. Continue? [y/N] ")
+    sys.stderr.flush()
+    if sys.stdin.readline().strip().lower() in ("y", "yes"):
+        return
+    sys.stderr.write("aborted: nothing written\n")
+    raise SystemExit(1)
+
+
 def _search(start: Path) -> Found:
     start = refs.resolve(start)
     ceilings = {os.path.realpath(c) for c in os.environ.get(CEILING_VAR, "").split(os.pathsep) if os.path.isabs(c)}

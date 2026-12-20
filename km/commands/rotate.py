@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 
+from km.commands import add_yes_option
+
 
 def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
@@ -47,6 +49,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_false",
         help="leave the old upstream value valid (the routine-rotation default)",
     )
+    add_yes_option(p)
     p.set_defaults(func=run, revoke_old=False)
 
 

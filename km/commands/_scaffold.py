@@ -40,7 +40,7 @@ from km import fileio, refs
 from km.config import DEFAULT_DIRECTORIES
 from km.config import load as load_config
 from km.errors import describe_error, one_line, report_error
-from km.location import find_project
+from km.location import confirm_write, find_project
 from km.manifest import slug_path
 
 TEMPLATES = files("km") / "templates"
@@ -766,7 +766,9 @@ def _mark(root: Path) -> int:
 def new(args: argparse.Namespace) -> int:
     """Write manifest ``args.slug`` from the ``args.kind`` template of the
     project's schema."""
-    cfg = load_config(find_project(args.config).config)
+    located = find_project(args.config)
+    confirm_write(located, "new", args.yes)
+    cfg = load_config(located.config)
     schema = cfg.loader.file(cfg.path).written()["schema"]
     path = slug_path(cfg.project_dir / cfg.directories.manifests, args.slug)
     if path is None:

@@ -37,7 +37,7 @@ from km.config import load as load_config
 from km.errors import describe_error
 from km.errors import report_error as _error
 from km.loader import load_producer
-from km.location import find_project
+from km.location import confirm_write, find_project
 from km.manifest_io import check_write_secrets, effective_login, load_manifest, write_secrets
 from km.producers.contract import (
     ProduceContext,
@@ -313,7 +313,10 @@ def _normalize_produce_result(raw: Any) -> ProduceResult | None:
 
 
 def _run_single(args: argparse.Namespace) -> int:
-    cfg = load_config(find_project(args.config).config)
+    located = find_project(args.config)
+    if not args.dry_run:
+        confirm_write(located, "rotate", args.yes)
+    cfg = load_config(located.config)
     project = load_project(cfg.project_dir)
     manifest_path = resolve_slug(project, cfg, args.slug)
 
@@ -354,7 +357,10 @@ def _run_single(args: argparse.Namespace) -> int:
 
 
 def _run_batch(args: argparse.Namespace) -> int:
-    cfg = load_config(find_project(args.config).config)
+    located = find_project(args.config)
+    if not args.dry_run:
+        confirm_write(located, "rotate", args.yes)
+    cfg = load_config(located.config)
     project = load_project(cfg.project_dir)
     files = project_manifests(project, cfg).items()
 

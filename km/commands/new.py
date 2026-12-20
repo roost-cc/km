@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 
+from km.commands import add_yes_option
+
 
 def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
@@ -19,6 +21,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         help="`login`: one login and its password; `vendor`: secrets and their rotation",
     )
     p.add_argument("slug", help="the new manifest's slug, such as `example-user` or `a/b`")
+    add_yes_option(p)
     p.set_defaults(func=run)
 
 

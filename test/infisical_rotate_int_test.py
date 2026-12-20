@@ -156,7 +156,9 @@ def _project(tmp_path: Path, instance) -> Path:
 
 def _rotate(proj: Path, command: str, *, execute: bool) -> int:
     return _infisical.run(
-        argparse.Namespace(config=str(proj / "config.yaml"), target="t", infisical_command=command, execute=execute)
+        argparse.Namespace(
+            config=str(proj / "config.yaml"), target="t", infisical_command=command, execute=execute, yes=False
+        )
     )
 
 
@@ -205,7 +207,7 @@ def test_rotate_both_master_keys(infisical_instance, tmp_path, capsys) -> None:
 
     # --- 1. bootstrap ---
     publish = argparse.Namespace(
-        config=str(proj / "config.yaml"), target="t", envs=[], all=True, only=None, execute=True
+        config=str(proj / "config.yaml"), target="t", envs=[], all=True, only=None, execute=True, yes=False
     )
     assert _publish.run(publish) == 0, capsys.readouterr().err
     capsys.readouterr()

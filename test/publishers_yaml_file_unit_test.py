@@ -405,6 +405,7 @@ rotation:
             all=True,
             only=None,
             execute=True,
+            yes=False,
         )
     )
     assert code == 0
@@ -808,6 +809,7 @@ def _run_publish(proj: Path, execute: bool = True) -> int:
             all=True,
             only=None,
             execute=execute,
+            yes=False,
         )
     )
 

@@ -37,7 +37,7 @@ from km.config import load as load_config
 from km.errors import describe_error
 from km.errors import report_error as _error
 from km.generators import generate_base64_32
-from km.location import find_project
+from km.location import confirm_write, find_project
 from km.project import Project, load_project
 from km.publishers._discovery import build_destinations, close_all
 from km.publishers.infisical import InfisicalPublisher
@@ -70,7 +70,10 @@ class _Run:
 
 
 def run(args: argparse.Namespace) -> int:
-    cfg = load_config(find_project(args.config).config)
+    located = find_project(args.config)
+    if args.execute:
+        confirm_write(located, f"infisical {args.infisical_command}", args.yes)
+    cfg = load_config(located.config)
     project = load_project(cfg.project_dir)
     loaded = build_destinations(cfg, project, args.target)
     try:
@@ -111,6 +114,7 @@ def _publish_value(args: argparse.Namespace, selector: str, *, execute: bool) ->
             all=False,
             only=[selector],
             execute=execute,
+            yes=True,  # km infisical asked before its own write
         )
     )
 

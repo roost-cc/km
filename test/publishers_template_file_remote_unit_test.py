@@ -407,6 +407,7 @@ def test_publish_applies_once_after_every_file_and_validate_reads_back(
             all=True,
             only=None,
             execute=True,
+            yes=False,
         )
     )
     assert code == 0

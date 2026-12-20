@@ -131,6 +131,7 @@ def _run(proj: Path, command: str, *, execute: bool) -> int:
             target="t",
             infisical_command=command,
             execute=execute,
+            yes=False,
         )
     )
 
