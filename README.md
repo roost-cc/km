@@ -133,22 +133,6 @@ and `km init` fails too.
 If you change `directories.manifests` in `config.yaml`, change the `manifests/**` line of
 `.gitattributes` to match. Else git-crypt does not encrypt the manifests.
 
-#### GitHub
-
-With the [GitHub CLI](https://cli.github.com/), in `DIR`, steps 2 to 4 are one command:
-
-```sh
-gh repo create <name> --private --source . --push
-```
-
-On the web: open **New repository**, give the name, choose **Private**, and add no README, no
-`.gitignore` and no license. Then, in `DIR`:
-
-```sh
-git remote add origin <url>
-git push -u origin main
-```
-
 `km new <kind> <slug>` writes `manifests/<slug>.yaml` (the project's `directories.manifests`)
 from the template of that kind for the project's `schema:`. A nested slug such as `a/b` creates
 `manifests/a/`:
@@ -164,6 +148,23 @@ from the template of that kind for the project's `schema:`. A nested slug such a
 `km new` refuses a text that is not a slug, a path outside the project (also through a symlink)
 and an existing file, and then writes nothing. The templates live inside km, one set per schema
 number (`km/templates/<schema>/`).
+
+#### GitHub
+
+With the [GitHub CLI](https://cli.github.com/), in `DIR`, steps 2 to 4 of the next steps
+above are one command:
+
+```sh
+gh repo create <name> --private --source . --push
+```
+
+On the web: open **New repository**, give the name, choose **Private**, and add no README, no
+`.gitignore` and no license. Then, in `DIR`:
+
+```sh
+git remote add origin <url>
+git push -u origin main
+```
 
 ## Projects
 
