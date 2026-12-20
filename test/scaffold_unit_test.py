@@ -884,7 +884,7 @@ def test_init_config_takes_the_marker_name_from_refs(tmp_path: Path, monkeypatch
     monkeypatch.setattr(refs, "MARKER", ".other")
     assert main(["init", str(tmp_path)]) == 0
     text = (tmp_path / "config.yaml").read_text()
-    assert text.count("`.other`") == 3 and ".km" not in text
+    assert text.count("`.other`") == 4 and ".km" not in text
 
 
 def test_init_encrypts_config_and_manifests_only(project: Path) -> None:

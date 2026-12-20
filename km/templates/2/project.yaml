@@ -1,7 +1,8 @@
 # A km credentials project: km uses this directory because it holds `${marker}`.
-# km searches for `${marker}` in the current directory (or `-C/--dir`), in each
-# directory above it and in their subdirectories, unless $$KM_PROJECT_DIR names
-# a directory that holds it.
+# km searches for `${marker}` from a start directory, in each directory above it
+# and in their subdirectories. `-C/--dir` names the start directory; else
+# $$KM_PROJECT_DIR is the project if it names a directory that holds `${marker}`;
+# else the search starts at the current directory.
 
 # Required: the number of the layout of this file, of every manifest and of
 # every mapping file. The schema belongs to km.
