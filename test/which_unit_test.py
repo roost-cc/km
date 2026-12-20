@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
 
 import pytest
@@ -125,6 +126,14 @@ def test_two_projects_at_one_level_give_the_message_of_any_command(tmp_path, mon
         main(["validate", "local"])
     assert e.value.code == 2
     assert capsys.readouterr().err == err
+
+
+def test_a_name_that_is_not_utf8_prints_its_bytes(tmp_path, capsysbinary):
+    """A directory name that is not UTF-8: `km which` prints its bytes and exits 0 (R1-10)."""
+    proj = _project(tmp_path, os.fsdecode(b"caf\xe9"))
+    assert main(["-C", str(proj), "which"]) == 0
+    out, err = capsysbinary.readouterr()
+    assert (out, err) == (os.fsencode(proj) + b"\n", b"")
 
 
 def test_help_lists_which(capsys):
