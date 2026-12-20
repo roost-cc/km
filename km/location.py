@@ -4,7 +4,8 @@ A project is a directory that holds the marker file ``.km`` (:data:`km.refs.MARK
 :func:`km.refs.is_project`). :func:`find_project` is the one function that finds it. The first
 rule that applies decides:
 
-1. ``--config <file>``: the file's directory must hold ``.km``; ``km`` does not search.
+1. ``--config <file>``: the file's directory must hold ``.km``; ``km`` does not search. A value
+   that is a directory is an error that names ``--config``.
 2. ``-C/--dir <dir>``: ``km`` searches from ``<dir>`` and does not read ``KM_PROJECT_DIR``. A
    value that is not a directory is an error that names ``--dir``.
 3. ``KM_PROJECT_DIR``: if it names a directory that holds ``.km``, that is the project. Else
@@ -57,6 +58,11 @@ def find_project(config: str | None = None) -> Found:
             path = refs.resolve(Path(config))
         except OSError:  # a symlink loop: the config load names it
             path = Path(config).absolute()
+        if path.is_dir():
+            _fail(
+                f"--config {path}: a directory; --config names the config file "
+                f"(for example {path / refs.CONFIG_FILENAME}), and -C {path} searches from it"
+            )
         if not refs.is_project(path.parent):
             _fail(
                 f"--config {path}: {path.parent} is not a km project: it holds no {refs.MARKER} "

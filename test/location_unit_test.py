@@ -49,6 +49,19 @@ def test_config_in_an_unmarked_directory_exits_2_without_a_search(tmp_path, monk
     assert f'"km init {bare}"' in err
 
 
+@pytest.mark.parametrize("marked", [True, False])
+def test_config_that_names_a_directory_says_config_names_a_file(tmp_path, capsys, marked):
+    """`--config <dir>` names the directory and the config file in it, never its parent."""
+    proj = _project(tmp_path, "p", marked=marked)
+    with pytest.raises(SystemExit) as e:
+        main(["--config", str(proj), "validate", "local"])
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert f"--config {proj}: a directory" in err
+    assert str(proj / refs.CONFIG_FILENAME) in err and f"-C {proj}" in err
+    assert "is not a km project" not in err and f"km init {tmp_path.resolve()}" not in err
+
+
 _BROKEN = {
     "missing": (None, "FileNotFoundError"),
     "unparsable": ("schema: [\n", "Failed to parse config"),
