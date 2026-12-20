@@ -183,9 +183,21 @@ def test_new_asks_and_a_no_writes_nothing(creds, monkeypatch, capsys):
     assert _status(creds) == ""
 
 
-def test_new_asks_before_it_reads_the_config(creds, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["new", "login", "x"],
+        ["rotate"],
+        ["rotate", "x"],
+        ["publish", "t", "dev", "--all", "--execute"],
+        ["infisical", "rotate-encryption-key", "t", "--execute"],
+        ["infisical", "rotate-auth-secret", "t", "--execute"],
+    ],
+    ids=" ".join,
+)
+def test_each_writer_asks_before_it_reads_the_config(creds, monkeypatch, capsys, argv):
     (creds / refs.CONFIG_FILENAME).write_text("schema: [")  # a config that does not parse
-    _stops_without_a_terminal(monkeypatch, capsys, creds, ["new", "login", "x"])
+    _stops_without_a_terminal(monkeypatch, capsys, creds, argv)
 
 
 @pytest.mark.parametrize("argv", [["rotate"], ["rotate", "x"]], ids=["batch", "single"])
