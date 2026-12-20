@@ -50,20 +50,32 @@ one. The nearest level wins. The search does not move up into a directory listed
 `GIT_CEILING_DIRECTORIES`). If no project is found, km exits 2 and names the start
 directory and the directory where the search stopped.
 
-| Command                                                                       | Purpose                                                                                                                                                                      |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `km init [DIR] [--gpg <id>]…`                                                 | Mark the project in `DIR` (default: the cwd) with `.km`, or write a new project in a missing or empty `DIR`. See [New projects](#new-projects).                              |
-| `km new (login \| vendor) <slug>`                                             | Write manifest `<slug>` from km's template of that kind. See [New projects](#new-projects).                                                                                  |
-| `km which`                                                                    | Print the directory of the project that km uses.                                                                                                                             |
-| `km publish <target> [<env>…] (--all \| --only <slug>[:<name>]…) [--execute]` | Write all or the selected manifest secrets to the target's destinations (dry run by default). See [Publishing](#publishing).                                                 |
-| `km validate <target> [<env>…] [--json] [--verbose] [--schema-only]`          | Verify the target is in a valid state (schema + freshness + publication). See [Validity](#validity) below.                                                                   |
-| `km rotate [<slug>] [--force <group>]`                                        | Rotate stale or forced groups of every manifest, or of the one named by `<slug>`.                                                                                            |
-| `km mfa <slug> [--no-copy]`                                                   | Print the current TOTP of manifest `<slug>`'s login and copy it to the clipboard. See [Logins](#logins).                                                                     |
-| `km login <slug> [--no-open]`                                                 | Open manifest `<slug>`'s login `url` or start its `command`, then copy username, password or MFA token on keypress, or answer a security key request. See [Logins](#logins). |
-| `km key <slug> [--timeout SECONDS]`                                           | Act as a USB security key for one register or sign-in request, with manifest `<slug>`'s passkey. See [Security key](#security-key).                                          |
-| `km exec <slug> --env NAME=<secret>… -- <command> [<arg>…]`                   | Run the command with each named secret of manifest `<slug>` in its environment variable `NAME`; km exits with the command's exit code.                                       |
-| `km infisical rotate-encryption-key <target> [--execute]`                     | Rotate the target's Infisical `ENCRYPTION_KEY` (dry run by default). See [Infisical master keys](#infisical-master-keys).                                                    |
-| `km infisical rotate-auth-secret <target> [--execute]`                        | Rotate the target's Infisical `AUTH_SECRET` and every token km records (dry run by default).                                                                                 |
+**Confirmation before a write.** If a subdirectory listing found the project, km asks
+before a command writes to it: `km rotate`, `km new`, `km publish --execute`,
+`km infisical rotate-encryption-key --execute` and `km infisical rotate-auth-secret --execute`.
+km asks on stderr before it reads `config.yaml`:
+`km <command> writes to the project <dir>, which km found by its search. Continue? [y/N]`.
+Only `y` or `yes`, in any case, continues. Any other answer prints `aborted: nothing written`
+and exits 1. `-y/--yes` skips the question. If stdin is not a terminal and `-y` is not given,
+km writes nothing and exits 2; pass `-y`, name the project with `-C <dir>` or
+`$KM_PROJECT_DIR`, or run km inside the project. km does not ask when the cwd or the `-C`
+directory is inside the project, when `--config` or `$KM_PROJECT_DIR` names it, for a dry run,
+or for a command that does not write.
+
+| Command                                                                            | Purpose                                                                                                                                                                      |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `km init [DIR] [--gpg <id>]…`                                                      | Mark the project in `DIR` (default: the cwd) with `.km`, or write a new project in a missing or empty `DIR`. See [New projects](#new-projects).                              |
+| `km new (login \| vendor) <slug> [-y]`                                             | Write manifest `<slug>` from km's template of that kind. See [New projects](#new-projects).                                                                                  |
+| `km which`                                                                         | Print the directory of the project that km uses.                                                                                                                             |
+| `km publish <target> [<env>…] (--all \| --only <slug>[:<name>]…) [--execute] [-y]` | Write all or the selected manifest secrets to the target's destinations (dry run by default). See [Publishing](#publishing).                                                 |
+| `km validate <target> [<env>…] [--json] [--verbose] [--schema-only]`               | Verify the target is in a valid state (schema + freshness + publication). See [Validity](#validity) below.                                                                   |
+| `km rotate [<slug>] [--force <group>] [-y]`                                        | Rotate stale or forced groups of every manifest, or of the one named by `<slug>`.                                                                                            |
+| `km mfa <slug> [--no-copy]`                                                        | Print the current TOTP of manifest `<slug>`'s login and copy it to the clipboard. See [Logins](#logins).                                                                     |
+| `km login <slug> [--no-open]`                                                      | Open manifest `<slug>`'s login `url` or start its `command`, then copy username, password or MFA token on keypress, or answer a security key request. See [Logins](#logins). |
+| `km key <slug> [--timeout SECONDS]`                                                | Act as a USB security key for one register or sign-in request, with manifest `<slug>`'s passkey. See [Security key](#security-key).                                          |
+| `km exec <slug> --env NAME=<secret>… -- <command> [<arg>…]`                        | Run the command with each named secret of manifest `<slug>` in its environment variable `NAME`; km exits with the command's exit code.                                       |
+| `km infisical rotate-encryption-key <target> [--execute] [-y]`                     | Rotate the target's Infisical `ENCRYPTION_KEY` (dry run by default). See [Infisical master keys](#infisical-master-keys).                                                    |
+| `km infisical rotate-auth-secret <target> [--execute] [-y]`                        | Rotate the target's Infisical `AUTH_SECRET` and every token km records (dry run by default).                                                                                 |
 
 `km login`, `km mfa` and `km key` take the slug of any manifest with a `login:` block (written
 there, or a `$ref` to another manifest's) and read its effective login. An unknown slug, or a manifest
