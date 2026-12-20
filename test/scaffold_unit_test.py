@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
@@ -752,31 +753,6 @@ def test_init_accounts_for_a_change_it_cannot_identify(
     assert "km init removed what it made" in err, err
     assert list(root.iterdir()) == []
     assert main(["init", str(root)]) == 0
-
-
-@pytest.mark.parametrize("nested", [False, True])
-def test_init_top_that_goes_away(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], nested: bool
-) -> None:
-    """The nearest directory that exists (an empty `DIR`, or the parent of
-    a missing `DIR`) goes away just after `km init` chose it as the top of
-    its cleanup. `km init` makes nothing at or above it: one error line,
-    no traceback, and nothing left."""
-    top = tmp_path / "p"
-    top.mkdir()
-    root = top / "d" if nested else top
-    init = _scaffold._Made.__init__
-
-    def then_remove(self, path: Path) -> None:
-        init(self, path)
-        path.rmdir()
-
-    with monkeypatch.context() as m:
-        m.setattr(_scaffold._Made, "__init__", then_remove)
-        assert main(["init", str(root)]) == 1
-    err = capsys.readouterr().err
-    assert err.count("\n") == 1 and "No such file or directory" in err and "removed what it made" in err, err
-    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("other_at", ["checks", "git"])
@@ -2024,6 +2000,44 @@ def test_init_runs_on_one_directory_take_turns(
         assert out == os.fsencode(f".km already present in {root.resolve()}\n"), out
     else:
         assert b"already present" not in out, out
+    assert _git(root, "status", "--porcelain", "--untracked-files=all") == b""
+    assert {refs.MARKER, refs.CONFIG_FILENAME} <= set(_lines(_git(root, "ls-files")))
+
+
+@pytest.mark.parametrize("parent", ["exists", "made by the first run"])
+def test_init_waits_for_a_failed_run_to_remove_what_it_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], parent: str
+) -> None:
+    """Run A, a `km` process, makes a new project and fails its commit; its
+    `.git` holds many files, so its rollback takes a while. Run B starts
+    while A holds the lock, so B finds `DIR` (and the parent that A made)
+    there. B looks at `DIR` only after A removed what it made, also that
+    parent, and then makes the project itself."""
+    root = tmp_path / "new" / "creds" if parent != "exists" else tmp_path / "creds"
+    started = tmp_path / "started"
+    _git_on_path(
+        tmp_path,
+        monkeypatch,
+        f'if [ "$1" = commit ] && [ -n "$KM_TEST_FAIL" ]; then i=0; while [ $i -lt 3000 ]; do : > .git/junk$i; '
+        f'i=$((i+1)); done; touch {started}; sleep 2; echo "fatal: boom" >&2; exit 1; fi',
+    )
+    a = subprocess.Popen(
+        [sys.executable, "-m", "km", "init", str(root)],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "KM_TEST_FAIL": "1"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not started.exists():
+            assert a.poll() is None and time.monotonic() < deadline, a.communicate()
+            time.sleep(0.05)
+        assert main(["init", str(root)]) == 0  # B waits for A's lock
+    finally:
+        _, a_err = a.communicate(timeout=120)
+    assert a.returncode == 1 and b"fatal: boom" in a_err, a_err
+    assert "already present" not in capsys.readouterr().out
     assert _git(root, "status", "--porcelain", "--untracked-files=all") == b""
     assert {refs.MARKER, refs.CONFIG_FILENAME} <= set(_lines(_git(root, "ls-files")))
 

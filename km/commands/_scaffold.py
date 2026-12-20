@@ -543,35 +543,60 @@ def init(args: argparse.Namespace) -> int:
     directory, :func:`km.fileio.locked`): a run looks at ``DIR`` only
     after another run there has ended, so it never takes the other run's
     unfinished files for a project, and the other run never removes what
-    this run made."""
+    this run made. A run removes what it made before it lets the next run
+    in. If that removes the parent directory itself, the next run starts
+    again: it makes the parent and takes the lock on it."""
     try:
         root = refs.resolve(Path(args.dir))
     except OSError as err:
         return _error(f"cannot resolve {args.dir}: {describe_error(err)}")
-    made = _Made(next(p for p in (root, *root.parents) if p.exists()))
+    made: _Made | None = None
+    while True:
+        if made is None or not made.entries:
+            # Again on each start, unless this run made directories: the
+            # nearest directory that exists may have gone. Never `DIR`
+            # itself: another run may remove it while this run waits.
+            made = _Made(next(p for p in (root.parent, *root.parent.parents) if p.exists()))
+        with contextlib.ExitStack() as lock:
+            try:
+                # The missing parents of `DIR`, one level at a time. km owns
+                # only what its own mkdir made: a directory that another
+                # process made first is not km's to remove. km makes nothing
+                # at or above `made.top`, which existed.
+                for d in reversed(root.parents):
+                    if made.top in d.parents and not d.is_dir():
+                        with contextlib.suppress(FileExistsError):
+                            made.mkdir(d)
+                try:
+                    before = os.stat(root.parent)
+                    lock.enter_context(fileio.locked([root.parent], create=False))
+                except FileNotFoundError:
+                    continue  # another run removed the parent: start again
+                if not _same_directory(root.parent, before):
+                    continue  # removed while this run waited for the lock
+                status = _init(args, root, made)
+            except BaseException as err:
+                # Under the lock: the next run sees none of the rollback.
+                with _held_interrupt():
+                    status = _undo(made, err, f"cannot write a project in {root}", root)
+                    if status is not None:
+                        return status
+                raise
+            if status:
+                # `DIR` was refused before any write: the parents km made go too.
+                left = made.undo()
+                if left:
+                    _error(f"km init could not remove {', '.join(left)}")
+            return status
+
+
+def _same_directory(path: Path, before: os.stat_result) -> bool:
+    """Whether ``path`` is still the directory that ``before`` describes."""
     try:
-        # The missing parents of `DIR`, one level at a time. km owns only
-        # what its own mkdir made: a directory that another process made
-        # first is not km's to remove. km makes nothing at or above
-        # `made.top`, which existed: if it went away, the next mkdir fails.
-        for d in reversed(root.parents):
-            if made.top in d.parents and not d.is_dir():
-                with contextlib.suppress(FileExistsError):
-                    made.mkdir(d)
-        with fileio.locked([root.parent], create=False):
-            status = _init(args, root, made)
-    except BaseException as err:
-        with _held_interrupt():
-            status = _undo(made, err, f"cannot write a project in {root}", root)
-            if status is not None:
-                return status
-        raise
-    if status:
-        # `DIR` was refused before any write: the parents km made go too.
-        left = made.undo()
-        if left:
-            _error(f"km init could not remove {', '.join(left)}")
-    return status
+        now = os.stat(path)
+    except FileNotFoundError:
+        return False
+    return (now.st_dev, now.st_ino) == (before.st_dev, before.st_ino)
 
 
 def _init(args: argparse.Namespace, root: Path, made: _Made) -> int:

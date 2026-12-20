@@ -120,7 +120,8 @@ this order:
 In any other state, `km init` exits non-zero and writes nothing: a `DIR` that has any entry
 (also a dot file or a `.git`) and no `config.yaml`, a `config.yaml` that is not a regular
 file, or a `.km` that is not a regular file. The error names what it found. Two `km init` runs
-in one parent directory take turns: the second waits until the first ends, then looks at `DIR`.
+in one parent directory take turns: the second waits until the first ends, also until a failed
+first run has removed what it made, then looks at `DIR`.
 `--gpg` acts only when `km init` makes a new project (state 3); in states 1 and 2, `km init`
 does not use it.
 
