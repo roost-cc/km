@@ -28,6 +28,9 @@ dev = [
     "ruff>=0.6",
 ]
 
+[project.urls]
+Repository = "https://github.com/roost-cc/km"
+
 [project.scripts]
 km = "km.cli:main"
 
