@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from _mappings import write_mapping
 
-from km import fileio
+from km import fileio, refs
 from km.commands import _publish as publish_cmd
 from km.commands import _validate as validate_cmd
 from km.publishers import ManifestRef
@@ -353,6 +353,7 @@ rotation:
 @pytest.fixture
 def project(repo: Path, tmp_path: Path, log: Path) -> Path:
     remote = tmp_path / "remote"
+    (repo / refs.MARKER).touch()
     (repo / "config.yaml").write_text(
         f"""schema: 2
 environments: [dev]

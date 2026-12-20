@@ -16,11 +16,11 @@ from collections.abc import Callable
 
 from km import clipboard, logins, otp
 from km.config import load as load_config
-from km.config import resolve_config_path
 from km.errors import describe_error
 from km.errors import report_error as _error
+from km.location import find_project
 from km.manifest import manifest_path
-from km.project import resolve_project
+from km.project import load_project
 
 _HAS_MFA = logins.has_string("mfa")
 _KIND = "logins with mfa"
@@ -33,8 +33,8 @@ def run(
     sleep: Callable[[float], None] = time.sleep,
     copy: Callable[[str], bool] = clipboard.copy,
 ) -> int:
-    cfg = load_config(resolve_config_path(args.config))
-    project = resolve_project()
+    cfg = load_config(find_project(args.config).config)
+    project = load_project(cfg.project_dir)
     manifests_dir = logins.manifests_dir(cfg, project)
 
     slug = args.slug

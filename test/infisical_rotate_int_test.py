@@ -29,6 +29,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from km import refs
 from km.commands import _infisical, _publish, _validate
 from km.infisical import InfisicalAdmin, InfisicalClient
 
@@ -126,6 +127,7 @@ def _project(tmp_path: Path, instance) -> Path:
     for d in ("manifests/infisical", "mappings", "runbooks", "templates"):
         (proj / d).mkdir(parents=True)
     apply = [*instance.compose, "up", "-d", "--force-recreate", "--no-deps", "--wait", "infisical"]
+    (proj / refs.MARKER).touch()
     (proj / "config.yaml").write_text(
         CONFIG.format(
             root=instance.server_env.parent,

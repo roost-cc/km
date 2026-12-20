@@ -20,9 +20,9 @@ from typing import NoReturn
 
 from km.commands._manifests import is_scalar, load_or_report, manifest_secrets, resolve_slug
 from km.config import load as load_config
-from km.config import resolve_config_path
 from km.errors import describe_error
 from km.errors import report_error as _error
+from km.location import find_project
 from km.project import load_project
 
 # A POSIX environment variable name.
@@ -92,7 +92,7 @@ def run(
         _error("the command name is empty")
         return 2
 
-    cfg = load_config(resolve_config_path(args.config))
+    cfg = load_config(find_project(args.config).config)
     project = load_project(cfg.project_dir)
     path = resolve_slug(project, cfg, args.slug)
     loaded, parsed = load_or_report(cfg.loader, path)

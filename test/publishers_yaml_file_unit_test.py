@@ -11,6 +11,7 @@ import pytest
 from _malformed_yaml import FAILURES, SECRET, SHAPES, text_and_ending
 from _mappings import write_mapping
 
+from km import refs
 from km.commands import _publish as publish_cmd
 from km.publishers import ManifestRef
 from km.publishers.yaml_file import YamlFilePublisher
@@ -362,6 +363,7 @@ def test_publish_applies_once_per_env_after_the_writes(tmp_path: Path) -> None:
     for env in ("dev", "test"):
         (out / f"s.{env}.yaml").write_text("a: old\nb: old\n")
     log = tmp_path / "apply.log"
+    (proj / refs.MARKER).touch()
     (proj / "config.yaml").write_text(
         f"""schema: 2
 environments: [dev, test]
@@ -775,6 +777,7 @@ def _project(
             (out / f"{key}.dev.yaml").write_text(text)
     marker = tmp_path / "applied"
     keys = "".join(f"          {key}: {out}/{key}.{{env}}.yaml\n" for key in files)
+    (proj / refs.MARKER).touch()
     (proj / "config.yaml").write_text(
         f"""schema: 2
 environments: [dev]

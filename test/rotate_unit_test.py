@@ -11,6 +11,7 @@ import yaml
 from _malformed_yaml import PYYAML_FAILURES, SECRET, text_and_ending
 from pytest_httpx import HTTPXMock
 
+from km import refs
 from km.commands import _rotate
 from km.commands._rotate import _due_groups
 from km.config import Directories, LoadedConfig
@@ -43,6 +44,7 @@ def _make_project(tmp_path: Path) -> Path:
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / "config.yaml").write_text("schema: 2\n")
+    (proj / refs.MARKER).touch()
     (proj / "manifests").mkdir()
     return proj
 

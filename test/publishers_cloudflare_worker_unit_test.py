@@ -12,6 +12,7 @@ import yaml
 from _mappings import write_mapping
 from pytest_httpx import HTTPXMock
 
+from km import refs
 from km.cli import main
 from km.publishers import ManifestRef
 from km.publishers.cloudflare_worker import CloudflareWorkerPublisher
@@ -479,6 +480,7 @@ def _km(tmp_path: Path, manifests: dict[str, tuple[str, dict]], *argv: str, api_
     destination for prod and dev, whose ``api_token`` is ``api_token`` (a
     ``$ref`` to the token's manifest)."""
     (tmp_path / "manifests").mkdir(exist_ok=True)
+    (tmp_path / refs.MARKER).touch()
     (tmp_path / "config.yaml").write_text(
         f"schema: 2\nenvironments: [prod, dev]\ntargets:\n  t:\n    manifests: [{', '.join(manifests)}]\n"
         "    destinations:\n      - publisher: cloudflare_worker\n        envs: [prod, dev]\n"

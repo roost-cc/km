@@ -23,6 +23,7 @@ from fido2.client import DefaultClientDataCollector, Fido2Client
 from fido2.cose import ES256
 from fido2.hid import CtapHidDevice, list_descriptors, open_connection
 
+from km import refs
 from km.commands import _key
 
 SITE = "example.com"
@@ -63,6 +64,7 @@ class _Approve:
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    (tmp_path / refs.MARKER).touch()
     (tmp_path / "config.yaml").write_text("schema: 2\nkey:\n  timeout_seconds: 30\n")
     manifests = tmp_path / "manifests"
     manifests.mkdir()

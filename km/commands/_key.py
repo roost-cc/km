@@ -29,11 +29,12 @@ from fido2.ctap import STATUS
 from fido2.hid import CTAPHID
 
 from km import ctaphid, login_menu, logins
-from km.config import LoadedConfig, resolve_config_path
+from km.config import LoadedConfig
 from km.config import load as load_config
 from km.errors import describe_error
+from km.location import find_project
 from km.manifest import manifest_path
-from km.project import resolve_project
+from km.project import load_project
 from km.security_key import Answer, Passkey, PasskeyError, SecurityKey
 
 _POINTER = "/login/passkey"
@@ -101,8 +102,8 @@ def run(
     keys: Callable[[], AbstractContextManager[Keys]] = TerminalKeys,
     now: Callable[[], float] = time.monotonic,
 ) -> int:
-    cfg = load_config(resolve_config_path(args.config))
-    project = resolve_project()
+    cfg = load_config(find_project(args.config).config)
+    project = load_project(cfg.project_dir)
     return exchange(
         cfg,
         logins.manifests_dir(cfg, project),

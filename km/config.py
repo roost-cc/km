@@ -1,6 +1,8 @@
-"""Project config loading + path resolution for `km`.
+"""Project config loading for `km`.
 
-Each project carries its own ``config.yaml`` at the project root. The
+Each project carries its own ``config.yaml`` at the project root, beside
+the marker ``.km`` (F-230 D1). :func:`km.location.find_project` finds the
+project and names its config file; :func:`load` reads and checks it. The
 file holds:
 
 - ``schema:`` — required: the integer number of the layout of
@@ -98,7 +100,6 @@ from km._envexpand import undefined as _undefined_env_vars
 from km.errors import describe_error
 from km.errors import report_error as _error
 from km.manifest import manifest_files
-from km.refs import CONFIG_FILENAME
 
 DEFAULT_DIRECTORIES: dict[str, str] = {
     "manifests": "manifests",
@@ -136,47 +137,6 @@ _LOAD_CHECKS = frozenset(
 
 _TARGET_KEYS = frozenset({"manifests", "destinations"})
 _TARGET_SHAPE = "`{manifests: [<slug>…], destinations: [...]}`"
-
-
-def find_config(start: Path | None = None) -> Path:
-    """Walk up from ``start`` to find ``config.yaml``.
-
-    ``start`` defaults to :func:`km.location.default_start` (``-C/--dir``, then
-    ``$KM_PROJECT_DIR``, then the cwd).
-
-    Errors out via :class:`SystemExit` if the walk reaches the filesystem
-    root without finding one.
-    """
-    from km.location import default_start
-
-    cur = (start or default_start()).resolve()
-    origin = cur
-    while True:
-        candidate = cur / CONFIG_FILENAME
-        if candidate.is_file():
-            return candidate
-        if cur.parent == cur:
-            break
-        cur = cur.parent
-    sys.stderr.write(f"no {CONFIG_FILENAME} found walking up from {origin}\n")
-    raise SystemExit(2)
-
-
-def resolve_config_path(explicit: str | None, *hints: Path) -> str:
-    """Pick the right config.yaml for this command run.
-
-    Resolution order:
-    1. ``--config`` (whatever the user passed) — used as-is.
-    2. Walk up from the first ``hints`` directory (a path given on the command line).
-    3. Walk up from :func:`km.location.default_start` (``-C/--dir``, then
-       ``$KM_PROJECT_DIR``, then the cwd).
-    """
-    if explicit:
-        return explicit
-    for h in hints:
-        if h is not None:
-            return str(find_config(h))
-    return str(find_config())
 
 
 @dataclass

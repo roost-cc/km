@@ -91,6 +91,7 @@ def rig(tmp_path: Path, monkeypatch):
     for d in ("manifests", "mappings", "runbooks"):
         (proj / d).mkdir(parents=True)
     (proj / "mappings" / "infisical.yaml").write_text("{}\n")
+    (proj / refs.MARKER).touch()
     (proj / "config.yaml").write_text(_config())
     (proj / "runbooks" / "r.md").write_text("# r\n")
     (proj / "manifests" / "m.yaml").write_text(

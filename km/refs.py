@@ -101,7 +101,8 @@ class RefError(ValueError):
 
 class RefUnavailable(RefError):
     """A file of another project that km cannot read (F-180 D2, D7): the
-    checkout directory or its config file is missing, the ``projects:``
+    checkout directory or its config file is missing, the checkout holds
+    no :data:`MARKER` (F-230 A3), the ``projects:``
     entry names an unset variable, km cannot open the file (it is missing
     or not readable), or the file is git-crypt ciphertext.
     The message names the fix."""
@@ -424,8 +425,8 @@ class Loader:
         that ``url`` starts with, its directory with ``$VAR`` expanded and
         resolved against this project's directory. Raises
         :class:`RefUnavailable` for an unset variable, a missing checkout, a
-        config file km cannot open, and a config file that is ciphertext
-        (F-180 D7)."""
+        checkout that holds no :data:`MARKER` (F-230 A3), a config file km
+        cannot open, and a config file that is ciphertext (F-180 D7)."""
         from km._envexpand import expand, undefined  # it imports this module
 
         prefix = max((k for k in self.projects if url.startswith(k)), key=len, default=None)
@@ -444,11 +445,13 @@ class Loader:
             )
         root = self.root / expand(written)
         config = root / CONFIG_FILENAME
+        loader = None
         try:
             root = resolve(root)
             config = root / CONFIG_FILENAME
             loader = self._registry.get(root)
-            if loader is None:
+            # A checkout that exists and holds no marker is not a project (F-230 A3).
+            if loader is None and not (root.is_dir() and not is_project(root)):
                 loader = Loader.open(config, url=prefix, registry=self._registry)
         except RefError as err:
             raise type(err)(f"`{config}` of `{prefix}`: {err.message}") from None
@@ -460,6 +463,11 @@ class Loader:
             ) from None
         except (UnicodeDecodeError, yaml.YAMLError) as err:
             raise RefError(f"cannot load `{config}` of `{prefix}`: {describe_error(err)}") from None
+        if loader is None:
+            raise RefUnavailable(
+                f"`{root}`, the checkout of `{prefix}`, is not a km project: it holds no `{MARKER}`; "
+                f"run `km init {root}` there"
+            )
         return loader, unquote(url[len(prefix) :])
 
 

@@ -9,6 +9,7 @@ import pytest
 from _malformed_yaml import FAILURES, PYYAML_FAILURES, SECRET, text_and_ending
 from _mappings import write_mapping
 
+from km import refs
 from km.commands._validate import _validate_file, _validate_mapping
 from km.config import Destination, Directories, LoadedConfig, MappingFile
 from km.loader import load_publisher
@@ -39,6 +40,7 @@ def _project(tmp_path: Path) -> tuple[Project, LoadedConfig]:
     proj_dir = tmp_path / "proj"
     proj_dir.mkdir()
     (proj_dir / "config.yaml").write_text("schema: 2\n")
+    (proj_dir / refs.MARKER).touch()
     (proj_dir / "mappings").mkdir()
     for name in _DESTINATIONS:
         (proj_dir / "mappings" / f"{name}.yaml").write_text("{}\n")
@@ -1302,6 +1304,7 @@ def _other_project(
     other = tmp_path / "other"
     (other / "manifests").mkdir(parents=True)
     (other / "config.yaml").write_text("schema: 2\n")
+    (other / refs.MARKER).touch()
     (other / "manifests" / "user.yaml").write_text("login: {id: me, url: https://x.test}\n")
     monkeypatch.setenv("KM_TEST_OTHER", str(other))
     if case == "unset":

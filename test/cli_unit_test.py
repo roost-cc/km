@@ -1,4 +1,4 @@
-"""Unit tests for km.config config resolution and km.cli registration."""
+"""Unit tests for km.cli registration."""
 
 from __future__ import annotations
 
@@ -6,29 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from km import refs
 from km.cli import build_parser
-from km.config import find_config
-
-
-def test_find_config_walks_up_to_nearest(tmp_path: Path) -> None:
-    outer = tmp_path / "outer"
-    inner = outer / "mid" / "inner"
-    inner.mkdir(parents=True)
-    outer_cfg = outer / "config.yaml"
-    outer_cfg.write_text("schema: 2\n")
-
-    assert find_config(inner) == outer_cfg
-
-
-def test_find_config_prefers_closest_match(tmp_path: Path) -> None:
-    outer = tmp_path / "outer"
-    inner = outer / "mid" / "inner"
-    inner.mkdir(parents=True)
-    (outer / "config.yaml").write_text("schema: 2\n")
-    inner_cfg = inner / "config.yaml"
-    inner_cfg.write_text("schema: 2\n")
-
-    assert find_config(inner) == inner_cfg
 
 
 def test_shells_subcommand_no_longer_registered(capsys) -> None:
@@ -103,6 +82,7 @@ def test_validate_parses_target_and_envs(capsys) -> None:
 
 
 def _project(tmp_path: Path) -> Path:
+    (tmp_path / refs.MARKER).touch()
     (tmp_path / "config.yaml").write_text(
         "schema: 2\n"
         "environments: [dev, test]\n"

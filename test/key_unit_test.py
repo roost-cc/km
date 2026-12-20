@@ -23,10 +23,9 @@ from fido2.ctap import CtapError
 from fido2.ctap2 import Ctap2
 from fido2.hid import CTAPHID
 
-from km import cli
+from km import cli, refs
 from km.commands import _key
 from km.config import Directories, LoadedConfig
-from km.project import Project
 from km.security_key import Passkey
 
 ERR = CtapError.ERR
@@ -43,9 +42,10 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoadedConfig:
         directories=Directories(),
         key_timeout_seconds=10,
     )
-    monkeypatch.setattr(_key, "resolve_config_path", lambda explicit: str(cfg.path))
+    cfg.path.write_text("schema: 2\n")
+    (tmp_path / refs.MARKER).touch()
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(_key, "load_config", lambda path: cfg)
-    monkeypatch.setattr(_key, "resolve_project", lambda: Project(dir=tmp_path))
     (tmp_path / "manifests").mkdir()
     return cfg
 

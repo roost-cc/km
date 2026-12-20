@@ -195,6 +195,7 @@ def _make_project(tmp_path: Path, config: str = CONFIG, slugs: tuple[str, ...] =
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / "config.yaml").write_text("schema: 2\n" + config.replace("SLUGS", f"[{', '.join(slugs)}]"))
+    (proj / refs.MARKER).touch()
     (proj / "manifests").mkdir()
     (proj / "mappings").mkdir()
     for publisher in ("fake", "other"):
@@ -1569,6 +1570,7 @@ def test_publish_records_what_ensure_creates_and_renders_it_in_the_same_run(tmp_
     (proj / "templates" / "client.env.tmpl").write_text(
         "INFISICAL_PROJECT_ID=${PROJECT_ID}\nINFISICAL_TOKEN=${TOKEN}\n"
     )
+    (proj / refs.MARKER).touch()
     (proj / "config.yaml").write_text(INFISICAL_CONFIG)
     manifest = proj / "manifests" / "infisical" / "local.yaml"
     manifest.write_text(INFISICAL_MANIFEST)

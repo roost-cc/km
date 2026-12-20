@@ -1832,6 +1832,7 @@ def test_new_refuses_manifest_paths_outside_project(
     project.mkdir()
     manifests = manifests.format(outside=outside)
     (project / "config.yaml").write_text(f"schema: 2\ndirectories: {{manifests: '{manifests}'}}\n")
+    (project / refs.MARKER).touch()
     monkeypatch.chdir(project)
     assert main(["new", "login", slug]) == 1
     assert "is outside the project directory" in capsys.readouterr().err
@@ -1864,6 +1865,7 @@ def test_new_reports_a_config_symlink_loop_as_a_config_error(
 ) -> None:
     loop = tmp_path / "config.yaml"
     loop.symlink_to(loop)
+    (tmp_path / refs.MARKER).touch()
     with pytest.raises(SystemExit) as ei:
         main(["--config", str(loop), "new", "login", "x"])
     assert ei.value.code == 2

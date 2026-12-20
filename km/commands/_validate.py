@@ -76,10 +76,11 @@ from km.commands._manifests import (
     read_error,
     secrets_errors,
 )
-from km.config import RETIRED_DIRECTORIES, LoadedConfig, resolve_config_path
+from km.config import RETIRED_DIRECTORIES, LoadedConfig
 from km.config import load as load_config
 from km.errors import describe_error
 from km.loader import load_producer, producer_class
+from km.location import find_project
 from km.manifest_io import effective_login, load_manifest, login_errors, publishers_error
 from km.producers.contract import ProduceContext, Producer, group_entries
 from km.project import Project, load_project
@@ -822,7 +823,7 @@ _RETIRED_DIRS = {
 
 
 def run(args: argparse.Namespace) -> int:
-    cfg = load_config(resolve_config_path(args.config))
+    cfg = load_config(find_project(args.config).config)
     project = load_project(cfg.project_dir)
     target_name: str = args.target
     result = ValidateResult(
