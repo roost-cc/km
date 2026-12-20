@@ -89,12 +89,13 @@ built into `sh`, so the value is in no process's arguments:
    text; git encrypts `config.yaml` and the manifests and nothing else (km asks git about
    sample paths in each directory); the committed `config.yaml` and `manifests/.gitkeep` are
    git-crypt ciphertext; and `git status` prints nothing, also no ignored file.
-5. Before it writes anything, `km init` checks that `DIR` is missing or empty, that `git` and
-   `git-crypt` are on the `PATH`, and, with `--gpg`, that the GPG program (git's `gpg.program`,
-   else `gpg`; a relative path is relative to `DIR`) is on the `PATH` and has a public key for
-   each id. After `git init`, it checks that git has an identity for a commit. With `--gpg`, it
-   then checks the GPG program again in the new repo, because an `includeIf` on the repo's
-   path or branch, or a template's `config`, applies only there. If a step fails, or you press
+5. Before it writes anything, `km init` checks that `DIR` is missing or empty, and that `git`
+   and `git-crypt` are on the `PATH`. After `git init`, it checks that git has an identity for a
+   commit. With `--gpg`, it then checks, in the new repo and with `DIR` as the working
+   directory, that the GPG program (git's `gpg.program`, else `gpg`; a relative path is relative
+   to `DIR`) is on the `PATH` and has a public key for each id. That is where git-crypt runs it,
+   and an `includeIf` on the repo's path or branch, or a template's `config`, applies only
+   there. These checks come before `km init` writes its files. If a step fails, or you press
    Ctrl+C, `km init` removes everything it made, and `DIR` is as it was before. A file that
    `km init` did not write stays, also one that took the place of a file that `km init` wrote.
    If `km init` cannot remove something that it made, its error names it.

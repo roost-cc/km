@@ -375,21 +375,19 @@ def _usable_url(url: str) -> bool:
     return parts.scheme in ("http", "https") and bool(parts.hostname) and not parts.fragment and "#" not in url
 
 
-def _check_gpg(root: Path, ids: list[str], env: dict[str, str], *, in_repo: bool) -> set[str]:
+def _check_gpg(root: Path, ids: list[str], env: dict[str, str]) -> set[str]:
     """Raise :class:`_StepError` unless the GPG program that git-crypt runs
     in the repo ``root`` starts and has a public key for each of ``ids``.
     Returns the fingerprints of those keys.
 
     The program is git's ``gpg.program``, else ``gpg``; a relative path is
-    relative to ``root``, where git-crypt runs. Before the repo exists
-    (``in_repo`` False), ``GIT_DIR`` names its ``.git``, so that git does
-    not read the configuration of a repo around the cwd. Some configuration
-    applies only once the repo exists (an ``includeIf`` on its path or
-    branch, a template's ``config``), so ``km init`` checks again after
-    ``git init``, with ``in_repo`` True."""
-    cwd, git_env = (root, env) if in_repo else (None, {**env, "GIT_DIR": str(root / ".git")})
+    relative to ``root``. git and GPG run in ``root``, as git-crypt runs
+    them: some configuration applies only in the repo (an ``includeIf`` on
+    its path or branch, a template's ``config``), and a program can find
+    its keyring relative to its working directory. So ``km init`` calls
+    this after ``git init``."""
     try:
-        out = _run(["git", "config", "--get", "gpg.program"], cwd=cwd, env=git_env)
+        out = _run(["git", "config", "--get", "gpg.program"], cwd=root, env=env)
         program = os.fsdecode(out.removesuffix(b"\n"))
     except _StepError as err:
         if err.status != 1:  # 1: the setting is not there; any other is a failure
@@ -401,7 +399,7 @@ def _check_gpg(root: Path, ids: list[str], env: dict[str, str], *, in_repo: bool
     keys: set[str] = set()
     for gpg_id in ids:
         try:
-            out = _run([found, "--batch", "--with-colons", "--list-keys", "--", gpg_id], cwd=None, env=env)
+            out = _run([found, "--batch", "--with-colons", "--list-keys", "--", gpg_id], cwd=root, env=env)
         except _StepError as err:
             if err.status is None:
                 raise
@@ -507,10 +505,11 @@ def init(args: argparse.Namespace) -> int:
     becomes a git repo on ``main`` with git-crypt, with the first commit;
     ``args.gpg`` names the GPG users that get the repo's key.
 
-    The checks of ``DIR``, the tools, km's metadata and the GPG keys come
-    before the first write. After ``git init``, km checks git's identity
-    for a commit and, with ``--gpg``, the GPG program and keys again in the
-    new repo; after the commits, it checks the repo (:func:`_check_repo`).
+    The checks of ``DIR``, the tools and km's metadata come before the
+    first write. After ``git init``, km checks git's identity for a commit
+    and, with ``--gpg``, the GPG program and keys in the new repo
+    (:func:`_check_gpg`); after the commits, it checks the repo
+    (:func:`_check_repo`).
     With ``--gpg``, git-crypt makes one commit for each key that the repo
     does not have yet, so two ids for one key give one commit. If a step
     after the first write fails, or
@@ -534,8 +533,6 @@ def init(args: argparse.Namespace) -> int:
     try:
         readme = _readme_url()
         env = _git_env()
-        if args.gpg:
-            _check_gpg(root, args.gpg, env, in_repo=False)
     except _StepError as err:
         return _error(err.detail)
 
@@ -574,7 +571,7 @@ def init(args: argparse.Namespace) -> int:
             _run(["git", "var", "GIT_COMMITTER_IDENT"], cwd=root, env=env)
         except _StepError:
             raise _StepError(_NO_IDENTITY) from None
-        keys = _check_gpg(root, args.gpg, env, in_repo=True) if args.gpg else set()
+        keys = _check_gpg(root, args.gpg, env) if args.gpg else set()
         for rel, content in files.items():
             # Through `DIR`, no symlink followed, each file recorded as made.
             with _held_interrupt():

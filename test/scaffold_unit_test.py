@@ -820,7 +820,6 @@ def test_init_runs_only_its_commands(
     check_gpg = ["git config", "gpg --batch"] if gpg else []
     assert ran == [
         "git rev-parse",
-        *check_gpg,
         "git init",
         "git var",
         "git var",
@@ -1317,8 +1316,8 @@ def test_init_gpg_program_is_checked_where_git_crypt_runs(
     case: str,
 ) -> None:
     """An `includeIf` on the new repo's path or branch applies only once
-    the repo exists: `km init` checks the program again after `git init`,
-    and fails before it writes a file or runs git-crypt. A relative
+    the repo exists: `km init` checks the program after `git init`, and
+    fails before it writes a file or runs git-crypt. A relative
     `gpg.program` is relative to `DIR`, not to the cwd. A `git config`
     that fails (not exit status 1, "not set") stops `km init` too."""
     key = gpg_key("alice")
@@ -1355,6 +1354,48 @@ def test_init_gpg_program_is_checked_where_git_crypt_runs(
         assert "`git config --get gpg.program` failed" in err, err
     assert "git-crypt init" not in ran
     assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+@pytest.mark.parametrize("case", ["gitdir", "onbranch", "template", "keyring-in-dir"])
+def test_init_gpg_program_of_the_new_repo_is_the_one_checked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_config: Path,
+    gpg_key: Callable[[str], str],
+    case: str,
+) -> None:
+    """The global `gpg.program` is missing, and the new repo gets a working
+    one from an `includeIf` on its path or branch, or from a template's
+    `config`: `km init --gpg` succeeds, as git-crypt does in such a repo.
+    A program that finds its keyring only with `DIR` as its working
+    directory works too, because km runs it there, as git-crypt does."""
+    key = gpg_key("alice")
+    gpg = shutil.which("gpg") or "gpg"
+    good = f"[gpg]\n\tprogram = {gpg}\n"
+    include = tmp_path / "include"
+    include.write_text(good)
+    root = tmp_path / "d"
+    if case != "keyring-in-dir":
+        git_config.write_text(git_config.read_text() + f"[gpg]\n\tprogram = {tmp_path / 'missing-global'}\n")
+    if case == "gitdir":
+        git_config.write_text(git_config.read_text() + f'[includeIf "gitdir:{root}/"]\n\tpath = {include}\n')
+    elif case == "onbranch":
+        git_config.write_text(git_config.read_text() + f'[includeIf "onbranch:main"]\n\tpath = {include}\n')
+    elif case == "template":
+        template = tmp_path / "template"
+        template.mkdir()
+        (template / "config").write_text(good)
+        monkeypatch.setenv("GIT_TEMPLATE_DIR", str(template))
+    else:
+        # The cwd is not `DIR`, and has no `.git`.
+        program = tmp_path / "gpg-in-dir"
+        program.write_text(f'#!/bin/sh\ntest -d .git || exit 2\nexec {gpg} "$@"\n')
+        program.chmod(0o755)
+        git_config.write_text(git_config.read_text() + f"[gpg]\n\tprogram = {program}\n")
+        monkeypatch.chdir(tmp_path)
+    assert main(["init", str(root), "--gpg", key]) == 0
+    assert _lines(_git(root, "log", "--format=%s")) == ["Add 1 git-crypt collaborator", "km init"]
+    assert _git(root, "cat-file", "blob", "HEAD:config.yaml").startswith(refs.GIT_CRYPT_HEADER)
 
 
 @pytest.mark.parametrize("gpg", [False, True])
