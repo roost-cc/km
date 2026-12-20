@@ -232,7 +232,9 @@ git-crypt ciphertext.
 
 If `km init` is killed (SIGKILL, power loss) after it wrote `.km` and before the branch moves,
 the next run finds `.km` and does nothing. Ctrl+C before the branch moves, and every failed step
-before it, still remove what `km init` made.
+before it, still remove what `km init` made. If `km init` is killed after the branch moves and
+before git adds `.km` to the index, `git status` shows `.km` as deleted and untracked: run
+`git reset -- .km` in `DIR`. A Ctrl+C there waits until git has added `.km` to the index.
 
 `km new <kind> <slug>` writes `manifests/<slug>.yaml` (the project's `directories.manifests`)
 from the template of that kind for the project's `schema:`. A nested slug such as `a/b` creates

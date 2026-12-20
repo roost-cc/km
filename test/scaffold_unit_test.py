@@ -1715,6 +1715,22 @@ def test_init_mark_keeps_a_commit_that_landed(
         assert "fatal: probe" in err and f"remove {root / refs.MARKER} and run km init again" in err, err
 
 
+def test_init_mark_adds_the_marker_to_the_index_before_an_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ctrl+C comes while git adds the committed `.km` to the repo's index:
+    `km init` waits until git ends, then exits 130. HEAD and the index both
+    hold `.km`, so `git status` shows nothing and a new run finds `.km`."""
+    root = _unmarked(tmp_path / "creds")
+    with monkeypatch.context() as m:
+        _git_on_path(tmp_path, m, f'if [ "$1" = update-index ] && [ -z "$GIT_INDEX_FILE" ]; then {_INTERRUPT}; fi')
+        assert main(["init", str(root)]) == 130
+    assert capsys.readouterr().err == "\naborted\n"
+    assert _lines(_git(root, "log", "--format=%s")) == ["km init: add .km", "old"]
+    assert _git(root, "status", "--porcelain") == b""
+    _runs_again(root, capsys, root)
+
+
 def test_init_mark_does_not_take_another_commit_for_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -772,6 +772,16 @@ def _marker_commit(root: Path, env: dict[str, str], head: str) -> tuple[str, str
     return _commit_id(f"{commit}\n".encode()), blob
 
 
+def _index_marker(root: Path, env: dict[str, str], blob: str) -> _StepError | None:
+    """Add the marker ``blob`` to the index of the repo ``root``, as the
+    commit of :func:`_mark` holds it. Returns git's error, or None."""
+    try:
+        _run(["git", "update-index", "--add", "--cacheinfo", f"100644,{blob},{refs.MARKER}"], cwd=root, env=env)
+    except _StepError as err:
+        return err
+    return None
+
+
 def _mark(root: Path) -> int:
     """Mark the existing project ``root``, which has ``config.yaml`` and no
     :data:`refs.MARKER` (F-230 D4, state 2). km does not read
@@ -781,7 +791,9 @@ def _mark(root: Path) -> int:
     when changes are staged. Else it writes the marker and makes one
     commit that adds only the marker to HEAD's tree (:func:`_marker_commit`),
     and moves HEAD to it only if HEAD has not moved meanwhile. Then it adds
-    the marker to the index, as HEAD has it. If HEAD already holds that
+    the marker to the index, as HEAD has it; a Ctrl+C waits until both
+    steps end. A kill (SIGKILL) between the two leaves the index without
+    the marker, which ``git reset`` of the marker fixes. If HEAD already holds that
     marker (the file was removed from the working tree), km writes it and
     makes no commit. If a step fails, or the user interrupts, before HEAD
     holds the commit, km removes the marker, and the repo is as it was;
@@ -816,6 +828,8 @@ def _mark(root: Path) -> int:
             return _error(f"cannot mark the project in {root}: {err.detail}")
     made = _Made(root)
     commit = blob = ""
+    indexed = False
+    index_error: _StepError | None = None
     interrupt: BaseException | None = None
     try:
         with _held_interrupt():
@@ -823,10 +837,17 @@ def _mark(root: Path) -> int:
         if not no_repo:
             commit, blob = _marker_commit(root, env, head)
             if commit:
-                # git refuses to move HEAD that is no longer at `head`.
-                _run(
-                    ["git", "update-ref", "-m", f"km init: add {refs.MARKER}", "HEAD", commit, head], cwd=root, env=env
-                )
+                # Ctrl+C waits until the index holds the marker too, so
+                # that HEAD never holds it while the index does not.
+                with _held_interrupt():
+                    # git refuses to move HEAD that is no longer at `head`.
+                    _run(
+                        ["git", "update-ref", "-m", f"km init: add {refs.MARKER}", "HEAD", commit, head],
+                        cwd=root,
+                        env=env,
+                    )
+                    index_error = _index_marker(root, env, blob)
+                    indexed = True
     except BaseException as err:
         with _held_interrupt():
             try:
@@ -848,16 +869,17 @@ def _mark(root: Path) -> int:
                 raise
             if not isinstance(err, Exception):
                 interrupt = err  # the commit landed first: km keeps it, and stops after the index
-    if commit:
-        try:
-            _run(["git", "update-index", "--add", "--cacheinfo", f"100644,{blob},{refs.MARKER}"], cwd=root, env=env)
-        except _StepError as err:
-            status = _error(
-                f"km init committed {refs.MARKER} in {root}, but cannot add it to the index: {err.detail}; "
-                f"run `git reset -- {refs.MARKER}` there"
-            )
-            if interrupt is None:
-                return status
+    if commit and not indexed:
+        # git moved HEAD though `git update-ref` failed.
+        with _held_interrupt():
+            index_error = _index_marker(root, env, blob)
+    if index_error is not None:
+        status = _error(
+            f"km init committed {refs.MARKER} in {root}, but cannot add it to the index: {index_error.detail}; "
+            f"run `git reset -- {refs.MARKER}` there"
+        )
+        if interrupt is None:
+            return status
     if interrupt is not None:
         raise interrupt
     if no_repo:
