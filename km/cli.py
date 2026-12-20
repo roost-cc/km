@@ -54,10 +54,12 @@ def build_parser() -> argparse.ArgumentParser:
         publish,
         rotate,
         validate,
+        which,
     )
 
     init.add_parser(subparsers)
     new.add_parser(subparsers)
+    which.add_parser(subparsers)
     validate.add_parser(subparsers)
     publish.add_parser(subparsers)
     rotate.add_parser(subparsers)
