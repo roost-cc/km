@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
+import itertools
 import json
 import os
 import shlex
@@ -374,9 +375,10 @@ def _usable_url(url: str) -> bool:
     return parts.scheme in ("http", "https") and bool(parts.hostname) and not parts.fragment and "#" not in url
 
 
-def _check_gpg(root: Path, ids: list[str], env: dict[str, str], *, in_repo: bool) -> None:
+def _check_gpg(root: Path, ids: list[str], env: dict[str, str], *, in_repo: bool) -> set[str]:
     """Raise :class:`_StepError` unless the GPG program that git-crypt runs
     in the repo ``root`` starts and has a public key for each of ``ids``.
+    Returns the fingerprints of those keys.
 
     The program is git's ``gpg.program``, else ``gpg``; a relative path is
     relative to ``root``, where git-crypt runs. Before the repo exists
@@ -396,31 +398,43 @@ def _check_gpg(root: Path, ids: list[str], env: dict[str, str], *, in_repo: bool
     found = shutil.which(os.path.normpath(root / program) if os.sep in program else program)
     if found is None:
         raise _StepError(f"`{program}` is not on the PATH; km init --gpg needs GPG")
+    keys: set[str] = set()
     for gpg_id in ids:
         try:
-            _run([found, "--batch", "--list-keys", "--", gpg_id], cwd=None, env=env)
+            out = _run([found, "--batch", "--with-colons", "--list-keys", "--", gpg_id], cwd=None, env=env)
         except _StepError as err:
             if err.status is None:
                 raise
             raise _StepError(f"GPG has no public key for `{gpg_id}`") from None
+        # GPG's colon listing: the `fpr` line right after a `pub` line holds
+        # the fingerprint of that primary key in its tenth field.
+        lines = os.fsdecode(out).splitlines()
+        keys.update(
+            n.split(":")[9] for p, n in itertools.pairwise(lines) if p.startswith("pub:") and n.startswith("fpr:")
+        )
+    return keys
 
 
-def _check_repo(root: Path, env: dict[str, str], first: str, files: dict[str, str]) -> None:
+def _check_repo(root: Path, env: dict[str, str], first: str, files: dict[str, str], keys: set[str]) -> None:
     """Raise :class:`_StepError` unless the repo ``root`` holds what
     ``km init`` made, and nothing else: a hook, a template or another
     process can change what git commits. ``first`` is the first commit,
-    ``files`` km's files (path: text).
+    ``files`` km's files (path: text), ``keys`` the fingerprints of the
+    GPG users' keys.
 
-    - The first commit holds exactly km's files; a later commit (one for
-      each key that the repo did not have) changes only files in
-      ``.git-crypt``.
-    - The committed ``.gitattributes`` is km's text, and git's effective
+    - ``HEAD`` is on :data:`_BRANCH`, and the history is the first commit
+      and, after it in a line, one commit for each of ``keys``.
+    - The first commit holds exactly km's files; a later commit changes
+      only files in ``.git-crypt``, which holds one ``.gpg`` file for each
+      of ``keys`` and no other.
+    - Each of km's files has km's text in the working tree, and in the
+      commit too if git-crypt does not encrypt it. Git's effective
       ``filter`` (which also reads a template's ``info/attributes`` and
       ``core.attributesFile``) is ``git-crypt`` for km's files and the
       sample paths (:data:`_SAMPLES`) that :func:`_encrypted` names, and
       unspecified for the others.
     - The committed files with that filter are git-crypt ciphertext.
-    - ``git status`` shows nothing."""
+    - ``git status`` shows nothing, also no ignored file."""
 
     def git(*argv: str) -> bytes:
         return _run(["git", *argv], cwd=root, env=env)
@@ -428,14 +442,28 @@ def _check_repo(root: Path, env: dict[str, str], first: str, files: dict[str, st
     def names(out: bytes) -> list[str]:
         return [os.fsdecode(name) for name in out.split(b"\0") if name]
 
+    if git("symbolic-ref", "HEAD") != f"refs/heads/{_BRANCH}\n".encode():
+        raise _StepError(f"HEAD is not on the branch {_BRANCH} after the commits")
+    # Newest first: `<commit> <parent>...`. The history is a line that ends
+    # in the first commit, with one commit after it for each key.
+    chain = [line.split() for line in os.fsdecode(git("rev-list", "--parents", "HEAD")).splitlines()]
+    linear = all(c[1:] == n[:1] for c, n in zip(chain, chain[1:], strict=False)) and chain[-1:] == [[first]]
+    if not linear or len(chain) != 1 + len(keys):
+        raise _StepError("the history is not the first commit and, after it, one commit for each GPG user's key")
     differ = sorted(set(names(git("ls-tree", "-r", "-z", "--name-only", first))) ^ set(files))
     if differ:
         raise _StepError(f"the first commit differs from km's files in {', '.join(differ)}")
     later = [p for p in names(git("diff", "--name-only", "-z", first, "HEAD")) if not p.startswith(f"{_GIT_CRYPT}/")]
     if later:
         raise _StepError(f"a commit after the first changes {', '.join(later)}")
-    if git("cat-file", "blob", f"HEAD:{_ATTRIBUTES}") != files[_ATTRIBUTES].encode():
-        raise _StepError(f"the committed {_ATTRIBUTES} is not the one km wrote")
+    committed = names(git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", _GIT_CRYPT))
+    if {Path(p).name for p in committed if p.endswith(".gpg")} != {f"{key}.gpg" for key in keys}:
+        raise _StepError(f"the keys in {_GIT_CRYPT} are not the keys of the GPG users")
+    for path, text in files.items():
+        if (root / path).read_bytes() != text.encode():
+            raise _StepError(f"{path} is not the text km wrote")
+        if not _encrypted(path) and git("cat-file", "blob", f"HEAD:{path}") != text.encode():
+            raise _StepError(f"the committed {path} is not the one km wrote")
     samples = [_ENCRYPTED_FILE, *(f"{name}/{sample}" for name in DEFAULT_DIRECTORIES.values() for sample in _SAMPLES)]
     checked = list(dict.fromkeys([*files, *samples]))
     for path, value in _filters(git("check-attr", "-z", "filter", "--", *checked), checked).items():
@@ -445,7 +473,7 @@ def _check_repo(root: Path, env: dict[str, str], first: str, files: dict[str, st
     for path in filter(_encrypted, files):
         if not git("cat-file", "blob", f"HEAD:{path}").startswith(refs.GIT_CRYPT_HEADER):
             raise _StepError(f"the committed {path} is not git-crypt ciphertext")
-    status = names(git("status", "--porcelain", "-z"))
+    status = names(git("status", "--porcelain", "-z", "--ignored", "--untracked-files=all"))
     if status:
         raise _StepError(f"git status is not clean after the commits: {', '.join(status)}")
 
@@ -540,8 +568,7 @@ def init(args: argparse.Namespace) -> int:
             _run(["git", "var", "GIT_COMMITTER_IDENT"], cwd=root, env=env)
         except _StepError:
             raise _StepError(_NO_IDENTITY) from None
-        if args.gpg:
-            _check_gpg(root, args.gpg, env, in_repo=True)
+        keys = _check_gpg(root, args.gpg, env, in_repo=True) if args.gpg else set()
         for rel, content in files.items():
             # Through `DIR`, no symlink followed, each file recorded as made.
             with _held_interrupt():
@@ -554,7 +581,7 @@ def init(args: argparse.Namespace) -> int:
             made.mkdir(root / _GIT_CRYPT, tree=True)
         for gpg_id in args.gpg:
             _run(["git-crypt", "add-gpg-user", "--", gpg_id], cwd=root, env=env)
-        _check_repo(root, env, first, files)
+        _check_repo(root, env, first, files, keys)
         # Inside the `try`: an interrupt while km prints is an interrupt of
         # `km init` too.
         _say(sys.stdout, _next_steps(root, bool(args.gpg), readme))

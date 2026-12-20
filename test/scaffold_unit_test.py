@@ -777,9 +777,12 @@ def test_init_runs_only_its_commands(
         "git commit",
         "git rev-parse",
         *(["git-crypt add-gpg-user"] if gpg else []),
+        "git symbolic-ref",
+        "git rev-list",
         "git ls-tree",
         "git diff",
-        "git cat-file",
+        "git ls-tree",
+        *["git cat-file"] * 5,
         "git check-attr",
         "git cat-file",
         "git cat-file",
@@ -834,17 +837,22 @@ _HOOK_STAGES = "#!/bin/sh\necho notes > notes.txt\ngit add notes.txt\n"
     ("case", "detail"),
     [
         ("manifests-plain", "git's filter for manifests/.gitkeep is `unspecified`, not `git-crypt`"),
-        ("runbooks-encrypted", "git's filter for runbooks/.gitkeep is `git-crypt`, not `unspecified`"),
+        ("runbooks-encrypted", "the committed runbooks/.gitkeep is not the one km wrote"),
         ("manifests-yaml-plain", "git's filter for manifests/x.yaml is `unspecified`, not `git-crypt`"),
         ("runbooks-md-encrypted", "git's filter for runbooks/x.md is `git-crypt`, not `unspecified`"),
         ("runbooks-config-encrypted", "git's filter for runbooks/config.yaml is `git-crypt`, not `unspecified`"),
         ("templates-yaml-encrypted", "git's filter for templates/x.yaml is `git-crypt`, not `unspecified`"),
-        ("attributes-file", "git's filter for runbooks/.gitkeep is `git-crypt`, not `unspecified`"),
-        ("hook-rewrites-attributes", "the committed .gitattributes is not the one km wrote"),
+        ("attributes-file", "the committed runbooks/.gitkeep is not the one km wrote"),
+        ("hook-rewrites-attributes", ".gitattributes is not the text km wrote"),
         ("staged-before", "the first commit differs from km's files in other.txt"),
         ("hook-stages", "the first commit differs from km's files in notes.txt"),
         ("hook-stages-later", "a commit after the first changes notes.txt"),
-        ("post-commit-changes", "git status is not clean after the commits:  M config.yaml"),
+        ("post-commit-changes", "config.yaml is not the text km wrote"),
+        ("hook-resets-key-commit", "the history is not the first commit and, after it, one commit for each"),
+        ("hook-adds-a-commit", "the history is not the first commit and, after it, one commit for each"),
+        ("hook-renames-branch", "HEAD is not on the branch main after the commits"),
+        ("hook-stages-bad-config", "config.yaml is not the text km wrote"),
+        ("hook-adds-ignored-file", "git status is not clean after the commits: !! extra.txt"),
     ],
 )
 def test_init_checks_what_git_committed(
@@ -874,6 +882,20 @@ def test_init_checks_what_git_committed(
         "hook-stages": ("pre-commit", _HOOK_STAGES),
         "hook-stages-later": ("pre-commit", f"#!/bin/sh\n[ -d .git-crypt ] || exit 0\n{_HOOK_STAGES[10:]}"),
         "post-commit-changes": ("post-commit", "#!/bin/sh\necho changed >> config.yaml\n"),
+        "hook-resets-key-commit": (
+            "post-commit",
+            "#!/bin/sh\nif test -d .git-crypt; then git reset -q --hard HEAD^; fi\n",
+        ),
+        "hook-adds-a-commit": (
+            "post-commit",
+            "#!/bin/sh\n[ -f .git/extra ] && exit 0\ntouch .git/extra\ngit commit -q --allow-empty -m extra\n",
+        ),
+        "hook-renames-branch": ("post-commit", "#!/bin/sh\ngit branch -m other\n"),
+        "hook-stages-bad-config": ("pre-commit", "#!/bin/sh\necho invalid > config.yaml\ngit add config.yaml\n"),
+        "hook-adds-ignored-file": (
+            "post-commit",
+            "#!/bin/sh\necho extra.txt >> .git/info/exclude\necho x > extra.txt\n",
+        ),
     }
     if case in hooks:
         name, text = hooks[case]
@@ -908,7 +930,17 @@ def test_init_checks_what_git_committed(
         assert main(["init", str(root), "--gpg", key]) == 1
     out, err = capsys.readouterr()
     assert out == "" and err.count("\n") == 1 and detail in err, err
-    kept = {"staged-before": ["other.txt"], "hook-stages": ["notes.txt"], "hook-stages-later": ["notes.txt"]}
+    kept = {
+        "staged-before": ["other.txt"],
+        "hook-stages": ["notes.txt"],
+        "hook-stages-later": ["notes.txt"],
+        "hook-adds-ignored-file": ["extra.txt"],
+    }
+    if case == "hook-resets-key-commit":
+        # `git reset --hard` can write km's files again: a new file is not
+        # km's, so it stays, and the error names its directory.
+        assert "could not remove" in err or not root.exists(), err
+        return
     assert (_listing(root) if root.exists() else []) == kept.get(case, [])
 
 
