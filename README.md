@@ -83,10 +83,12 @@ built into `sh`, so the value is in no process's arguments:
    each id, in order, and git-crypt adds one commit for each key that the repo does not have
    yet: two ids for one key (its fingerprint and its email) give one commit. Last, `km init`
    checks the result, because a git template (its `info/attributes` or hooks) can change it:
-   the first commit holds only km's files, a collaborator commit changes only `.git-crypt`, the
-   committed `.gitattributes` is km's, git encrypts `config.yaml` and the manifests and nothing
-   else, the committed `config.yaml` and `manifests/.gitkeep` are git-crypt ciphertext, and
-   `git status` prints nothing.
+   the branch is `main`; the history is the first commit and one collaborator commit for each
+   key; the first commit holds only km's files, a collaborator commit changes only `.git-crypt`,
+   and `.git-crypt` holds the key of each GPG user and no other; each of km's files has km's
+   text; git encrypts `config.yaml` and the manifests and nothing else (km asks git about
+   sample paths in each directory); the committed `config.yaml` and `manifests/.gitkeep` are
+   git-crypt ciphertext; and `git status` prints nothing, also no ignored file.
 5. Before it writes anything, `km init` checks that `DIR` is missing or empty, that `git` and
    `git-crypt` are on the `PATH`, and, with `--gpg`, that the GPG program (git's `gpg.program`,
    else `gpg`; a relative path is relative to `DIR`) is on the `PATH` and has a public key for
