@@ -83,10 +83,11 @@ def find_project(config: str | None = None) -> Found:
 def confirm_write(found: Found, command: str, yes: bool) -> None:
     """Ask before ``km <command>`` writes to a project that a subdirectory listing found (F-230
     D7). It returns at once if the search did not find the project that way, or if ``yes``
-    (``-y``). With no terminal on stdin it exits 2; a declined question exits 1."""
+    (``-y``). With no terminal on stdin (also a closed stdin) it exits 2; a declined question
+    exits 1, also an answer that stdin cannot decode or read."""
     if not found.searched or yes:
         return
-    if not sys.stdin.isatty():
+    if sys.stdin is None or not sys.stdin.isatty():
         _fail(
             f"km {command} writes to the project {found.dir}, which km found by its search, and stdin "
             f"is not a terminal to ask; nothing written (pass -y, name the project with -C <dir> or "
@@ -94,7 +95,11 @@ def confirm_write(found: Found, command: str, yes: bool) -> None:
         )
     sys.stderr.write(f"km {command} writes to the project {found.dir}, which km found by its search. Continue? [y/N] ")
     sys.stderr.flush()
-    if sys.stdin.readline().strip().lower() in ("y", "yes"):
+    try:
+        answer = sys.stdin.readline()
+    except (UnicodeDecodeError, OSError):  # a byte that is not text, or a terminal that hung up
+        answer = ""
+    if answer.strip().lower() in ("y", "yes"):
         return
     sys.stderr.write("aborted: nothing written\n")
     raise SystemExit(1)

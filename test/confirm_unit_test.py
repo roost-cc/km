@@ -29,19 +29,23 @@ QUESTION = "km {command} writes to the project {dir}, which km found by its sear
 
 
 class _Stdin:
-    """A stdin with or without a terminal. With ``line`` None, a read fails the test."""
+    """A stdin with or without a terminal. With ``line`` None, a read fails the test; with
+    ``error``, a read raises it."""
 
-    def __init__(self, *, tty: bool, line: str | None = None) -> None:
+    def __init__(self, *, tty: bool, line: str | None = None, error: Exception | None = None) -> None:
         self.tty = tty
         self.line = line
+        self.error = error
         self.reads = 0
 
     def isatty(self) -> bool:
         return self.tty
 
     def readline(self) -> str:
-        assert self.line is not None, "km read stdin"
         self.reads += 1
+        if self.error is not None:
+            raise self.error
+        assert self.line is not None, "km read stdin"
         return self.line
 
 
@@ -75,8 +79,25 @@ def test_any_other_answer_aborts_with_exit_1(tmp_path, monkeypatch, capsys, answ
     assert capsys.readouterr().err == QUESTION.format(command="new", dir=tmp_path) + "aborted: nothing written\n"
 
 
-def test_no_terminal_exits_2_and_names_the_ways_on(tmp_path, monkeypatch, capsys):
-    _stdin(monkeypatch, tty=False)
+@pytest.mark.parametrize(
+    "error",
+    [UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "invalid continuation byte"), OSError(5, "Input/output error")],
+    ids=["not utf-8", "eio"],
+)
+def test_an_answer_that_stdin_cannot_read_aborts_with_exit_1(tmp_path, monkeypatch, capsys, error):
+    _stdin(monkeypatch, tty=True, error=error)
+    with pytest.raises(SystemExit) as e:
+        confirm_write(_found(tmp_path), "new", False)
+    assert e.value.code == 1
+    assert capsys.readouterr().err == QUESTION.format(command="new", dir=tmp_path) + "aborted: nothing written\n"
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["not a terminal", "closed"])
+def test_no_terminal_exits_2_and_names_the_ways_on(tmp_path, monkeypatch, capsys, closed):
+    if closed:
+        monkeypatch.setattr(sys, "stdin", None)  # what Python sets when fd 0 is closed
+    else:
+        _stdin(monkeypatch, tty=False)
     with pytest.raises(SystemExit) as e:
         confirm_write(_found(tmp_path), "publish", False)
     assert e.value.code == 2
