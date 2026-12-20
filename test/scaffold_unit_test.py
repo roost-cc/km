@@ -799,6 +799,18 @@ def test_init_branch_has_one_definition(
     assert "main" not in out
 
 
+def test_init_writes_and_checks_one_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The writer and the checks take the placeholder's name from one
+    definition: another name gives a project that passes the checks, with
+    that name in each km directory and the manifests one encrypted."""
+    monkeypatch.setattr(_scaffold, "_PLACEHOLDER", ".keep")
+    assert main(["init", str(tmp_path)]) == 0
+    keeps = sorted(f"{name}/.keep" for name in DEFAULT_DIRECTORIES.values())
+    assert sorted(_lines(_git(tmp_path, "ls-files"))) == sorted([".gitattributes", "config.yaml", *keeps])
+    assert _git(tmp_path, "cat-file", "blob", "HEAD:manifests/.keep").startswith(refs.GIT_CRYPT_HEADER)
+    assert _git(tmp_path, "cat-file", "blob", "HEAD:runbooks/.keep") == b""
+
+
 def test_init_encrypts_config_and_manifests_only(project: Path) -> None:
     assert _git(project, "cat-file", "blob", "HEAD:config.yaml").startswith(refs.GIT_CRYPT_HEADER)
     assert yaml.safe_load((project / "config.yaml").read_text())["schema"] == max(refs.SUPPORTED_SCHEMAS)
@@ -823,6 +835,11 @@ _HOOK_STAGES = "#!/bin/sh\necho notes > notes.txt\ngit add notes.txt\n"
     [
         ("manifests-plain", "git's filter for manifests/.gitkeep is `unspecified`, not `git-crypt`"),
         ("runbooks-encrypted", "git's filter for runbooks/.gitkeep is `git-crypt`, not `unspecified`"),
+        ("manifests-yaml-plain", "git's filter for manifests/x.yaml is `unspecified`, not `git-crypt`"),
+        ("runbooks-md-encrypted", "git's filter for runbooks/x.md is `git-crypt`, not `unspecified`"),
+        ("runbooks-config-encrypted", "git's filter for runbooks/config.yaml is `git-crypt`, not `unspecified`"),
+        ("templates-yaml-encrypted", "git's filter for templates/x.yaml is `git-crypt`, not `unspecified`"),
+        ("attributes-file", "git's filter for runbooks/.gitkeep is `git-crypt`, not `unspecified`"),
         ("hook-rewrites-attributes", "the committed .gitattributes is not the one km wrote"),
         ("staged-before", "the first commit differs from km's files in other.txt"),
         ("hook-stages", "the first commit differs from km's files in notes.txt"),
@@ -866,6 +883,17 @@ def test_init_checks_what_git_committed(
         (template / "info" / "attributes").write_text("manifests/** !filter\n")
     elif case == "runbooks-encrypted":
         (template / "info" / "attributes").write_text("runbooks/** filter=git-crypt\n")
+    elif case == "attributes-file":
+        (tmp_path / "attributes").write_text("runbooks/** filter=git-crypt\n")
+        git_config.write_text(git_config.read_text() + f"[core]\n\tattributesFile = {tmp_path / 'attributes'}\n")
+    elif case.endswith(("-plain", "-encrypted")):
+        rule = {
+            "manifests-yaml-plain": "manifests/**/*.yaml !filter",
+            "runbooks-md-encrypted": "runbooks/*.md filter=git-crypt",
+            "runbooks-config-encrypted": "runbooks/config.yaml filter=git-crypt",
+            "templates-yaml-encrypted": "templates/*.yaml filter=git-crypt",
+        }[case]
+        (template / "info" / "attributes").write_text(f"{rule}\n")
     root = tmp_path / "d"
     run = _scaffold._run
 

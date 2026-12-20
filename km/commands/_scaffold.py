@@ -285,6 +285,28 @@ _BRANCH = "main"
 """The first branch of a new project: `git init -b` and the printed steps
 both name it."""
 
+# The new project's layout. `init` writes its files and `.gitattributes`
+# from these names, and `_check_repo` checks the repo against them.
+_ATTRIBUTES = ".gitattributes"
+_PLACEHOLDER = ".gitkeep"
+"""The empty file in each km directory, so that git keeps the directory."""
+_GIT_CRYPT = ".git-crypt"
+"""The tree that `git-crypt add-gpg-user` commits the GPG users' keys in."""
+_ENCRYPTED_FILE = refs.CONFIG_FILENAME
+"""git-crypt encrypts the file of this name at the top of the repo..."""
+_ENCRYPTED_DIR = DEFAULT_DIRECTORIES["manifests"]
+"""... and every file below this directory, and nothing else."""
+_SAMPLES = (_PLACEHOLDER, "x.yaml", "x.md", refs.CONFIG_FILENAME, "a/b.yaml", "a/b.md")
+"""Paths below each km directory whose effective git-crypt filter
+`_check_repo` checks: names, extensions and depths that later files have."""
+
+
+def _encrypted(path: str) -> bool:
+    """Whether km's ``.gitattributes`` makes git-crypt encrypt ``path``, a
+    path relative to the top of the repo."""
+    return path == _ENCRYPTED_FILE or path.startswith(f"{_ENCRYPTED_DIR}/")
+
+
 _NO_IDENTITY = (
     "git has no identity for a commit; set one with `git config --global user.name <name>` "
     "and `git config --global user.email <email>`"
@@ -383,19 +405,20 @@ def _check_gpg(root: Path, ids: list[str], env: dict[str, str], *, in_repo: bool
             raise _StepError(f"GPG has no public key for `{gpg_id}`") from None
 
 
-def _check_repo(root: Path, env: dict[str, str], first: str, attributes: str, paths: list[str]) -> None:
+def _check_repo(root: Path, env: dict[str, str], first: str, files: dict[str, str]) -> None:
     """Raise :class:`_StepError` unless the repo ``root`` holds what
     ``km init`` made, and nothing else: a hook, a template or another
     process can change what git commits. ``first`` is the first commit,
-    ``paths`` km's files and ``attributes`` the text of its
-    ``.gitattributes``.
+    ``files`` km's files (path: text).
 
-    - The first commit holds exactly ``paths``; a later commit (one per
-      ``--gpg`` id) changes only files in ``.git-crypt``.
+    - The first commit holds exactly km's files; a later commit (one for
+      each key that the repo did not have) changes only files in
+      ``.git-crypt``.
     - The committed ``.gitattributes`` is km's text, and git's effective
-      ``filter`` (which also reads a template's ``info/attributes``) is
-      ``git-crypt`` for ``config.yaml`` and ``manifests/.gitkeep`` and
-      unspecified for the other files.
+      ``filter`` (which also reads a template's ``info/attributes`` and
+      ``core.attributesFile``) is ``git-crypt`` for km's files and the
+      sample paths (:data:`_SAMPLES`) that :func:`_encrypted` names, and
+      unspecified for the others.
     - The committed files with that filter are git-crypt ciphertext.
     - ``git status`` shows nothing."""
 
@@ -405,20 +428,21 @@ def _check_repo(root: Path, env: dict[str, str], first: str, attributes: str, pa
     def names(out: bytes) -> list[str]:
         return [os.fsdecode(name) for name in out.split(b"\0") if name]
 
-    differ = sorted(set(names(git("ls-tree", "-r", "-z", "--name-only", first))) ^ set(paths))
+    differ = sorted(set(names(git("ls-tree", "-r", "-z", "--name-only", first))) ^ set(files))
     if differ:
         raise _StepError(f"the first commit differs from km's files in {', '.join(differ)}")
-    later = [p for p in names(git("diff", "--name-only", "-z", first, "HEAD")) if not p.startswith(".git-crypt/")]
+    later = [p for p in names(git("diff", "--name-only", "-z", first, "HEAD")) if not p.startswith(f"{_GIT_CRYPT}/")]
     if later:
         raise _StepError(f"a commit after the first changes {', '.join(later)}")
-    if git("cat-file", "blob", "HEAD:.gitattributes") != attributes.encode():
-        raise _StepError("the committed .gitattributes is not the one km wrote")
-    encrypted = [refs.CONFIG_FILENAME, f"{DEFAULT_DIRECTORIES['manifests']}/.gitkeep"]
-    for path, value in _filters(git("check-attr", "-z", "filter", "--", *paths), paths).items():
-        wanted = "git-crypt" if path in encrypted else "unspecified"
+    if git("cat-file", "blob", f"HEAD:{_ATTRIBUTES}") != files[_ATTRIBUTES].encode():
+        raise _StepError(f"the committed {_ATTRIBUTES} is not the one km wrote")
+    samples = [_ENCRYPTED_FILE, *(f"{name}/{sample}" for name in DEFAULT_DIRECTORIES.values() for sample in _SAMPLES)]
+    checked = list(dict.fromkeys([*files, *samples]))
+    for path, value in _filters(git("check-attr", "-z", "filter", "--", *checked), checked).items():
+        wanted = "git-crypt" if _encrypted(path) else "unspecified"
         if value != wanted:
             raise _StepError(f"git's filter for {path} is `{value}`, not `{wanted}`")
-    for path in encrypted:
+    for path in filter(_encrypted, files):
         if not git("cat-file", "blob", f"HEAD:{path}").startswith(refs.GIT_CRYPT_HEADER):
             raise _StepError(f"the committed {path} is not git-crypt ciphertext")
     status = names(git("status", "--porcelain", "-z"))
@@ -485,14 +509,14 @@ def init(args: argparse.Namespace) -> int:
     directories = ", ".join(f"{key}: {name}" for key, name in DEFAULT_DIRECTORIES.items())
     text = render(schema, "project", schema=str(schema), directories=f"{{{directories}}}")
     attributes = "".join(
-        f"{pattern} filter=git-crypt diff=git-crypt\n"
-        for pattern in (f"/{refs.CONFIG_FILENAME}", f"{DEFAULT_DIRECTORIES['manifests']}/**")
+        f"{pattern} filter=git-crypt diff=git-crypt\n" for pattern in (f"/{_ENCRYPTED_FILE}", f"{_ENCRYPTED_DIR}/**")
     )
-    entries = [
-        (Path(".gitattributes"), attributes),
-        *((Path(name) / ".gitkeep", "") for name in DEFAULT_DIRECTORIES.values()),
-        (Path(refs.CONFIG_FILENAME), text),
-    ]
+    # km's files, in the order km writes them (path relative to `DIR`: text).
+    files = {
+        _ATTRIBUTES: attributes,
+        **{f"{name}/{_PLACEHOLDER}": "" for name in DEFAULT_DIRECTORIES.values()},
+        refs.CONFIG_FILENAME: text,
+    }
     made = _Made(next(p for p in (root, *root.parents) if p.exists()))
     try:
         # The missing parents and `DIR`, one level at a time. km owns only
@@ -518,20 +542,19 @@ def init(args: argparse.Namespace) -> int:
             raise _StepError(_NO_IDENTITY) from None
         if args.gpg:
             _check_gpg(root, args.gpg, env, in_repo=True)
-        for rel, content in entries:
+        for rel, content in files.items():
             # Through `DIR`, no symlink followed, each file recorded as made.
             with _held_interrupt():
                 write_new(root / rel, content, root, made=made)
-        paths = [str(rel) for rel, _ in entries]
         _run(["git-crypt", "init"], cwd=root, env=env)
-        _run(["git", "add", "--force", "--", *paths], cwd=root, env=env)
+        _run(["git", "add", "--force", "--", *files], cwd=root, env=env)
         _run(["git", "commit", "--quiet", "-m", "km init"], cwd=root, env=env)
         first = _commit_id(_run(["git", "rev-parse", "HEAD"], cwd=root, env=env))
         if args.gpg:
-            made.mkdir(root / ".git-crypt", tree=True)
+            made.mkdir(root / _GIT_CRYPT, tree=True)
         for gpg_id in args.gpg:
             _run(["git-crypt", "add-gpg-user", "--", gpg_id], cwd=root, env=env)
-        _check_repo(root, env, first, attributes, paths)
+        _check_repo(root, env, first, files)
         # Inside the `try`: an interrupt while km prints is an interrupt of
         # `km init` too.
         _say(sys.stdout, _next_steps(root, bool(args.gpg), readme))
