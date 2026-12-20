@@ -116,3 +116,48 @@ def test_undeclared_target_or_env_is_a_usage_error(tmp_path, capsys, command) ->
         main(["-C", str(proj), command, "local", "prod", *extra])
     assert exc.value.code == 2
     assert "unknown environment(s) prod; config.yaml declares: dev, test" in (capsys.readouterr().err)
+
+
+# F-230 R1-31, R1-32: the help, the README, the example config and the config template name
+# the marker and the variables that km reads. The tests look for those names, not for prose.
+_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _option_help(flag: str) -> str:
+    """The help text of the global option ``flag``, on one line."""
+    action = next(a for a in build_parser()._actions if flag in a.option_strings)
+    return " ".join(action.help.split())
+
+
+def test_the_global_help_names_the_marker_and_the_variable() -> None:
+    from km.location import ENV_VAR
+
+    config, directory = _option_help("--config"), _option_help("-C")
+    assert refs.MARKER in config
+    assert refs.MARKER in directory
+    assert f"${ENV_VAR}" in directory
+    assert "overrides" in directory
+
+
+def test_the_readme_names_what_km_reads_to_find_the_project() -> None:
+    from km.location import CEILING_VAR, ENV_VAR
+
+    readme = (_ROOT / "README.md").read_text(encoding="utf-8")
+    for token in (refs.MARKER, ENV_VAR, CEILING_VAR, "km init", "| `km which`", "-y/--yes", "An existing project"):
+        assert token in readme, token
+
+
+def test_the_example_config_names_the_marker() -> None:
+    assert f"`{refs.MARKER}`" in (_ROOT / "config.example.yaml").read_text(encoding="utf-8")
+
+
+def test_the_config_template_names_the_marker_and_the_variable() -> None:
+    from km.commands._scaffold import render
+    from km.location import ENV_VAR
+
+    text = render(
+        max(refs.SUPPORTED_SCHEMAS), "project", schema="2", directories="{}", marker=refs.MARKER, env_var=ENV_VAR
+    )
+    assert refs.MARKER in text
+    assert f"${ENV_VAR}" in text
+    assert "${" not in text

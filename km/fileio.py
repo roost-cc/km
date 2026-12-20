@@ -26,10 +26,11 @@ _held = threading.local()
 
 
 @contextlib.contextmanager
-def locked(dirs: Iterable[Path]) -> Iterator[None]:
+def locked(dirs: Iterable[Path], *, create: bool = True) -> Iterator[None]:
     """Hold an exclusive kernel lock on each directory in ``dirs``.
 
-    A missing directory is created first. The locks are taken in sorted
+    A missing directory is created first, or with ``create`` false is an
+    :class:`OSError` (``km init`` creates only what it can remove). The locks are taken in sorted
     order, so two runs never each hold one lock and wait forever for the
     other's. Re-entrant within a thread: a directory the thread already
     holds is not locked again, so a writer can run inside another
@@ -38,7 +39,8 @@ def locked(dirs: Iterable[Path]) -> Iterator[None]:
     held: dict[Path, int] = _held.__dict__.setdefault("dirs", {})
     with contextlib.ExitStack() as stack:
         for d in sorted({d.resolve() for d in dirs}):
-            d.mkdir(parents=True, exist_ok=True)
+            if create:
+                d.mkdir(parents=True, exist_ok=True)
             if held.get(d):
                 held[d] += 1
                 stack.callback(held.__setitem__, d, held[d] - 1)

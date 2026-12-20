@@ -27,6 +27,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable, Iterator
 from importlib.metadata import PackageNotFoundError, metadata
@@ -36,7 +37,8 @@ from string import Template
 from typing import TextIO
 from urllib.parse import urlsplit
 
-from km import fileio, refs
+from km import fileio, location, refs
+from km.commands import write_paths
 from km.config import DEFAULT_DIRECTORIES
 from km.config import load as load_config
 from km.errors import describe_error, one_line, report_error
@@ -140,21 +142,25 @@ def _error(msg: str) -> int:
 
 
 def _say(stream: TextIO, text: str) -> None:
-    """Write ``text`` to ``stream`` after a file is written; a failed
-    write (a closed pipe, for example) is ignored."""
+    """Write ``text`` to ``stream`` after a file is written, a path in it
+    as the bytes that the file system holds (:func:`write_paths`, as
+    ``km which`` prints it). A failed write (a closed pipe, for example)
+    is ignored: the work is done."""
     with contextlib.suppress(OSError):
-        stream.write(text)
+        write_paths(stream, text)
 
 
 class _StepError(Exception):
     """A step of ``km init`` failed. ``detail`` says which, on one line,
     with the failed command's error text. ``status`` is the command's exit
-    status, None when no command ran to its end."""
+    status, None when no command ran to its end; ``stderr`` is what it
+    wrote there."""
 
-    def __init__(self, detail: str, status: int | None = None) -> None:
+    def __init__(self, detail: str, status: int | None = None, stderr: bytes = b"") -> None:
         super().__init__(detail)
         self.detail = detail
         self.status = status
+        self.stderr = stderr
 
 
 @contextlib.contextmanager
@@ -291,7 +297,7 @@ def _run(argv: list[str], *, cwd: Path | None, env: dict[str, str]) -> bytes:
         raise _StepError(f"`{shlex.join(argv)}` cannot start: {describe_error(err)}") from None
     if proc.returncode != 0:
         detail = " ".join(proc.stderr.decode(errors="replace").split())
-        raise _StepError(f"`{shlex.join(argv)}` failed: {detail}", proc.returncode)
+        raise _StepError(f"`{shlex.join(argv)}` failed: {detail}", proc.returncode, proc.stderr)
     return proc.stdout
 
 
@@ -531,11 +537,46 @@ def init(args: argparse.Namespace) -> int:
     the user interrupts, ``km init`` removes what it made (see
     :class:`_Made`), so it can run again: a file that it did not write
     stays, also at a path where km wrote one. A path that km cannot remove
-    is named in the error."""
+    is named in the error.
+
+    Runs of ``km init`` in one parent directory take turns (a lock on that
+    directory, :func:`km.fileio.locked`): a run looks at ``DIR`` only
+    after another run there has ended, so it never takes the other run's
+    unfinished files for a project, and the other run never removes what
+    this run made."""
     try:
         root = refs.resolve(Path(args.dir))
     except OSError as err:
         return _error(f"cannot resolve {args.dir}: {describe_error(err)}")
+    made = _Made(next(p for p in (root, *root.parents) if p.exists()))
+    try:
+        # The missing parents of `DIR`, one level at a time. km owns only
+        # what its own mkdir made: a directory that another process made
+        # first is not km's to remove. km makes nothing at or above
+        # `made.top`, which existed: if it went away, the next mkdir fails.
+        for d in reversed(root.parents):
+            if made.top in d.parents and not d.is_dir():
+                with contextlib.suppress(FileExistsError):
+                    made.mkdir(d)
+        with fileio.locked([root.parent], create=False):
+            status = _init(args, root, made)
+    except BaseException as err:
+        with _held_interrupt():
+            status = _undo(made, err, f"cannot write a project in {root}", root)
+            if status is not None:
+                return status
+        raise
+    if status:
+        # `DIR` was refused before any write: the parents km made go too.
+        left = made.undo()
+        if left:
+            _error(f"km init could not remove {', '.join(left)}")
+    return status
+
+
+def _init(args: argparse.Namespace, root: Path, made: _Made) -> int:
+    """:func:`init` on ``root``, under the lock on its parent; ``made``
+    records what this run makes."""
     if refs.is_project(root):
         _say(sys.stdout, f"{refs.MARKER} already present in {root}\n")
         return 0
@@ -558,7 +599,14 @@ def init(args: argparse.Namespace) -> int:
 
     schema = max(refs.SUPPORTED_SCHEMAS)
     directories = ", ".join(f"{key}: {name}" for key, name in DEFAULT_DIRECTORIES.items())
-    text = render(schema, "project", schema=str(schema), directories=f"{{{directories}}}", marker=refs.MARKER)
+    text = render(
+        schema,
+        "project",
+        schema=str(schema),
+        directories=f"{{{directories}}}",
+        marker=refs.MARKER,
+        env_var=location.ENV_VAR,
+    )
     attributes = "".join(
         f"{pattern} filter=git-crypt diff=git-crypt\n" for pattern in (f"/{_ENCRYPTED_FILE}", f"{_ENCRYPTED_DIR}/**")
     )
@@ -570,59 +618,56 @@ def init(args: argparse.Namespace) -> int:
         # Last: a run that stops half way leaves no marked directory.
         refs.MARKER: "",
     }
-    made = _Made(next(p for p in (root, *root.parents) if p.exists()))
+    if made.top in root.parents and not root.is_dir():
+        with contextlib.suppress(FileExistsError):
+            made.mkdir(root)
+    # `.git` before anything in `DIR`: `git init` also succeeds on a
+    # `.git` that exists, so the mkdir proves that this run, and not
+    # another one at the same time, makes the repo. A `.git`, or a km
+    # directory, that exists stops km as not empty.
+    made.mkdir(root / ".git", tree=True)
+    for name in DEFAULT_DIRECTORIES.values():
+        made.mkdir(root / name)
+    _run(["git", "init", "--quiet", "-b", _BRANCH, str(root)], cwd=root, env=env)
     try:
-        # The missing parents and `DIR`, one level at a time. km owns only
-        # what its own mkdir made: a directory that another process made
-        # first is not km's to remove. km makes nothing at or above
-        # `made.top`, which existed: if it went away, the next mkdir fails.
-        for d in (*reversed(root.parents), root):
-            if made.top in d.parents and not d.is_dir():
-                with contextlib.suppress(FileExistsError):
-                    made.mkdir(d)
-        # `.git` before anything in `DIR`: `git init` also succeeds on a
-        # `.git` that exists, so the mkdir proves that this run, and not
-        # another one at the same time, makes the repo. A `.git`, or a km
-        # directory, that exists stops km as not empty.
-        made.mkdir(root / ".git", tree=True)
-        for name in DEFAULT_DIRECTORIES.values():
-            made.mkdir(root / name)
-        _run(["git", "init", "--quiet", "-b", _BRANCH, str(root)], cwd=root, env=env)
-        try:
-            _run(["git", "var", "GIT_AUTHOR_IDENT"], cwd=root, env=env)
-            _run(["git", "var", "GIT_COMMITTER_IDENT"], cwd=root, env=env)
-        except _StepError:
-            raise _StepError(_NO_IDENTITY) from None
-        keys = _check_gpg(root, args.gpg, env) if args.gpg else set()
-        for rel, content in files.items():
-            # Through `DIR`, no symlink followed, each file recorded as made.
-            with _held_interrupt():
-                write_new(root / rel, content, root, made=made)
-        _run(["git-crypt", "init"], cwd=root, env=env)
-        _run(["git", "add", "--force", "--", *files], cwd=root, env=env)
-        _run(["git", "commit", "--quiet", "-m", "km init"], cwd=root, env=env)
-        first = _commit_id(_run(["git", "rev-parse", "HEAD"], cwd=root, env=env))
-        if args.gpg:
-            made.mkdir(root / _GIT_CRYPT, tree=True)
-        for gpg_id in args.gpg:
-            _run(["git-crypt", "add-gpg-user", "--", gpg_id], cwd=root, env=env)
-        _check_repo(root, env, first, files, keys)
-        # Inside the `try`: an interrupt while km prints is an interrupt of
-        # `km init` too.
-        _say(sys.stdout, _next_steps(root, bool(args.gpg), readme))
-        return 0
-    except BaseException as err:
+        _run(["git", "var", "GIT_AUTHOR_IDENT"], cwd=root, env=env)
+        _run(["git", "var", "GIT_COMMITTER_IDENT"], cwd=root, env=env)
+    except _StepError:
+        raise _StepError(_NO_IDENTITY) from None
+    keys = _check_gpg(root, args.gpg, env) if args.gpg else set()
+    for rel, content in files.items():
+        # Through `DIR`, no symlink followed, each file recorded as made.
         with _held_interrupt():
-            status = _undo(made, err, f"cannot write a project in {root}", root)
-            if status is not None:
-                return status
-        raise
+            write_new(root / rel, content, root, made=made)
+    _run(["git-crypt", "init"], cwd=root, env=env)
+    if _not_top(root, env):
+        raise _StepError(f"git does not take {root} as the top of its new repo")
+    _run(["git", "add", "--force", "--", *files], cwd=root, env=env)
+    _run(["git", "commit", "--quiet", "-m", "km init"], cwd=root, env=env)
+    first = _commit_id(_run(["git", "rev-parse", "HEAD"], cwd=root, env=env))
+    if args.gpg:
+        made.mkdir(root / _GIT_CRYPT, tree=True)
+    for gpg_id in args.gpg:
+        _run(["git-crypt", "add-gpg-user", "--", gpg_id], cwd=root, env=env)
+    _check_repo(root, env, first, files, keys)
+    # Inside the caller's `try`: an interrupt while km prints is an
+    # interrupt of `km init` too.
+    _say(sys.stdout, _next_steps(root, bool(args.gpg), readme))
+    return 0
 
 
 def _not_empty(root: Path) -> str:
+    """Why km init refuses ``root``, which is not empty and has no regular
+    file ``config.yaml``: it names an entry of that name that is not one."""
+    config = root / refs.CONFIG_FILENAME
+    what = (
+        f"{config} is not a regular file"
+        if os.path.lexists(config)
+        else f"{root} is not empty and has no {refs.CONFIG_FILENAME}"
+    )
     return (
-        f"{root} is not empty and has no {refs.CONFIG_FILENAME}; km init writes a new project in a "
-        f"missing or empty directory, and marks a project that has {refs.CONFIG_FILENAME}"
+        f"{what}; km init writes a new project in a missing or empty directory, and marks a "
+        f"project that has {refs.CONFIG_FILENAME} as a regular file"
     )
 
 
@@ -641,7 +686,7 @@ def _undo(made: _Made, err: BaseException, failed: str, root: Path) -> int | Non
         _say(sys.stdout, f"{refs.MARKER} already present in {root}\n")
         return 0
     if left:
-        undone = f"km init could not remove {', '.join(left)}"
+        undone = f"km init could not remove {', '.join(left)}; remove it before you run km init again"
     elif getattr(err, "__notes__", None):
         # A note names a cleanup inside the failed step that failed too,
         # such as the removal of a staging file (fileio).
@@ -668,24 +713,63 @@ def _undo(made: _Made, err: BaseException, failed: str, root: Path) -> int | Non
     return None
 
 
-def _head(root: Path, env: dict[str, str]) -> bytes:
-    """The commit id of HEAD in the repo ``root``, empty in a repo with no
+def _head(root: Path, env: dict[str, str]) -> str:
+    """The commit id of HEAD in the repo ``root``, "" in a repo with no
     commit yet."""
     try:
-        return _run(["git", "rev-parse", "--quiet", "--verify", "HEAD"], cwd=root, env=env)
+        return _run(["git", "rev-parse", "--quiet", "--verify", "HEAD"], cwd=root, env=env).decode().strip()
     except _StepError as err:
         if err.status != 1:  # 1: no commit yet
             raise
-        return b""
+        return ""
 
 
-def _moved(root: Path, env: dict[str, str], head: bytes) -> bool:
-    """Whether HEAD in ``root`` is no longer ``head``. False if git cannot
-    say."""
+def _not_top(root: Path, env: dict[str, str]) -> str:
+    """Why ``root`` is not the top of a git repo, or "" when it is
+    (Decisions A4, A8.1). Only a clean answer counts (Decision R1-2):
+    ``git rev-parse --is-inside-work-tree`` prints ``true`` or ``false``,
+    or fails with git's own "not a git repository" error, which
+    ``LC_ALL=C`` keeps in English. With ``true``, git's top of the work
+    tree must be ``root``: the ceiling in ``env`` cannot hold a parent
+    whose path has ``os.pathsep`` in it. Raises :class:`_StepError` for
+    any other answer, such as "detected dubious ownership"."""
+    no_repo = f"{root} is not the top of a git repo"
     try:
-        return _head(root, env) != head
-    except _StepError:
-        return False
+        out = _run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root, env={**env, "LC_ALL": "C"})
+    except _StepError as err:
+        if err.status == 128 and err.stderr.startswith(b"fatal: not a git repository"):
+            return no_repo
+        raise
+    if out == b"false\n":
+        return no_repo
+    if out != b"true\n":
+        raise _StepError(f"`git rev-parse --is-inside-work-tree` printed {out!r}, not true or false")
+    top = _run(["git", "rev-parse", "--show-toplevel"], cwd=root, env=env).removesuffix(b"\n")
+    return "" if refs.resolve(Path(os.fsdecode(top))) == root else no_repo
+
+
+def _marker_commit(root: Path, env: dict[str, str], head: str) -> tuple[str, str]:
+    """``(commit, blob)``: a new commit whose parent is ``head`` (none in a
+    repo with no commit) and whose tree is ``head``'s tree with the empty
+    :data:`refs.MARKER` (``blob``) added; commit is "" when that tree
+    already holds that marker. git's plumbing builds it in an index of its
+    own, so no hook runs, and no other path of the index or the working
+    tree reaches the commit. HEAD and the repo's index stay as they are."""
+    with tempfile.TemporaryDirectory() as tmp:
+        own = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+
+        def git(*argv: str) -> str:
+            return _run(["git", *argv], cwd=root, env=own).decode().strip()
+
+        git("read-tree", head or "--empty")
+        blob = git("hash-object", "-w", "--stdin")  # stdin is empty: the marker's text
+        git("update-index", "--add", "--cacheinfo", f"100644,{blob},{refs.MARKER}")
+        tree = git("write-tree")
+        if head and git("rev-parse", f"{head}^{{tree}}") == tree:
+            return "", blob
+        parent = ["-p", head] if head else []
+        commit = git("commit-tree", tree, *parent, "-m", f"km init: add {refs.MARKER}")
+    return _commit_id(f"{commit}\n".encode()), blob
 
 
 def _mark(root: Path) -> int:
@@ -693,32 +777,32 @@ def _mark(root: Path) -> int:
     :data:`refs.MARKER` (F-230 D4, state 2). km does not read
     ``config.yaml``.
 
-    If ``root`` is the top of a git repo, km refuses when changes are
-    staged; else it writes the marker and commits only that file. If HEAD
-    already holds that marker (the file was removed from the working
-    tree), km writes it and makes no commit. If the commit fails, or the
-    user interrupts before HEAD moves, km unstages the marker and removes
-    it; after HEAD moves, km keeps both. If ``root`` is not the top of a
-    git repo, or ``git`` is not on the PATH, km writes the marker and makes
-    no commit (Decision A4). If git fails to say whether ``root`` is the
-    top of a repo, km writes nothing and exits non-zero (Decision R1-2)."""
+    If ``root`` is the top of a git repo (:func:`_not_top`), km refuses
+    when changes are staged. Else it writes the marker and makes one
+    commit that adds only the marker to HEAD's tree (:func:`_marker_commit`),
+    and moves HEAD to it only if HEAD has not moved meanwhile. Then it adds
+    the marker to the index, as HEAD has it. If HEAD already holds that
+    marker (the file was removed from the working tree), km writes it and
+    makes no commit. If a step fails, or the user interrupts, before HEAD
+    holds the commit, km removes the marker, and the repo is as it was;
+    after that, km keeps both. If km cannot tell whether HEAD holds the
+    commit, it keeps the marker and says how to check.
+
+    If ``root`` is not the top of a git repo, or ``git`` is not on the
+    PATH, km writes the marker and makes no commit (Decision A4). If git
+    fails to say whether ``root`` is the top of a repo, km writes nothing
+    and exits non-zero (Decision R1-2)."""
     marker = root / refs.MARKER
-    no_repo = "`git` is not on the PATH"
-    if shutil.which("git") is not None:
-        no_repo = f"{root} is not the top of a git repo"
-        # Only a clean answer means no repo: `false`, or git's "not a git
-        # repository" error, which `LC_ALL=C` keeps in English. Any other
-        # failure, such as "detected dubious ownership", stops km before it
-        # writes anything (Decision R1-2).
+    env: dict[str, str] = {}
+    if shutil.which("git") is None:
+        no_repo = "`git` is not on the PATH"
+    else:
         try:
             env = _repo_env(root)
-            out = _run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root, env={**env, "LC_ALL": "C"})
-            if out == b"true\n":
-                no_repo = ""
+            no_repo = _not_top(root, env)
         except _StepError as err:
-            if err.status is None or "not a git repository" not in err.detail:
-                return _error(f"cannot mark the project in {root}: {err.detail}")
-    head = b""
+            return _error(f"cannot mark the project in {root}: {err.detail}")
+    head = ""
     if not no_repo:
         try:
             _run(["git", "diff", "--cached", "--quiet"], cwd=root, env=env)
@@ -731,49 +815,58 @@ def _mark(root: Path) -> int:
         except _StepError as err:
             return _error(f"cannot mark the project in {root}: {err.detail}")
     made = _Made(root)
-    staged = False
-    committed = True
+    commit = blob = ""
+    interrupt: BaseException | None = None
     try:
         with _held_interrupt():
             write_new(marker, "", root, made=made)
         if not no_repo:
-            staged = True
-            _run(["git", "add", "--force", "--", refs.MARKER], cwd=root, env=env)
-            try:
-                # HEAD already holds this marker (the user removed the file
-                # from the working tree): there is nothing to commit.
-                _run(["git", "diff", "--cached", "--quiet", "--", refs.MARKER], cwd=root, env=env)
-                committed = False
-            except _StepError as err:
-                if err.status != 1:
-                    raise
+            commit, blob = _marker_commit(root, env, head)
+            if commit:
+                # git refuses to move HEAD that is no longer at `head`.
                 _run(
-                    ["git", "commit", "--quiet", "-m", f"km init: add {refs.MARKER}", "--", refs.MARKER],
-                    cwd=root,
-                    env=env,
+                    ["git", "update-ref", "-m", f"km init: add {refs.MARKER}", "HEAD", commit, head], cwd=root, env=env
                 )
     except BaseException as err:
         with _held_interrupt():
-            if staged and _moved(root, env, head):
-                # The commit landed before the interrupt: the project is
-                # marked, so km keeps the marker and its commit.
+            try:
+                landed = bool(commit) and _head(root, env) == commit
+            except _StepError as probe:
+                # HEAD may hold the marker: km keeps it.
+                _error(
+                    f"cannot tell whether HEAD in {root} holds km's commit {commit} of {refs.MARKER}: "
+                    f"{probe.detail}; if `git log -1` there does not show it, remove {marker} and run "
+                    "km init again"
+                )
+                if isinstance(err, Exception):
+                    return 1
+                raise err from None
+            if not landed:
+                status = _undo(made, err, f"cannot mark the project in {root}", root)
+                if status is not None:
+                    return status
                 raise
-            if staged:
-                # Back to HEAD's index entry: unstaged, also in a repo with
-                # no commit yet. A failure here leaves the marker staged.
-                with contextlib.suppress(_StepError):
-                    _run(["git", "reset", "--quiet", "--", refs.MARKER], cwd=root, env=env)
-            status = _undo(made, err, f"cannot mark the project in {root}", root)
-            if status is not None:
+            if not isinstance(err, Exception):
+                interrupt = err  # the commit landed first: km keeps it, and stops after the index
+    if commit:
+        try:
+            _run(["git", "update-index", "--add", "--cacheinfo", f"100644,{blob},{refs.MARKER}"], cwd=root, env=env)
+        except _StepError as err:
+            status = _error(
+                f"km init committed {refs.MARKER} in {root}, but cannot add it to the index: {err.detail}; "
+                f"run `git reset -- {refs.MARKER}` there"
+            )
+            if interrupt is None:
                 return status
-        raise
+    if interrupt is not None:
+        raise interrupt
     if no_repo:
         _say(
             sys.stdout,
             f"km init wrote {refs.MARKER} in {root}; {no_repo}, so km made no commit. "
             f"If a repo tracks this directory, commit {refs.MARKER} there.\n",
         )
-    elif not committed:
+    elif not commit:
         _say(sys.stdout, f"km init wrote {refs.MARKER} in {root}; HEAD already holds it, so km made no commit\n")
     else:
         _say(sys.stdout, f"km init wrote {refs.MARKER} in {root} and committed it\n")

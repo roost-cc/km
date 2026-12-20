@@ -8,6 +8,7 @@ import sys
 from km import __version__
 from km.errors import describe_error
 from km.errors import report_error as _error
+from km.location import ENV_VAR
 from km.refs import CONFIG_FILENAME, MARKER
 
 
@@ -32,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help=(
             f"directory to search from for the project: DIR or a directory above it holds {MARKER}, "
-            "or has one subdirectory that holds it; overrides $KM_PROJECT_DIR and the cwd"
+            f"or has one subdirectory that holds it; overrides ${ENV_VAR} and the cwd"
         ),
     )
     parser.add_argument(

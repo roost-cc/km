@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 
 
@@ -13,10 +12,8 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    from km.commands import write_paths
     from km.location import find_project
 
-    # The bytes as the file system holds them: a name that is not UTF-8 cannot pass the text stream
-    sys.stdout.flush()
-    sys.stdout.buffer.write(os.fsencode(find_project(args.config).dir) + b"\n")
-    sys.stdout.buffer.flush()
+    write_paths(sys.stdout, f"{find_project(args.config).dir}\n")
     return 0

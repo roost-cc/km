@@ -30,12 +30,14 @@ updates it.
 
 A km project is a directory that holds a regular file named `.km`, beside its
 `config.yaml`. The content of `.km` does not matter. A `config.yaml` in a directory
-without `.km` is not a project: `km init <dir>` marks an existing project. km takes
-the first of these rules that applies:
+without `.km` is not a project: `km init <dir>` marks an existing project. The
+`config.yaml` of a project is in its directory: a `config.yaml` that is a link to a file in
+another directory is an error. km takes the first of these rules that applies:
 
 1. `--config <file>`: the file's directory must hold `.km`, else km exits with an
-   error. km does not search.
-2. `-C/--dir <dir>`: km searches from `<dir>` and does not read `$KM_PROJECT_DIR`.
+   error. km does not search. An empty value is an error.
+2. `-C/--dir <dir>`: km searches from `<dir>` and does not read `$KM_PROJECT_DIR`. A
+   value that is empty or not a directory is an error that names `--dir`.
 3. `$KM_PROJECT_DIR`: if it names a directory that holds `.km`, that directory is
    the project. Else (unset, empty, not a directory, no `.km`) km ignores it.
 4. km searches from the cwd.
@@ -116,7 +118,9 @@ this order:
    with the steps below.
 
 In any other state, `km init` exits non-zero and writes nothing: a `DIR` that has any entry
-(also a dot file or a `.git`) and no `config.yaml`, or a `.km` that is not a regular file.
+(also a dot file or a `.git`) and no `config.yaml`, a `config.yaml` that is not a regular
+file, or a `.km` that is not a regular file. The error names what it found. Two `km init` runs
+in one parent directory take turns: the second waits until the first ends, then looks at `DIR`.
 `--gpg` acts only when `km init` makes a new project (state 3); in states 1 and 2, `km init`
 does not use it.
 
@@ -205,12 +209,20 @@ git-crypt ciphertext.
 - If `DIR` is the top of a git repo, `km init` first checks that no change is staged. If one is,
   `km init` exits non-zero, names the staged changes as the reason, and writes nothing. Commit
   or unstage them, then run `km init` again. Else `km init` writes `.km` and makes one commit,
-  `km init: add .km`, that holds only `.km`. A modified or untracked file stays as it was.
+  `km init: add .km`, whose tree is the last commit's tree with `.km` added. km builds it with
+  git's plumbing in an index of its own, so no hook runs and no other file reaches the commit.
+  km moves the branch to it only if no other commit came in between, then adds `.km` to the
+  index. A modified or untracked file stays as it was.
 - If the last commit already holds `.km` and only the file is gone, `km init` writes `.km` again
   and makes no commit.
-- If the commit fails (for example git has no identity), `km init` unstages `.km`, removes it,
-  and exits non-zero with git's error text. The next run starts from the same state. Ctrl+C
-  does the same before the commit is made; after it, `km init` keeps `.km` and the commit.
+- If a step fails before the branch moves (for example git has no identity, or another commit
+  came in between), or you press Ctrl+C then, `km init` removes `.km` and exits non-zero with
+  git's error text. The repo is as it was, and the next run starts from the same state. If km
+  cannot remove `.km`, its error names it: remove it before the next run, else that run finds
+  `.km` and makes no commit.
+- After the branch moved, `km init` keeps `.km` and the commit, also on Ctrl+C. If git then
+  fails to add `.km` to the index, the error says to run `git reset -- .km`. If km cannot tell
+  whether the branch moved, it keeps `.km`, exits non-zero, and says how to check.
 - If `DIR` is not the top of a git repo (no repo, a subdirectory of a larger repo, or no `git` on
   the `PATH`), `km init` writes `.km`, makes no commit in any repo, prints that it made no
   commit and why, and exits 0. If a larger repo tracks `DIR`, commit `.km` there yourself.
@@ -218,9 +230,9 @@ git-crypt ciphertext.
   ownership"), `km init` writes nothing and exits non-zero with git's error text. Fix git, then
   run `km init` again.
 
-If `km init` is killed (SIGKILL, power loss) after it wrote `.km` and before its commit ends,
-the next run finds `.km` and does nothing. Ctrl+C before the commit, and every failed step,
-still remove what `km init` made.
+If `km init` is killed (SIGKILL, power loss) after it wrote `.km` and before the branch moves,
+the next run finds `.km` and does nothing. Ctrl+C before the branch moves, and every failed step
+before it, still remove what `km init` made.
 
 `km new <kind> <slug>` writes `manifests/<slug>.yaml` (the project's `directories.manifests`)
 from the template of that kind for the project's `schema:`. A nested slug such as `a/b` creates
