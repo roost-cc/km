@@ -81,10 +81,11 @@ def _group_specs(group: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]
     """``(name, entry)`` of each secret in rotation group ``group``'s
     ``secrets:`` list. An entry is a name, or a mapping with a ``name``
     and optional ``format`` and ``multiline``; a bare name gives an empty
-    mapping. Any other entry is left out (`km validate`'s schema gate
-    reports it)."""
+    mapping. Any other entry, and a ``secrets:`` that is not a list, is
+    left out (`km validate`'s schema gate reports it)."""
     out: list[tuple[str, Mapping[str, Any]]] = []
-    for s in group.get("secrets") or []:
+    secrets = group.get("secrets")
+    for s in secrets if isinstance(secrets, list) else []:
         if isinstance(s, Mapping) and isinstance(s.get("name"), str):
             out.append((s["name"], s))
         elif isinstance(s, str):

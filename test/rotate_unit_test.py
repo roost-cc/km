@@ -11,11 +11,12 @@ import yaml
 from _malformed_yaml import PYYAML_FAILURES, SECRET, text_and_ending
 from pytest_httpx import HTTPXMock
 
-from km import refs
+from km import cli, refs
 from km.commands import _rotate
 from km.commands._rotate import _due_groups
 from km.config import Directories, LoadedConfig
 from km.manifest_io import load_manifest
+from km.producers import interactive as interactive_producer
 
 
 def _cfg(tmp_path: Path) -> LoadedConfig:
@@ -373,6 +374,9 @@ _APPLE = (
 )
 
 
+_APPLE_LOGIN = "login:\n  url: https://example.com/login\n" + _APPLE
+
+
 def _apple(tmp_path: Path) -> tuple[Path, Path]:
     proj = _make_project(tmp_path)
     manifest = proj / "manifests" / "apple.yaml"
@@ -388,13 +392,39 @@ def test_build_entries_sets_multiline_only_for_true() -> None:
     assert [(e.name, e.multiline) for e in entries] == [("a", False), ("b", True), ("c", False), ("d", False)]
 
 
+def _km(proj: Path, *argv: str) -> int:
+    """`km -C <proj> rotate apple <argv>`, through the CLI's parser."""
+    return cli.main(["-C", str(proj), "rotate", "apple", *argv])
+
+
+def _answers(monkeypatch: pytest.MonkeyPatch, answers: list[str]) -> list[str]:
+    """Patch `input` to return ``answers`` in turn, then raise EOFError as a closed
+    stdin does. Returns the list that gets each prompt."""
+    prompts: list[str] = []
+    it = iter(answers)
+
+    def _input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        try:
+            return next(it)
+        except StopIteration:
+            raise EOFError from None
+
+    monkeypatch.setattr("builtins.input", _input)
+    return prompts
+
+
+def _loaded(manifest: Path) -> dict:
+    loaded = load_manifest(refs.Loader(manifest.parent), manifest)
+    assert loaded is not None
+    return loaded
+
+
 def test_run_single_multiline_entry_writes_a_literal_block(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     proj, manifest = _apple(tmp_path)
-    inputs = iter(["KID", *_PEM.splitlines(), ".", "CS"])
-    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+    _answers(monkeypatch, ["KID", *_PEM.splitlines(), ".", "CS"])
 
-    rc = _rotate.run(_make_args(slug="apple", config=str(_config_path(proj))))
-    assert rc == 0
+    assert _km(proj) == 0
     text = manifest.read_text()
     assert "  key: |\n" in text
     data = yaml.safe_load(text)
@@ -403,66 +433,73 @@ def test_run_single_multiline_entry_writes_a_literal_block(tmp_path: Path, monke
     assert data["secrets"]["client_secret"] == "CS"
 
 
-def test_run_single_from_file_reads_the_key_with_no_prompt_for_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_run_single_two_from_files_a_prompt_and_the_login_menu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """S-961, R1-8: two distinct --from-file options, the login menu, then the one prompt left."""
     proj, manifest = _apple(tmp_path)
+    manifest.write_text(_APPLE_LOGIN)
     p8 = tmp_path / "AuthKey.p8"
     p8.write_text(_PEM.rstrip("\n"))
-    prompts: list[str] = []
-    inputs = iter(["KID", "CS"])
+    cs = tmp_path / "client_secret.txt"
+    cs.write_text("  CS\n")
+    menus: list[str] = []
+    monkeypatch.setattr(interactive_producer, "run_login_menu", lambda login, *a, **kw: menus.append(login["url"]))
+    prompts = _answers(monkeypatch, ["KID"])
 
-    def _input(prompt: str = "") -> str:
-        prompts.append(prompt)
-        return next(inputs)
-
-    monkeypatch.setattr("builtins.input", _input)
-
-    rc = _rotate.run(_make_args(slug="apple", config=str(_config_path(proj)), from_file=[f"key={p8}"]))
-    assert rc == 0
-    assert prompts == ["  Enter new key_id: ", "  Enter new client_secret: "]
-    assert yaml.safe_load(manifest.read_text())["secrets"]["key"] == _PEM
+    assert _km(proj, "--from-file", f"key={p8}", "--from-file", f"client_secret={cs}") == 0
+    assert menus == ["https://example.com/login"]
+    assert prompts == ["  Enter new key_id: "]
+    secrets = _loaded(manifest)["secrets"]
+    assert (secrets["key_id"], secrets["key"], secrets["client_secret"]) == ("KID", _PEM, "CS")
 
 
 @pytest.mark.parametrize(
     "content",
-    ["ab\x1bc\nd\n", "a\x85b\nc\n", "a\x00b\nc\n", "a\x7fb\nc\n"],
-    ids=["esc", "nel", "nul", "del"],
+    ["ab\x1bc\nd\n", "a\x85b\nc\n", "a\x00b\nc\n", "a\x7fb\nc\n", "a\rb\nc\n", "a\nb\n\n"],
+    ids=["esc", "nel", "nul", "del", "lone-cr", "two-final-newlines"],
 )
 def test_run_single_from_file_keeps_the_manifest_loadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str
 ) -> None:
-    """S-961, R1-1: a file whose text a literal block cannot carry is written so that it loads back exactly."""
+    """S-961, R1-1, R1-2: a file whose text a literal block cannot carry is written so that
+    it loads back exactly, also over a key that an earlier rotation wrote as a block."""
     proj, manifest = _apple(tmp_path)
     p8 = tmp_path / "AuthKey.p8"
-    p8.write_bytes(content.encode())
-    inputs = iter(["KID", "CS"])
-    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
-
-    rc = _rotate.run(_make_args(slug="apple", config=str(_config_path(proj)), from_file=[f"key={p8}"]))
-    assert rc == 0
-    loaded = load_manifest(refs.Loader(manifest.parent), manifest)
-    assert loaded is not None
-    assert loaded["secrets"]["key"] == content
+    for value in ("A\nB\n", content):
+        p8.write_bytes(value.encode())
+        _answers(monkeypatch, ["KID", "CS"])
+        assert _km(proj, "--force", "apple", "--from-file", f"key={p8}") == 0
+        assert _loaded(manifest)["secrets"]["key"] == value
 
 
 def test_run_single_multiline_paste_with_an_inner_cr_keeps_the_manifest_loadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     proj, manifest = _apple(tmp_path)
-    inputs = iter(["KID", "a\rb", "c", ".", "CS"])
-    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+    _answers(monkeypatch, ["KID", "a\rb", "c", ".", "CS"])
 
-    rc = _rotate.run(_make_args(slug="apple", config=str(_config_path(proj))))
-    assert rc == 0
-    loaded = load_manifest(refs.Loader(manifest.parent), manifest)
-    assert loaded is not None
-    assert loaded["secrets"]["key"] == "a\rb\nc\n"
+    assert _km(proj) == 0
+    assert _loaded(manifest)["secrets"]["key"] == "a\rb\nc\n"
+
+
+@pytest.mark.parametrize(
+    ("answers", "empty_cs"),
+    [(["KID"], False), (["KID", "", "  ", "."], False), (["KID", *_PEM.splitlines(), "."], True)],
+    ids=["eof-in-paste", "blank-paste", "empty-file"],
+)
+def test_run_single_abort_after_an_answer_keeps_the_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str], empty_cs: bool
+) -> None:
+    """S-961, R1-8: an abort after an earlier answer writes nothing: no secret, no last_rotated."""
+    proj, manifest = _apple(tmp_path)
+    empty = tmp_path / "empty"
+    empty.write_text(" \n")
+    _answers(monkeypatch, answers)
+
+    assert _km(proj, *(["--from-file", f"client_secret={empty}"] if empty_cs else [])) == 1
+    assert manifest.read_text() == _APPLE
 
 
 def _refuse_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
-    from km.producers import interactive as interactive_producer
-
     def _fail(*_a, **_kw):
         raise AssertionError("km prompted before checking --from-file")
 
@@ -470,6 +507,7 @@ def _refuse_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(interactive_producer, "run_login_menu", _fail)
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
 @pytest.mark.parametrize(
     ("args", "named"),
     [
@@ -478,8 +516,12 @@ def _refuse_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
         (["key={p8}", "key={p8}"], "key"),
         (["key={missing}"], "missing.p8"),
         (["key={locked}"], "locked.p8"),
+        (["key={hidden}"], "hidden"),
+        (["key=~no_such_km_user_s961/AuthKey.p8"], "~no_such_km_user_s961/AuthKey.p8"),
+        (["key={long}"], "x" * 300),
         (["nope={p8}"], "nope"),
         (["team_id={p8}"], "team_id"),
+        (["key_id={p8}", "nope={p8}"], "nope"),
     ],
     ids=[
         "no-equals",
@@ -487,27 +529,70 @@ def _refuse_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
         "duplicate",
         "missing-file",
         "unreadable-file",
+        "unreadable-parent",
+        "unknown-user",
+        "name-too-long",
         "unknown-name",
         "non-interactive-group",
+        "second-of-two",
     ],
 )
 def test_run_single_bad_from_file_exits_2_before_any_prompt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], args: list[str], named: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    args: list[str],
+    named: str,
+    dry_run: bool,
 ) -> None:
+    """S-961, R1-4, R1-8: with a login URL, so the menu would run if the check came late."""
     proj, manifest = _apple(tmp_path)
+    manifest.write_text(_APPLE_LOGIN)
     p8 = tmp_path / "AuthKey.p8"
     p8.write_text(_PEM)
     _refuse_prompts(monkeypatch)
     locked = tmp_path / "locked.p8"
     locked.write_text(_PEM)
     locked.chmod(0)
-    from_file = [a.format(p8=p8, missing=tmp_path / "missing.p8", locked=locked) for a in args]
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "AuthKey.p8").write_text(_PEM)
+    hidden.chmod(0)
+    paths = {
+        "p8": p8,
+        "missing": tmp_path / "missing.p8",
+        "locked": locked,
+        "hidden": hidden / "AuthKey.p8",
+        "long": tmp_path / ("x" * 300),
+    }
+    flags = [f for a in args for f in ("--from-file", a.format(**paths))]
 
-    rc = _rotate.run(_make_args(slug="apple", config=str(_config_path(proj)), from_file=from_file))
+    try:
+        rc = _km(proj, *flags, *(["--dry-run"] if dry_run else []))
+    finally:
+        hidden.chmod(0o700)
     assert rc == 2
     err = capsys.readouterr().err
     assert "error: --from-file" in err
     assert named in err
+    assert manifest.read_text() == _APPLE_LOGIN
+
+
+def test_run_single_dry_run_checks_from_file_but_does_not_read_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj, manifest = _apple(tmp_path)
+    p8 = tmp_path / "AuthKey.p8"
+    p8.write_text(_PEM)
+    _refuse_prompts(monkeypatch)
+
+    def _no_read(*_a, **_kw):
+        raise AssertionError("a dry run read the file")
+
+    monkeypatch.setattr(interactive_producer, "_read_file_value", _no_read)
+
+    assert _km(proj, "--dry-run", "--from-file", f"key={p8}") == 0
+    assert "[dry-run] would update secrets" in capsys.readouterr().out
     assert manifest.read_text() == _APPLE
 
 
@@ -519,24 +604,108 @@ def test_run_batch_with_from_file_exits_2(
     p8.write_text(_PEM)
     _refuse_prompts(monkeypatch)
 
-    rc = _rotate.run(_make_args(config=str(_config_path(proj)), from_file=[f"key={p8}"]))
-    assert rc == 2
+    assert cli.main(["-C", str(proj), "rotate", "--from-file", f"key={p8}"]) == 2
     assert "error: --from-file needs a manifest <slug>" in capsys.readouterr().err
     assert manifest.read_text() == _APPLE
 
 
+@pytest.mark.parametrize(
+    ("manifest_text", "flags", "warns"),
+    [
+        (_APPLE, [], False),
+        (_APPLE, ["--force", "apple"], False),
+        (_APPLE.replace("last_rotated: null", f"last_rotated: {dt.date.today().isoformat()}"), [], True),
+        (_APPLE, ["--force", "team"], True),
+    ],
+    ids=["due", "forced", "not-due", "other-group-forced"],
+)
 def test_run_single_from_file_for_a_group_not_rotated_warns(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    manifest_text: str,
+    flags: list[str],
+    warns: bool,
 ) -> None:
     proj, manifest = _apple(tmp_path)
-    manifest.write_text(_APPLE.replace("last_rotated: null", f"last_rotated: {dt.date.today().isoformat()}"))
+    manifest.write_text(manifest_text)
+    p8 = tmp_path / "AuthKey.p8"
+    p8.write_text(_PEM)
+    _answers(monkeypatch, ["KID", "CS"])
+
+    assert _km(proj, *flags, "--from-file", f"key={p8}") == 0
+    assert ("warn: --from-file key: group apple not rotated" in capsys.readouterr().err) == warns
+
+
+def test_run_single_warns_with_the_date_it_selected_groups_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """S-961, R1-7: a run that starts on Dec 20 and ends on Dec 21 warns about the group it
+    skipped on Dec 20, though that group is due on Dec 21."""
+    proj, manifest = _apple(tmp_path)
+    text = _APPLE.replace("max_age_days: 180", "max_age_days: 1").replace(
+        "last_rotated: null", 'last_rotated: "2026-12-20"'
+    )
+    manifest.write_text(text)
     p8 = tmp_path / "AuthKey.p8"
     p8.write_text(_PEM)
     _refuse_prompts(monkeypatch)
 
-    rc = _rotate.run(_make_args(slug="apple", config=str(_config_path(proj)), from_file=[f"key={p8}"]))
-    assert rc == 0
+    class _Clock(dt.date):
+        calls = 0
+
+        @classmethod
+        def today(cls) -> dt.date:
+            cls.calls += 1
+            return dt.date(2026, 12, 20 if cls.calls == 1 else 21)
+
+    monkeypatch.setattr(_rotate.dt, "date", _Clock)
+
+    assert _km(proj, "--from-file", f"key={p8}") == 0
     assert "warn: --from-file key: group apple not rotated" in capsys.readouterr().err
+    assert manifest.read_text() == text
+
+
+@pytest.mark.parametrize("secrets", ["key", "{name: key}", "true", "123", "2001-12-15"])
+def test_run_single_from_file_takes_names_only_from_a_secrets_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], secrets: str
+) -> None:
+    """S-961, R1-6: a `secrets:` that is not a list names no secret, not its characters or keys."""
+    proj, manifest = _apple(tmp_path)
+    text = _APPLE.replace(
+        "      secrets:\n        - key_id\n        - name: key\n          multiline: true\n        - client_secret\n",
+        f"      secrets: {secrets}\n",
+    )
+    manifest.write_text(text)
+    p8 = tmp_path / "AuthKey.p8"
+    p8.write_text(_PEM)
+    _refuse_prompts(monkeypatch)
+
+    for name in ("k", "name", "key"):
+        assert _km(proj, "--from-file", f"{name}={p8}") == 2
+        assert f"error: --from-file {name}: not a secret" in capsys.readouterr().err
+    assert manifest.read_text() == text
+
+
+@pytest.mark.parametrize("producer", ["interactive", "static"])
+@pytest.mark.parametrize("secrets", ["true", "123", "2001-12-15", "key"])
+def test_run_single_a_malformed_skipped_group_does_not_stop_the_rotation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, producer: str, secrets: str
+) -> None:
+    """S-961, R1-6: with no --from-file, a group outside the run is not read for names."""
+    proj, manifest = _apple(tmp_path)
+    manifest.write_text(
+        _APPLE.replace(
+            "      producer: static\n      secrets:\n        - team_id\n",
+            f"      producer: {producer}\n      secrets: {secrets}\n",
+        )
+    )
+    _answers(monkeypatch, ["KID", *_PEM.splitlines(), ".", "CS"])
+
+    assert _km(proj, "--force", "apple") == 0
+    loaded = _loaded(manifest)
+    assert (loaded["secrets"]["key_id"], loaded["secrets"]["key"]) == ("KID", _PEM)
+    assert loaded["rotation"]["groups"]["apple"]["last_rotated"] == dt.date.today().isoformat()
 
 
 _LOGIN_ONLY = (
