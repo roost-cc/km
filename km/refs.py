@@ -50,6 +50,7 @@ from jsonpointer import JsonPointer, JsonPointerException
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarstring import (
+    DoubleQuotedScalarString,
     FoldedScalarString,
     LiteralScalarString,
     PlainScalarString,
@@ -292,6 +293,27 @@ def resolve(path: Path) -> Path:
         return Path(path).resolve()
     except RuntimeError:
         raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path)) from None
+
+
+def _reads_back(text: str, parts: tuple[str, ...], value: str) -> bool:
+    """Whether km's reader reads ``value`` at ``parts`` of the YAML
+    ``text``. A block scalar takes in the lines after it that are as
+    indented as its content, such as an indented comment, and ``|+`` takes
+    in the blank lines after it, so whether it reads back depends on the
+    file around it."""
+    try:
+        node = load_yaml(yaml.safe_load, text)
+    except yaml.YAMLError:
+        return False
+    for part in parts:
+        node = _child(node, part)
+    return node == value
+
+
+def _dumped(rt: YAML, data: Any) -> str:
+    out = io.StringIO()
+    rt.dump(data, out)
+    return out.getvalue()
 
 
 def _round_trip_yaml() -> YAML:
@@ -730,6 +752,11 @@ class File:
         ``check``, when given, gets the file's data as written, under the
         lock and before any change; it raises to refuse the write.
 
+        A literal block value (``LiteralScalarString``) that km's reader
+        would not read back as the same string from the new text, because
+        of the lines that follow it, is written double-quoted instead
+        (:func:`_reads_back`).
+
         A write never follows a ``$ref``: when one is at a changed node or
         on its path, nothing is written and the :class:`RefError` names
         it. A write never changes a key already in the file: when a key
@@ -750,9 +777,17 @@ class File:
                 check(data)
             for pointer, parts, value in planned:
                 self._change(data, parts, pointer, value)
-            out = io.StringIO()
-            rt.dump(data, out)
-            fileio.write_replacing(self.path, out.getvalue(), mode=None)
+            text = _dumped(rt, data)
+            quote = [
+                (pointer, parts, DoubleQuotedScalarString(value))
+                for pointer, parts, value in planned
+                if isinstance(value, LiteralScalarString) and not _reads_back(text, parts, value)
+            ]
+            if quote:
+                for pointer, parts, value in quote:
+                    self._change(data, parts, pointer, value)
+                text = _dumped(rt, data)
+            fileio.write_replacing(self.path, text, mode=None)
             self._data = _UNREAD
 
     def _fail(self, pointer: str, problem: str) -> NoReturn:

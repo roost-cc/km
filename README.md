@@ -1099,9 +1099,11 @@ For an `interactive` group, `km rotate <slug>` prompts for each new
 value. A secret entry with `multiline: true`, such as a PEM key, reads
 lines until a line that holds only `.`. km writes a multi-line value to
 the manifest as a YAML literal block (`|`). If the value holds a control
-character or a line break other than `\n`, or ends in more than one
-`\n`, km writes it as a double-quoted string with escapes instead, so it
-reads back exactly.
+character or a line break other than `\n`, km writes it as a
+double-quoted string with escapes instead, so it reads back exactly. km
+does the same when the lines after the value in the file would change
+the block: a comment as indented as the block's text, or, for a value
+that ends in more than one `\n`, a blank line.
 
 `--from-file NAME=PATH`, which you can give more than once, reads the new
 value of secret `NAME` from file `PATH` instead of the prompt. `NAME`

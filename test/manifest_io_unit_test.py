@@ -86,9 +86,6 @@ _NOT_BLOCKABLE = {
     "esc": "ab\x1bc\nd\n",
     "del": "a\x7fb\nc\n",
     "noncharacter-ffff": "a\uffffb\nc\n",
-    "keep-newlines": "a\n\n\n",
-    "two-final-newlines": "a\nb\n\n",
-    "only-newline": "\n",
     "one-line-nel": "ab\x85c",
 }
 
@@ -109,36 +106,53 @@ def test_write_secrets_round_trips_a_multiline_value_a_literal_block_cannot_carr
 
 _BLOCKABLE = ["a\nb\n", "a\nb", "true\n", "yes\n", "123\n", "~\n", "2001-12-15\n", "a \n  b\n"]
 
+# Values that end in more than one newline, or are only newlines: a `|+`
+# block carries them, and it also takes in a blank line after it.
+_KEEP = ["a\n\n\n", "a\nb\n\n", "\n", "\n\n"]
+
 # What follows `api_key:` in the file before the write: the value it
-# replaces, in each style, and the lines after it.
+# replaces, in each style, and the lines after it. With each: whether a
+# value of _BLOCKABLE, and one of _KEEP, is written as a block there.
+# A comment as indented as the block's content (4 spaces) would be read
+# as content, and so would a blank line before the next key under `|+`.
 _LAYOUTS = {
-    "plain": "OLD_KEY",
-    "comment-after": "OLD_KEY\n  # note",
-    "blank-after": "OLD_KEY\n",
-    "blank-and-comment-after": "OLD_KEY\n\n  # note\n",
-    "single-quoted": "'old'",
-    "double-quoted": '"old"',
-    "literal": "|\n    old\n",
-    "literal-keep-blank-comment-after": "|+\n    old\n\n  # note",
-    "folded": ">\n    old",
+    "plain": ("OLD_KEY", True, True),
+    "comment-after": ("OLD_KEY\n  # note", True, False),
+    "blank-after": ("OLD_KEY\n", True, False),
+    "blank-and-comment-after": ("OLD_KEY\n\n  # note\n", True, False),
+    "indented-comment-after": ("OLD_KEY\n    # note", False, False),
+    "deeper-comment-after": ("OLD_KEY\n        # note", False, False),
+    "blank-and-indented-comment-after": ("OLD_KEY\n\n    # note", False, False),
+    "single-quoted": ("'old'", True, True),
+    "double-quoted": ('"old"', True, True),
+    "literal-blank-after": ("|\n    old\n", True, False),
+    # The blank line is part of the old `|+` value, so the write drops it.
+    "literal-keep-blank-comment-after": ("|+\n    old\n\n  # note", True, True),
+    "folded": (">\n    old", True, True),
 }
 
 
 @pytest.mark.parametrize("layout", list(_LAYOUTS.values()), ids=list(_LAYOUTS))
-def test_write_secrets_keeps_each_value_exact_in_each_layout(tmp_path: Path, layout: str) -> None:
-    """S-961, R1-2: over each earlier style and the lines after it, twice in a row, a
-    value reads back exactly. A value that a `|` or `|-` block carries is one; any
+def test_write_secrets_keeps_each_value_exact_in_each_layout(tmp_path: Path, layout: tuple[str, bool, bool]) -> None:
+    """S-961, R1-2, R2-1: over each earlier style and the lines after it, twice in a
+    row, a value reads back exactly and a comment after it stays. A value with a
+    newline is a literal block where the lines after it leave it unchanged; any
     other is double-quoted, not in the style of the value it replaces."""
+    text, clip, keep = layout
     manifest = tmp_path / "acme.yaml"
-    for value in [*_BLOCKABLE, *_NOT_BLOCKABLE.values()]:
-        manifest.write_text(SAMPLE_MANIFEST.replace("OLD_KEY  # inline comment", layout))
-        for _ in range(2):
+    for value in [*_BLOCKABLE, *_KEEP, *_NOT_BLOCKABLE.values()]:
+        manifest.write_text(SAMPLE_MANIFEST.replace("OLD_KEY  # inline comment", text))
+        block = (value in _BLOCKABLE and clip) or (value in _KEEP and keep)
+        for first in (True, False):
             write_secrets(Loader(manifest.parent), manifest, "acme-creds", {"api_key": value})
             loaded = load_manifest(Loader(manifest.parent), manifest)
             assert loaded is not None
-            assert loaded["secrets"]["api_key"] == value, (layout, value)
+            assert loaded["secrets"]["api_key"] == value, (text, value)
             written = manifest.read_text().split("  api_key: ", 1)[1]
-            assert written.startswith("|" if value in _BLOCKABLE else '"'), (layout, value, written)
+            # A blank line in an old block value goes with it, so only the
+            # first write meets the layout as given.
+            assert not first or written.startswith("|" if block else '"'), (text, value, written)
+            assert ("# note" in written) == ("# note" in text), (text, value, written)
 
 
 @pytest.mark.parametrize("value", ["a\nb\n", "yes\n"])

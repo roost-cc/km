@@ -254,16 +254,16 @@ def _secret_style(value: Any) -> Any:
     """``value`` with the style that ``write_secrets`` writes it in.
 
     A string with a newline, such as a PEM key (S-961), is a literal
-    block scalar (``|`` or ``|-``), so the manifest keeps it readable. A
-    literal block needs ``|+`` for a value that ends in more than one
-    ``\\n``, and ``|+`` takes in the blank lines that follow the block in
-    the file; such a value is double-quoted, and so is a value with a
-    character of :func:`_escape_only`. Each of these styles is explicit,
-    so the value does not take the style of the value it replaces. Any
-    other value is unchanged."""
+    block scalar (``|``, ``|-`` or ``|+``), so the manifest keeps it
+    readable. :meth:`km.refs.File.write` double-quotes such a block when
+    the lines after it in the file would change it, such as an indented
+    comment or, for ``|+``, a blank line. A value with a character of
+    :func:`_escape_only` is double-quoted. Each of these styles is
+    explicit, so the value does not take the style of the value it
+    replaces. Any other value is unchanged."""
     if not isinstance(value, str):
         return value
-    if _escape_only(value) or ("\n" in value and (value.endswith("\n\n") or not value.strip("\n"))):
+    if _escape_only(value):
         return DoubleQuotedScalarString(value)
     if "\n" in value:
         return LiteralScalarString(value)
