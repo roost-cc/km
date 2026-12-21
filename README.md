@@ -1099,16 +1099,19 @@ For an `interactive` group, `km rotate <slug>` prompts for each new
 value. A secret entry with `multiline: true`, such as a PEM key, reads
 lines until a line that holds only `.`. km writes a multi-line value to
 the manifest as a YAML literal block (`|`). If the value holds a control
-character or a line break other than `\n`, km writes it as a quoted
-string with escapes instead, so it reads back exactly.
+character or a line break other than `\n`, or ends in more than one
+`\n`, km writes it as a double-quoted string with escapes instead, so it
+reads back exactly.
 
 `--from-file NAME=PATH`, which you can give more than once, reads the new
 value of secret `NAME` from file `PATH` instead of the prompt. `NAME`
-must be a secret of an `interactive` group of the manifest. A
-`multiline: true` secret takes the file as it is, with a final newline
-added if it is missing; another secret takes the file without its outer
-whitespace. A bad `--from-file`, or one with no `<slug>`, exits 2 before
-any prompt:
+must be a secret of an `interactive` group of the manifest. km reads the
+file as UTF-8 after the login menu, and turns each `\r\n` into `\n`; it
+keeps any other `\r`. A `multiline: true` secret takes the file as it
+is, with a final newline added if it is missing; another secret takes
+the file without its outer whitespace. A file that is no longer a
+regular file when km reads it aborts the group. A bad `--from-file`, or
+one with no `<slug>`, exits 2 before any prompt:
 
 ```
 km rotate apple-api --force apple --from-file key=~/Downloads/AuthKey_ABC123.p8

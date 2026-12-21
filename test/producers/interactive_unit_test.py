@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import signal
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -20,17 +22,25 @@ from km.producers.contract import (
 from km.producers.interactive import Interactive
 
 
-def _entry(name: str, manifest: Path, group: str = "g") -> ManifestEntry:
-    return ManifestEntry(name=name, format=None, group_name=group, manifest_path=manifest)
+def _entry(name: str, manifest: Path, group: str = "g", *, multiline: bool = False) -> ManifestEntry:
+    return ManifestEntry(name=name, format=None, group_name=group, manifest_path=manifest, multiline=multiline)
 
 
 def _stub_input(answers: list[str]):
+    """An ``input`` that returns ``answers`` in turn, then raises EOFError as a closed stdin does."""
     answers_iter = iter(answers)
 
     def _input(prompt: str = "") -> str:
-        return next(answers_iter)
+        try:
+            return next(answers_iter)
+        except StopIteration:
+            raise EOFError from None
 
     return _input
+
+
+def _no_input(prompt: str = "") -> str:
+    raise AssertionError("no prompt expected")
 
 
 def _ctx(
@@ -38,12 +48,14 @@ def _ctx(
     manifest: Mapping[str, Any] | None = None,
     current_secrets: Mapping[str, str] | None = None,
     login: Mapping[str, Any] | None = None,
+    from_files: Mapping[str, Path] | None = None,
 ) -> ProduceContext:
     return ProduceContext(
         manifest=manifest or {},
         current_secrets=current_secrets or {},
         group={},
         login=login,
+        from_files=from_files or {},
     )
 
 
@@ -233,9 +245,6 @@ def test_login_menu_abort_or_no_tty_aborts_group(tmp_path: Path, monkeypatch, me
             raise menu_outcome
         return menu_outcome
 
-    def _no_input(prompt: str = "") -> str:
-        raise AssertionError("paste-back must not run after the login aborts")
-
     monkeypatch.setattr(interactive_producer, "run_login_menu", _menu)
     monkeypatch.setattr("builtins.input", _no_input)
 
@@ -317,23 +326,7 @@ _PEM = "\n".join(_PEM_LINES) + "\n"
 
 
 def _ml(name: str, manifest: Path) -> ManifestEntry:
-    return ManifestEntry(name=name, format=None, group_name="g", manifest_path=manifest, multiline=True)
-
-
-def _input_then_eof(answers: list[str]):
-    answers_iter = iter(answers)
-
-    def _input(prompt: str = "") -> str:
-        try:
-            return next(answers_iter)
-        except StopIteration:
-            raise EOFError from None
-
-    return _input
-
-
-def _no_input(prompt: str = "") -> str:
-    raise AssertionError("no prompt expected")
+    return _entry(name, manifest, multiline=True)
 
 
 def test_multiline_reads_until_dot(tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -365,7 +358,7 @@ def test_multiline_empty_aborts(tmp_path: Path, monkeypatch, lines: list[str]) -
 
 
 def test_multiline_eof_before_dot_aborts(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("builtins.input", _input_then_eof(_PEM_LINES[:2]))
+    monkeypatch.setattr("builtins.input", _stub_input(_PEM_LINES[:2]))
     with pytest.raises(ProducerContractError, match="stdin closed before 'key'"):
         Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _ctx())
 
@@ -382,15 +375,11 @@ def test_mixed_group_consumes_inputs_in_order(tmp_path: Path, monkeypatch) -> No
     ]
 
 
-def _file_ctx(files: dict[str, Path]) -> ProduceContext:
-    return ProduceContext(manifest={}, current_secrets={}, from_files=files)
-
-
 def test_from_file_multiline_adds_final_newline(tmp_path: Path, monkeypatch, capsys) -> None:
     f = tmp_path / "AuthKey.p8"
     f.write_bytes(_PEM.rstrip("\n").replace("\n", "\r\n").encode())
     monkeypatch.setattr("builtins.input", _no_input)
-    out = Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _file_ctx({"key": f}))
+    out = Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _ctx(from_files={"key": f}))
     assert out == [Secret(name="key", value=_PEM)]
     printed = capsys.readouterr().out
     assert f"  key: read from {f}" in printed
@@ -401,7 +390,7 @@ def test_from_file_multiline_keeps_content_verbatim(tmp_path: Path, monkeypatch)
     f = tmp_path / "AuthKey.p8"
     f.write_text("\n" + _PEM + "\n")
     monkeypatch.setattr("builtins.input", _no_input)
-    out = Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _file_ctx({"key": f}))
+    out = Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _ctx(from_files={"key": f}))
     assert out == [Secret(name="key", value="\n" + _PEM + "\n")]
 
 
@@ -410,7 +399,7 @@ def test_from_file_single_line_is_stripped(tmp_path: Path, monkeypatch) -> None:
     f.write_text("  KID\n")
     m = tmp_path / "a.yaml"
     monkeypatch.setattr("builtins.input", _stub_input(["CS"]))
-    out = Interactive({}).produce([_entry("key_id", m), _entry("client_secret", m)], _file_ctx({"key_id": f}))
+    out = Interactive({}).produce([_entry("key_id", m), _entry("client_secret", m)], _ctx(from_files={"key_id": f}))
     assert out == [Secret(name="key_id", value="KID"), Secret(name="client_secret", value="CS")]
 
 
@@ -418,7 +407,85 @@ def test_from_file_single_line_is_stripped(tmp_path: Path, monkeypatch) -> None:
 def test_from_file_empty_aborts(tmp_path: Path, monkeypatch, multiline: bool) -> None:
     f = tmp_path / "empty"
     f.write_text(" \n\n")
-    e = ManifestEntry(name="key", format=None, group_name="g", manifest_path=tmp_path / "a.yaml", multiline=multiline)
+    e = _entry("key", tmp_path / "a.yaml", multiline=multiline)
     monkeypatch.setattr("builtins.input", _no_input)
     with pytest.raises(ProducerContractError, match="empty value for 'key'"):
-        Interactive({}).produce([e], _file_ctx({"key": f}))
+        Interactive({}).produce([e], _ctx(from_files={"key": f}))
+
+
+@pytest.mark.parametrize(
+    ("content", "multiline_value", "single_line_value"),
+    [
+        (b"ab\r\ncd", "ab\ncd\n", "ab\ncd"),
+        (b"ab\rcd", "ab\rcd\n", "ab\rcd"),
+        (b"ab\r", "ab\r\n", "ab"),
+        (b"ab\r\r\nc", "ab\r\nc\n", "ab\r\nc"),
+    ],
+    ids=["crlf", "lone-cr", "final-cr", "cr-before-crlf"],
+)
+@pytest.mark.parametrize("multiline", [True, False], ids=["multiline", "single-line"])
+def test_from_file_turns_only_crlf_into_lf(
+    tmp_path: Path, monkeypatch, content: bytes, multiline_value: str, single_line_value: str, multiline: bool
+) -> None:
+    """S-961, R1-3: each `\\r\\n` becomes `\\n`; any other `\\r` is part of the value."""
+    f = tmp_path / "value"
+    f.write_bytes(content)
+    monkeypatch.setattr("builtins.input", _no_input)
+    out = Interactive({}).produce(
+        [_entry("key", tmp_path / "a.yaml", multiline=multiline)], _ctx(from_files={"key": f})
+    )
+    assert out == [Secret(name="key", value=multiline_value if multiline else single_line_value)]
+
+
+def _fifo(path: Path) -> None:
+    path.unlink()
+    os.mkfifo(path)
+
+
+def _directory(path: Path) -> None:
+    path.unlink()
+    path.mkdir()
+
+
+def _other_file(path: Path) -> None:
+    path.unlink()
+    path.write_text("NEW\n")
+
+
+@pytest.mark.parametrize(
+    ("replace", "expected"),
+    [(_fifo, "cannot read .*not a regular file"), (_directory, "cannot read .*directory"), (_other_file, None)],
+    ids=["fifo", "directory", "regular-file"],
+)
+def test_from_file_reads_the_file_as_it_is_after_the_login_menu(
+    tmp_path: Path, monkeypatch, replace, expected: str | None
+) -> None:
+    """S-961, R1-3: the file is read after the menu. If the menu replaced it with something
+    that is not a regular file, such as a FIFO with no writer, the group aborts at once."""
+    f = tmp_path / "AuthKey.p8"
+    f.write_text(_PEM)
+
+    def _menu(*args, **kwargs):
+        replace(f)
+        return MenuExit.DONE
+
+    def _timeout(signum, frame):
+        raise AssertionError("the read waited")
+
+    monkeypatch.setattr(interactive_producer, "run_login_menu", _menu)
+    monkeypatch.setattr("builtins.input", _no_input)
+
+    def produce() -> list[Secret]:
+        return Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _ctx(login=_LOGIN, from_files={"key": f}))
+
+    previous = signal.signal(signal.SIGALRM, _timeout)
+    signal.alarm(5)
+    try:
+        if expected is None:
+            assert produce() == [Secret(name="key", value="NEW\n")]
+        else:
+            with pytest.raises(ProducerContractError, match=expected):
+                produce()
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)

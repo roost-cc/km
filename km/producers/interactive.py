@@ -22,6 +22,9 @@ Operator-driven rotation. For each rotation-group invocation:
 
 from __future__ import annotations
 
+import errno
+import os
+import stat
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -70,13 +73,24 @@ def _read_multiline(name: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _read_regular_file(path: Path) -> bytes:
+    """The bytes of ``path``. `km rotate` checked it before the login
+    menu, but it may have changed since. The open does not wait for a
+    writer, as it would for a FIFO, and a file that is not a regular
+    file is refused before the read."""
+    with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        return f.read()
+
+
 def _read_file_value(entry: ManifestEntry, path: Path) -> str:
-    """The value of ``entry`` from ``path``: verbatim with a final
-    ``\\n`` for a multi-line entry, stripped for a single-line one.
-    ``\\r\\n`` becomes ``\\n``."""
+    """The value of ``entry`` from ``path``, read as UTF-8: verbatim with
+    a final ``\\n`` for a multi-line entry, stripped for a single-line
+    one. Each ``\\r\\n`` becomes ``\\n``; any other ``\\r`` stays."""
     sys.stdout.write(f"  {entry.name}: read from {path}\n")
     try:
-        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        text = _read_regular_file(path).decode("utf-8").replace("\r\n", "\n")
     except (OSError, UnicodeDecodeError) as err:
         raise ProducerContractError(
             f"interactive producer: cannot read {path} for {entry.name!r}: {describe_error(err)}"
