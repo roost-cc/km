@@ -27,6 +27,9 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from ruamel.yaml.reader import Reader
+from ruamel.yaml.scalarstring import DoubleQuotedScalarString, LiteralScalarString
+
 from km import fileio, refs
 from km._envexpand import expand as _expand_env_vars
 from km.errors import describe_error
@@ -239,6 +242,34 @@ def effective_login(file: refs.File) -> dict | None:
     return {k: v for k, v in login.items() if v is not None}
 
 
+def _escape_only(value: str) -> bool:
+    """Whether ``value`` holds a character that only a double-quoted
+    scalar carries exactly: one that YAML does not print (ruamel's reader
+    refuses it), or a line break other than ``\\n``, which a block or
+    single-quoted scalar reads back as ``\\n`` or a space."""
+    return bool(Reader.NON_PRINTABLE.search(value)) or any(ch in value for ch in "\r\x85\u2028\u2029")
+
+
+def _secret_style(value: Any) -> Any:
+    """``value`` with the style that ``write_secrets`` writes it in.
+
+    A string with a newline, such as a PEM key (S-961), is a literal
+    block scalar (``|``, ``|-`` or ``|+``), so the manifest keeps it
+    readable. :meth:`km.refs.File.write` double-quotes such a block when
+    the lines after it in the file would change it, such as an indented
+    comment or, for ``|+``, a blank line. A value with a character of
+    :func:`_escape_only` is double-quoted. Each of these styles is
+    explicit, so the value does not take the style of the value it
+    replaces. Any other value is unchanged."""
+    if not isinstance(value, str):
+        return value
+    if _escape_only(value):
+        return DoubleQuotedScalarString(value)
+    if "\n" in value:
+        return LiteralScalarString(value)
+    return value
+
+
 def write_secrets(
     loader: refs.Loader,
     manifest_path: Path,
@@ -280,7 +311,7 @@ def write_secrets(
     remove = set(remove)
     if last_rotated is _LAST_ROTATED_DEFAULT:
         last_rotated = dt.date.today().isoformat()
-    changes: dict[str, Any] = {_secret_pointer(n): v for n, v in name_to_value.items()}
+    changes: dict[str, Any] = {_secret_pointer(n): _secret_style(v) for n, v in name_to_value.items()}
     changes |= {_secret_pointer(n): refs.DELETE for n in remove}
     changes[_last_rotated_pointer(group_name)] = last_rotated
 

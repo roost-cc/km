@@ -87,6 +87,32 @@ def test_login_only_manifest_is_valid(tmp_path: Path) -> None:
     assert _errs(p, proj, cfg) == []
 
 
+@pytest.mark.parametrize(("value", "ok"), [("true", True), ("false", True), ('"yes"', False), ("1", False)])
+def test_validate_checks_a_secret_entry_s_multiline(tmp_path: Path, value: str, ok: bool) -> None:
+    """S-961: `multiline` on a rotation secret entry must be a boolean."""
+    proj, cfg = _project(tmp_path)
+    p = _write(
+        proj,
+        "apple.yaml",
+        "service: apple\n"
+        "secrets:\n"
+        "  key: OLD\n"
+        "rotation:\n"
+        "  runbook: r.md\n"
+        "  groups:\n"
+        "    apple:\n"
+        "      max_age_days: 180\n"
+        "      producer: interactive\n"
+        "      secrets:\n"
+        "        - name: key\n"
+        f"          multiline: {value}\n",
+    )
+    error = "apple.yaml: group 'apple': secret 'key': multiline must be true or false"
+    assert (error in _errs(p, proj, cfg)) is not ok
+    if ok:
+        assert _errs(p, proj, cfg) == []
+
+
 @pytest.mark.parametrize(
     ("block", "error"),
     [

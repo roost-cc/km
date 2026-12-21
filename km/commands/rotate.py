@@ -36,6 +36,15 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="print the rotation plan without minting/writing new values",
     )
+    p.add_argument(
+        "--from-file",
+        action="append",
+        metavar="NAME=PATH",
+        help=(
+            "with <slug>: read the new value of secret NAME, of an `interactive` group, from file PATH "
+            "instead of the prompt (repeatable)"
+        ),
+    )
     revoke = p.add_mutually_exclusive_group()
     revoke.add_argument(
         "--revoke-old",

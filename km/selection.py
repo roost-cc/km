@@ -35,6 +35,17 @@ def group_secret_names(gdata: Mapping[str, Any]) -> list[str]:
     return [name for name, _ in group_secrets(gdata)]
 
 
+def group_owners(parsed: Mapping[str, Any]) -> dict[str, list[str]]:
+    """The rotation groups that declare each secret, by secret name, once
+    per declaration and in file order. A name with more than one owner is
+    a manifest that `km validate` rejects."""
+    out: dict[str, list[str]] = {}
+    for gname, gdata in rotation_groups(parsed).items():
+        for name in group_secret_names(gdata):
+            out.setdefault(name, []).append(gname)
+    return out
+
+
 def parse_selector(raw: str) -> tuple[str, str | None]:
     """``"synapse:roost_bot"`` → ``("synapse", "roost_bot")``; ``"synapse"`` →
     ``("synapse", None)``."""
@@ -92,6 +103,7 @@ def resolve(
 __all__ = [
     "Selection",
     "SelectionError",
+    "group_owners",
     "group_secret_names",
     "parse_selector",
     "resolve",

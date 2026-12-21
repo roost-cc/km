@@ -48,8 +48,14 @@ from urllib.request import url2pathname
 import yaml
 from jsonpointer import JsonPointer, JsonPointerException
 from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap
-from ruamel.yaml.scalarstring import PlainScalarString, SingleQuotedScalarString
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.scalarstring import (
+    DoubleQuotedScalarString,
+    LiteralScalarString,
+    PlainScalarString,
+    ScalarString,
+    SingleQuotedScalarString,
+)
 
 from km import fileio
 from km.errors import describe_error, load_yaml
@@ -288,6 +294,27 @@ def resolve(path: Path) -> Path:
         raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path)) from None
 
 
+def _reads_back(text: str, parts: tuple[str, ...], value: str) -> bool:
+    """Whether km's reader reads ``value`` at ``parts`` of the YAML
+    ``text``. A block scalar takes in the lines after it that are as
+    indented as its content, such as an indented comment, and ``|+`` takes
+    in the blank lines after it, so whether it reads back depends on the
+    file around it."""
+    try:
+        node = load_yaml(yaml.safe_load, text)
+    except yaml.YAMLError:
+        return False
+    for part in parts:
+        node = _child(node, part)
+    return node == value
+
+
+def _dumped(rt: YAML, data: Any) -> str:
+    out = io.StringIO()
+    rt.dump(data, out)
+    return out.getvalue()
+
+
 def _round_trip_yaml() -> YAML:
     rt = YAML()
     rt.preserve_quotes = True
@@ -302,8 +329,12 @@ def _as_written(value: Any) -> Any:
     """``value`` with each string that km's reader (PyYAML's
     ``SafeLoader``, a YAML 1.1 reader) would not read back as a string,
     such as ``yes``, ``off`` or ``12:30``, single-quoted. The writer
-    (ruamel, YAML 1.2) leaves those plain. Mappings and lists are walked,
-    and a mapping's keys are quoted the same way."""
+    (ruamel, YAML 1.2) leaves those plain. A string that already has a
+    quoted or block style, which every YAML reader reads as a string, is
+    unchanged. Mappings and lists are walked, and a mapping's keys are
+    quoted the same way."""
+    if isinstance(value, ScalarString) and not isinstance(value, PlainScalarString):
+        return value
     if isinstance(value, str):
         tag = yaml.SafeLoader("").resolve(yaml.ScalarNode, value, (True, False))
         return SingleQuotedScalarString(value) if tag != "tag:yaml.org,2002:str" else value
@@ -720,6 +751,11 @@ class File:
         ``check``, when given, gets the file's data as written, under the
         lock and before any change; it raises to refuse the write.
 
+        A literal block value (``LiteralScalarString``) that km's reader
+        would not read back as the same string from the new text, because
+        of the lines that follow it, is written double-quoted instead
+        (:func:`_reads_back`).
+
         A write never follows a ``$ref``: when one is at a changed node or
         on its path, nothing is written and the :class:`RefError` names
         it. A write never changes a key already in the file: when a key
@@ -740,9 +776,17 @@ class File:
                 check(data)
             for pointer, parts, value in planned:
                 self._change(data, parts, pointer, value)
-            out = io.StringIO()
-            rt.dump(data, out)
-            fileio.write_replacing(self.path, out.getvalue(), mode=None)
+            text = _dumped(rt, data)
+            quote = [
+                (pointer, parts, DoubleQuotedScalarString(value))
+                for pointer, parts, value in planned
+                if isinstance(value, LiteralScalarString) and not _reads_back(text, parts, value)
+            ]
+            if quote:
+                for pointer, parts, value in quote:
+                    self._change(data, parts, pointer, value)
+                text = _dumped(rt, data)
+            fileio.write_replacing(self.path, text, mode=None)
             self._data = _UNREAD
 
     def _fail(self, pointer: str, problem: str) -> NoReturn:
@@ -797,16 +841,23 @@ class File:
             self._fail(pointer, f"`{join_pointer(parts)}` names no item")
         return index, container[index]
 
-    def _container(self, data: Any, parts: tuple[str, ...], pointer: str, *, create: bool) -> Any:
+    def _container(self, data: Any, parts: tuple[str, ...], pointer: str, *, create: bool, block: bool = False) -> Any:
         """The mapping or list that holds the node at ``parts``. Refuses a
         ``$ref``, or a plain key that km reads as another type, on the way.
         A missing or empty node on the way becomes a
-        mapping when ``create`` is true, and gives None otherwise."""
+        mapping when ``create`` is true, and gives None otherwise. With
+        ``block``, each mapping and list on the way gets the block style:
+        YAML has no block scalar inside a flow collection (``{key: …}``),
+        and ruamel would quote it there."""
         if not parts:
             self._fail(pointer, "a write names a node, not the whole file")
         node = data
-        for depth in range(1, len(parts)):
+        for depth in range(1, len(parts) + 1):
             self._refuse_ref(node, parts[: depth - 1], pointer)
+            if block and isinstance(node, (CommentedMap, CommentedSeq)):
+                node.fa.set_block_style()
+            if depth == len(parts):
+                return node
             key, child = self._lookup(node, parts[:depth], pointer)
             if child is None:
                 if not create:
@@ -814,11 +865,10 @@ class File:
                 child = CommentedMap()
                 _set(node, key, child)
             node = child
-        self._refuse_ref(node, parts[:-1], pointer)
-        return node
 
     def _change(self, data: Any, parts: tuple[str, ...], pointer: str, value: Any) -> None:
-        container = self._container(data, parts, pointer, create=value is not DELETE)
+        block = isinstance(value, LiteralScalarString)
+        container = self._container(data, parts, pointer, create=value is not DELETE, block=block)
         if container is None:
             return
         key, _ = self._lookup(container, parts, pointer)

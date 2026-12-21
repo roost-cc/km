@@ -208,6 +208,45 @@ def test_rotate_with_yes_goes_on(creds, monkeypatch, capsys):
     assert "rotated: 0, failed: 0" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("argv", "named"),
+    [
+        (["rotate", "x", "--from-file", "key"], "'key'"),
+        (["rotate", "x", "--from-file", "key={file}", "--from-file", "key={file}"], "key: given more than once"),
+        (["rotate", "x", "--from-file", "key={missing}"], "missing.p8"),
+        (["rotate", "--from-file", "key={file}"], "--from-file needs a manifest <slug>"),
+    ],
+    ids=["shape", "duplicate", "missing-file", "batch"],
+)
+def test_rotate_checks_from_file_before_the_question(creds, monkeypatch, capsys, argv, named):
+    """S-961 R1-5 (operator decision A): these checks read no file of the project."""
+    (creds / refs.CONFIG_FILENAME).write_text("schema: [")  # a config that does not parse
+    key = creds.parent / "AuthKey.p8"
+    key.write_text("k\n")
+    stdin = _stdin(monkeypatch, tty=True)  # a read of stdin fails the test
+    paths = {"file": key, "missing": creds.parent / "missing.p8"}
+    assert main([a.format(**paths) for a in argv]) == 2
+    err = capsys.readouterr().err
+    assert "Continue?" not in err
+    assert "error: --from-file " in err
+    assert named in err
+    assert stdin.reads == 0
+
+
+def test_rotate_asks_before_it_checks_a_from_file_name(creds, monkeypatch, capsys):
+    """S-961 R1-5: the name check needs the manifest, so it comes after the question."""
+    key = creds.parent / "AuthKey.p8"
+    key.write_text("k\n")
+    _stdin(monkeypatch, tty=True, line="n\n")
+    with pytest.raises(SystemExit) as e:
+        main(["rotate", "x", "--from-file", f"nope={key}"])
+    assert e.value.code == 1
+    err = capsys.readouterr().err
+    assert QUESTION.format(command="rotate", dir=creds) in err
+    assert "nope" not in err
+    assert _status(creds) == ""
+
+
 def test_rotate_dry_run_does_not_ask(creds, monkeypatch, capsys):
     _stdin(monkeypatch, tty=False)
     assert main(["rotate", "--dry-run"]) == 0
