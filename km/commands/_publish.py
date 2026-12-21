@@ -78,7 +78,7 @@ from km.publishers._discovery import (
 from km.selection import (
     Selection,
     SelectionError,
-    group_secret_names,
+    group_owners,
     rotation_groups,
 )
 from km.selection import resolve as resolve_selection
@@ -110,12 +110,9 @@ def _norm(producer: Any) -> str:
 
 
 def _group_of(parsed: Mapping[str, Any]) -> dict[str, tuple[str, dict]]:
-    """secret name → (group name, group block)."""
-    out: dict[str, tuple[str, dict]] = {}
-    for gname, gdata in rotation_groups(parsed).items():
-        for name in group_secret_names(gdata):
-            out[name] = (gname, gdata)
-    return out
+    """secret name → (group name, group block): its last owner (:func:`group_owners`)."""
+    groups = rotation_groups(parsed)
+    return {name: (owners[-1], groups[owners[-1]]) for name, owners in group_owners(parsed).items()}
 
 
 def _read_target_manifests(

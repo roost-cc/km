@@ -93,6 +93,24 @@ def _group_specs(group: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]
     return out
 
 
+def group_secrets_problem(group: Mapping[str, Any]) -> str | None:
+    """Why rotation group ``group``'s ``secrets:`` is not a list of one or
+    more entries that :func:`_group_specs` reads, in the words of `km
+    validate`; None when it is. `km rotate` refuses such a group before
+    its producer runs: :func:`_group_specs` reads no name from it, and a
+    rotation of no names would count as done and date the group."""
+    secrets = group.get("secrets") or []
+    if not isinstance(secrets, list):
+        return "secrets must be a list"
+    if not secrets:
+        return "secrets list must not be empty"
+    for s in secrets:
+        name = s.get("name") if isinstance(s, Mapping) else s
+        if not isinstance(name, str) or not name:
+            return f"bad secret entry {s!r}"
+    return None
+
+
 def group_secrets(group: Mapping[str, Any]) -> list[tuple[str, Any]]:
     """``(name, format)`` of each secret in rotation group ``group``'s
     ``secrets:`` list (:func:`_group_specs`)."""

@@ -1108,7 +1108,8 @@ that ends in more than one `\n`, a blank line.
 
 `--from-file NAME=PATH`, which you can give more than once, reads the new
 value of secret `NAME` from file `PATH` instead of the prompt. `NAME`
-must be a secret of an `interactive` group of the manifest. km reads the
+must be a secret of an `interactive` group of the manifest, declared
+once in its rotation groups. km reads the
 file as UTF-8 after the login menu, and turns each `\r\n` into `\n`; it
 keeps any other `\r`. A `multiline: true` secret takes the file as it
 is, with a final newline added if it is missing; another secret takes

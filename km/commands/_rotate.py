@@ -27,6 +27,7 @@ import argparse
 import datetime as dt
 import fnmatch
 import os
+import stat
 import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -41,16 +42,17 @@ from km.errors import describe_error
 from km.errors import report_error as _error
 from km.loader import load_producer
 from km.location import confirm_write, find_project
-from km.manifest_io import check_write_secrets, effective_login, load_manifest, write_secrets
+from km.manifest_io import check_write_secrets, effective_login, write_secrets
 from km.producers.contract import (
     ProduceContext,
     ProducerContractError,
     ProduceResult,
     Secret,
     group_entries,
+    group_secrets_problem,
 )
 from km.project import Project, load_project
-from km.selection import group_secret_names, rotation_groups
+from km.selection import group_owners, rotation_groups
 
 # Producers that should be skipped when rotating in batch mode (no
 # explicit path). Operator-driven producers and no-ops have nothing to
@@ -73,10 +75,8 @@ def last_rotated_date(last: Any) -> dt.date | None:
         return None
 
 
-def _due_groups(parsed: dict, *, force: str | None = None, today: dt.date | None = None) -> Iterator[tuple[str, dict]]:
-    """The groups to rotate: ``force`` alone, else each group due on
-    ``today`` (by default the current date)."""
-    today = today or dt.date.today()
+def _due_groups(parsed: dict, *, force: str | None = None) -> Iterator[tuple[str, dict]]:
+    today = dt.date.today()
     for gname, gdata in rotation_groups(parsed).items():
         if force is not None:
             if gname == force:
@@ -146,21 +146,18 @@ def _rotate_one_manifest(
     manifest_path: Path,
     slug: str,
     *,
+    parsed: dict,
+    groups: list[tuple[str, dict]],
     cfg,
     project: Project,
     revoke_old: bool,
     dry_run: bool,
-    force: str | None,
     skip_producers: frozenset[str] = frozenset(),
     from_files: dict[str, Path] | None = None,
-    today: dt.date | None = None,
 ) -> tuple[int, int]:
-    """Run every group due on ``today`` (:func:`_due_groups`) in one manifest.
-    Returns (rotated, failed) counts."""
-    parsed = load_manifest(cfg.loader, manifest_path)
-    if parsed is None:
-        _error(f"{manifest_path}: top-level must be a mapping")
-        return (0, 1)
+    """Run ``groups``, the groups that the caller selected
+    (:func:`_due_groups`) from ``parsed``, the manifest as the caller read
+    it. Returns (rotated, failed) counts."""
     try:
         login = effective_login(cfg.loader.file(manifest_path))
     except ValueError as err:
@@ -180,13 +177,18 @@ def _rotate_one_manifest(
     if not isinstance(secrets_block, dict):
         secrets_block = {}
 
-    for gname, gdata in _due_groups(parsed, force=force, today=today):
+    for gname, gdata in groups:
         producer_name = gdata.get("producer")
         if not isinstance(producer_name, str) or not producer_name:
             _group_error(manifest_path, gname, "no `producer:` set — required for rotation")
             failed_n += 1
             continue
         if producer_name in skip_producers:
+            continue
+        problem = group_secrets_problem(gdata)
+        if problem is not None:
+            _group_error(manifest_path, gname, problem)
+            failed_n += 1
             continue
         try:
             producer = load_producer(producer_name, project, cfg)
@@ -331,25 +333,17 @@ def _project(args: argparse.Namespace) -> tuple[LoadedConfig, Project]:
     return cfg, load_project(cfg.project_dir)
 
 
-def _interactive_groups(parsed: dict) -> dict[str, str]:
-    """The ``interactive`` rotation group of each of its secrets, by secret name."""
-    return {
-        name: gname
-        for gname, gdata in rotation_groups(parsed).items()
-        if gdata.get("producer") == "interactive"
-        for name in group_secret_names(gdata)
-    }
-
-
 def _usable_file(path_s: str) -> tuple[Path | None, str | None]:
-    """``(path, None)`` for the readable file that ``path_s`` names (``~``
-    expanded), else ``(None, problem)``."""
+    """``(path, None)`` for the readable regular file that ``path_s`` names
+    (``~`` expanded), else ``(None, problem)``. The check reads the text
+    as given: :class:`~pathlib.Path` drops a final ``/`` or ``/.``, which
+    makes the path name a directory."""
+    expanded = os.path.expanduser(path_s)
     try:
-        path = Path(path_s).expanduser()
-        if path.is_file() and os.access(path, os.R_OK):
-            return path, None
-        return None, f"{path} is not a readable file"
-    except (OSError, RuntimeError, ValueError) as err:  # RuntimeError: ``~user`` of an unknown user
+        if stat.S_ISREG(os.stat(expanded).st_mode) and os.access(expanded, os.R_OK):
+            return Path(expanded), None
+        return None, f"{path_s} is not a readable file"
+    except (OSError, ValueError) as err:  # ValueError: a NUL in the path
         return None, f"{path_s}: {describe_error(err)}"
 
 
@@ -377,27 +371,27 @@ def _parse_from_file(raw: list[str] | None) -> dict[str, Path] | None:
     return out
 
 
-def _check_from_file_names(from_files: dict[str, Path], parsed: dict, manifest_path: Path) -> bool:
-    """Whether each ``--from-file`` name is a secret of an ``interactive``
-    rotation group of ``parsed``. On the first other name, report it."""
-    interactive = _interactive_groups(parsed) if from_files else {}
+def _from_file_groups(from_files: dict[str, Path], parsed: dict, manifest_path: Path) -> dict[str, str] | None:
+    """The rotation group of each ``--from-file`` name, by name: the one
+    group that declares the name, once, with ``producer: interactive``
+    (:func:`km.selection.group_owners`). On the first other name, report
+    it and return None."""
+    owners = group_owners(parsed) if from_files else {}
+    groups = rotation_groups(parsed)
+    out: dict[str, str] = {}
     for name in from_files:
-        if name not in interactive:
+        owned = owners.get(name, [])
+        if len(owned) > 1:
+            _error(
+                f"--from-file {name}: declared {len(owned)} times in the rotation groups of "
+                f"{manifest_path.name} ({', '.join(owned)}); run `km validate`"
+            )
+            return None
+        if not owned or groups[owned[0]].get("producer") != "interactive":
             _error(f"--from-file {name}: not a secret of an `interactive` rotation group in {manifest_path.name}")
-            return False
-    return True
-
-
-def _warn_unused_files(from_files: dict[str, Path], parsed: dict, *, force: str | None, today: dt.date) -> None:
-    """Warn for each ``--from-file`` name whose group this run did not
-    rotate: not due on ``today`` and not forced."""
-    if not from_files:
-        return
-    due = {gname for gname, _ in _due_groups(parsed, force=force, today=today)}
-    interactive = _interactive_groups(parsed)
-    for name in from_files:
-        if interactive[name] not in due:
-            sys.stderr.write(f"warn: --from-file {name}: group {interactive[name]} not rotated\n")
+            return None
+        out[name] = owned[0]
+    return out
 
 
 def _run_single(args: argparse.Namespace) -> int:
@@ -421,24 +415,29 @@ def _run_single(args: argparse.Namespace) -> int:
         if args.force not in rotation_groups(parsed):
             return _error(f"{manifest_path}: --force value {args.force!r} matches no rotation group")
 
-    if not _check_from_file_names(from_files, parsed, manifest_path):
+    file_groups = _from_file_groups(from_files, parsed, manifest_path)
+    if file_groups is None:
         return 2
 
-    # One date for the selection and the warning, so a run across midnight
-    # warns about the groups it skipped.
-    today = dt.date.today()
+    # One read and one selection for the --from-file check, the rotation
+    # and the warning, so a change to the file or the date during the run
+    # cannot set them apart.
+    groups = list(_due_groups(parsed, force=args.force))
     rotated, failed = _rotate_one_manifest(
         manifest_path,
         args.slug,
+        parsed=parsed,
+        groups=groups,
         cfg=cfg,
         project=project,
         revoke_old=args.revoke_old,
         dry_run=args.dry_run,
-        force=args.force,
         from_files=from_files,
-        today=today,
     )
-    _warn_unused_files(from_files, parsed, force=args.force, today=today)
+    selected = {gname for gname, _ in groups}
+    for name, gname in file_groups.items():
+        if gname not in selected:
+            sys.stderr.write(f"warn: --from-file {name}: group {gname} not rotated\n")
     if rotated == 0 and failed == 0 and args.force is None:
         sys.stdout.write(
             f"{manifest_path.name}: no rotation groups are due — "
@@ -474,11 +473,12 @@ def _run_batch(args: argparse.Namespace) -> int:
         rotated, failed = _rotate_one_manifest(
             f,
             slug,
+            parsed=parsed,
+            groups=list(_due_groups(parsed, force=args.force)),
             cfg=cfg,
             project=project,
             revoke_old=args.revoke_old,
             dry_run=args.dry_run,
-            force=args.force,
             skip_producers=skip,
         )
         total_rotated += rotated
