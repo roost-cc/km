@@ -819,13 +819,13 @@ def test_run_single_checks_and_rotates_one_read_of_the_manifest(
     proj, manifest = _apple(tmp_path)
     p8 = tmp_path / "AuthKey.p8"
     p8.write_text(_PEM)
-    real_login = _rotate.effective_login
+    real_rotate = _rotate._rotate_one_manifest
 
-    def _meanwhile(file):
+    def _meanwhile(*args, **kwargs):
         manifest.write_text(change(manifest.read_text()))
-        return real_login(file)
+        return real_rotate(*args, **kwargs)
 
-    monkeypatch.setattr(_rotate, "effective_login", _meanwhile)
+    monkeypatch.setattr(_rotate, "_rotate_one_manifest", _meanwhile)
     _answers(monkeypatch, ["KID", "CS"])
 
     assert _km(proj, "--from-file", f"key={p8}") == 0
