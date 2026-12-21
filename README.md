@@ -1111,7 +1111,12 @@ keeps any other `\r`. A `multiline: true` secret takes the file as it
 is, with a final newline added if it is missing; another secret takes
 the file without its outer whitespace. A file that is no longer a
 regular file when km reads it aborts the group. A bad `--from-file`, or
-one with no `<slug>`, exits 2 before any prompt:
+one with no `<slug>`, exits 2 before any manifest write, login menu or
+value prompt. km checks the `NAME=PATH` shape, a repeated name, the
+file and the `<slug>` before the project question `Continue? [y/N]` of a
+project that km found by its search. It checks that `NAME` is a secret
+of an `interactive` group after that question, because that check reads
+the manifest:
 
 ```
 km rotate apple-api --force apple --from-file key=~/Downloads/AuthKey_ABC123.p8

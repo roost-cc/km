@@ -353,14 +353,13 @@ def _usable_file(path_s: str) -> tuple[Path | None, str | None]:
         return None, f"{path_s}: {describe_error(err)}"
 
 
-def _parse_from_file(raw: list[str] | None, parsed: dict, manifest_path: Path) -> dict[str, Path] | None:
+def _parse_from_file(raw: list[str] | None) -> dict[str, Path] | None:
     """The files of ``--from-file <name>=<path>`` (``raw``), by secret name.
-    Each name must be a secret of an ``interactive`` rotation group of
-    ``parsed``, given once, and its path a readable file. On the first bad
-    argument, report it and return None."""
+    Each name must be given once, and its path a readable file. It reads no
+    file of the project, so it runs before the project question (S-961
+    R1-5). On the first bad argument, report it and return None."""
     if not raw:
         return {}
-    interactive = _interactive_groups(parsed)
     out: dict[str, Path] = {}
     for arg in raw:
         name, sep, path_s = arg.partition("=")
@@ -370,15 +369,23 @@ def _parse_from_file(raw: list[str] | None, parsed: dict, manifest_path: Path) -
         if name in out:
             _error(f"--from-file {name}: given more than once")
             return None
-        if name not in interactive:
-            _error(f"--from-file {name}: not a secret of an `interactive` rotation group in {manifest_path.name}")
-            return None
         path, problem = _usable_file(path_s)
         if path is None:
             _error(f"--from-file {name}: {problem}")
             return None
         out[name] = path
     return out
+
+
+def _check_from_file_names(from_files: dict[str, Path], parsed: dict, manifest_path: Path) -> bool:
+    """Whether each ``--from-file`` name is a secret of an ``interactive``
+    rotation group of ``parsed``. On the first other name, report it."""
+    interactive = _interactive_groups(parsed) if from_files else {}
+    for name in from_files:
+        if name not in interactive:
+            _error(f"--from-file {name}: not a secret of an `interactive` rotation group in {manifest_path.name}")
+            return False
+    return True
 
 
 def _warn_unused_files(from_files: dict[str, Path], parsed: dict, *, force: str | None, today: dt.date) -> None:
@@ -394,6 +401,9 @@ def _warn_unused_files(from_files: dict[str, Path], parsed: dict, *, force: str 
 
 
 def _run_single(args: argparse.Namespace) -> int:
+    from_files = _parse_from_file(args.from_file)
+    if from_files is None:
+        return 2
     cfg, project = _project(args)
     manifest_path = resolve_slug(project, cfg, args.slug)
 
@@ -411,8 +421,7 @@ def _run_single(args: argparse.Namespace) -> int:
         if args.force not in rotation_groups(parsed):
             return _error(f"{manifest_path}: --force value {args.force!r} matches no rotation group")
 
-    from_files = _parse_from_file(args.from_file, parsed, manifest_path)
-    if from_files is None:
+    if not _check_from_file_names(from_files, parsed, manifest_path):
         return 2
 
     # One date for the selection and the warning, so a run across midnight
