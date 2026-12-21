@@ -1097,7 +1097,8 @@ km publish local dev test --only synapse:roost_bot --execute
 
 For an `interactive` group, `km rotate <slug>` prompts for each new
 value. A secret entry with `multiline: true`, such as a PEM key, reads
-lines until a line that holds only `.`. km writes a multi-line value to
+lines until a line that holds only `.`, with the terminal's echo off, so
+the pasted lines do not show. km writes a multi-line value to
 the manifest as a YAML literal block (`|`). If the value holds a control
 character or a line break other than `\n`, km writes it as a
 double-quoted string with escapes instead, so it reads back exactly. km

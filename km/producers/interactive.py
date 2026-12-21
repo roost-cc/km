@@ -22,11 +22,14 @@ Operator-driven rotation. For each rotation-group invocation:
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import stat
 import sys
-from collections.abc import Mapping
+import termios
+import tty
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from km.errors import describe_error
@@ -53,20 +56,43 @@ def _trim_blank(lines: list[str]) -> list[str]:
     return lines[start:end]
 
 
+@contextlib.contextmanager
+def _no_echo() -> Iterator[None]:
+    """Turn off the echo of the terminal on stdin, if stdin is one, so a
+    pasted value stays out of the terminal's transcript. The terminal's
+    earlier settings come back on every exit. Set with TCSANOW, as
+    :mod:`km.login_menu` does, so a line typed ahead is kept."""
+    try:
+        fd = sys.stdin.fileno()
+        saved = termios.tcgetattr(fd)
+    except (OSError, ValueError, termios.error):
+        yield
+        return
+    quiet = list(saved)
+    quiet[tty.LFLAG] &= ~termios.ECHO
+    termios.tcsetattr(fd, termios.TCSANOW, quiet)
+    try:
+        yield
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+
+
 def _read_multiline(name: str) -> str:
-    """Read lines until one that is exactly ``.``; the value is the
-    lines between the outer blank lines, each ``\\r`` removed, joined with
-    ``\\n`` and ended with one ``\\n``."""
-    sys.stdout.write(f'  Enter new {name} (end with a line holding only "{_END}"):\n')
+    """Read lines until one that is exactly ``.``, with the terminal's
+    echo off (:func:`_no_echo`); the value is the lines between the outer
+    blank lines, each ``\\r`` removed, joined with ``\\n`` and ended with
+    one ``\\n``."""
     lines: list[str] = []
-    while True:
-        try:
-            line = input("").rstrip("\r")
-        except EOFError as exc:
-            raise _closed(name) from exc
-        if line == _END:
-            break
-        lines.append(line)
+    with _no_echo():
+        sys.stdout.write(f'  Enter new {name} (end with a line holding only "{_END}"):\n')
+        while True:
+            try:
+                line = input("").rstrip("\r")
+            except EOFError as exc:
+                raise _closed(name) from exc
+            if line == _END:
+                break
+            lines.append(line)
     lines = _trim_blank(lines)
     if not lines:
         raise _empty(name)

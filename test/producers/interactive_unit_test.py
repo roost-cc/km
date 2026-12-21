@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import os
+import select
 import signal
+import sys
+import termios
+import threading
+import tty
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -361,6 +366,76 @@ def test_multiline_eof_before_dot_aborts(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr("builtins.input", _stub_input(_PEM_LINES[:2]))
     with pytest.raises(ProducerContractError, match="stdin closed before 'key'"):
         Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _ctx())
+
+
+def _terminal_output(fd: int, until: bytes | None = None) -> bytes:
+    """What the terminal at master ``fd`` shows: up to ``until``, or until it is quiet."""
+    out = b""
+    while (until is None or until not in out) and select.select([fd], [], [], 5 if until else 0.2)[0]:
+        out += os.read(fd, 4096)
+    return out
+
+
+@pytest.mark.parametrize(
+    ("typed", "expected"),
+    [
+        (b"FAKE_FIRST\nFAKE_SECOND\n.\n", "FAKE_FIRST\nFAKE_SECOND\n"),
+        (b"FAKE_FIRST\n\x04", "stdin closed before 'key'"),
+        (b"\n.\n", "empty value for 'key'"),
+    ],
+    ids=["value", "eof", "empty"],
+)
+def test_multiline_paste_is_not_echoed(monkeypatch, typed: bytes, expected: str) -> None:
+    """S-961, R2-2: through a terminal, the pasted lines never show, and the terminal's
+    echo comes back after the paste, also when it aborts."""
+    master, slave = os.openpty()
+    stdin, stdout = open(slave, closefd=False), open(slave, "w", closefd=False)  # noqa: SIM115
+    monkeypatch.setattr(sys, "stdin", stdin)
+    monkeypatch.setattr(sys, "stdout", stdout)
+    assert termios.tcgetattr(slave)[tty.LFLAG] & termios.ECHO
+    result: list[object] = []
+
+    def paste() -> None:
+        try:
+            result.append(interactive_producer._read_multiline("key"))
+        except ProducerContractError as err:
+            result.append(str(err))
+
+    reader = threading.Thread(target=paste)
+    try:
+        reader.start()
+        shown = _terminal_output(master, until=b'only "."):')
+        os.write(master, typed)
+        reader.join(5)
+        shown += _terminal_output(master)
+        echo = termios.tcgetattr(slave)[tty.LFLAG] & termios.ECHO
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert not reader.is_alive()
+    assert result and expected in str(result[0])
+    assert b'only "."):' in shown
+    assert b"FAKE" not in shown
+    assert echo
+
+
+def test_multiline_puts_the_echo_back_when_interrupted(monkeypatch) -> None:
+    """S-961, R2-2: Ctrl-C in the paste also gives the terminal its echo back."""
+    master, slave = os.openpty()
+    monkeypatch.setattr(sys, "stdin", open(slave, closefd=False))  # noqa: SIM115
+
+    def _interrupt(prompt: str = "") -> str:
+        assert not termios.tcgetattr(slave)[tty.LFLAG] & termios.ECHO
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("builtins.input", _interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            interactive_producer._read_multiline("key")
+        assert termios.tcgetattr(slave)[tty.LFLAG] & termios.ECHO
+    finally:
+        os.close(master)
+        os.close(slave)
 
 
 def test_mixed_group_consumes_inputs_in_order(tmp_path: Path, monkeypatch) -> None:
