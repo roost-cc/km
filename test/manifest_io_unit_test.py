@@ -75,6 +75,51 @@ def test_write_secrets_writes_a_multiline_value_as_a_literal_block(tmp_path: Pat
     assert loaded["secrets"]["api_secret"] == no_final
 
 
+_NOT_BLOCKABLE = {
+    "crlf": "a\r\nb\n",
+    "lone-cr": "a\rb\nc\n",
+    "nel": "a\x85b\nc\n",
+    "line-separator": "a\u2028b\nc\n",
+    "paragraph-separator": "a\u2029b\nc\n",
+    "nul": "a\x00b\nc\n",
+    "bell": "a\x07b\nc\n",
+    "esc": "ab\x1bc\nd\n",
+    "del": "a\x7fb\nc\n",
+    "noncharacter-ffff": "a\uffffb\nc\n",
+}
+
+
+@pytest.mark.parametrize("value", list(_NOT_BLOCKABLE.values()), ids=list(_NOT_BLOCKABLE))
+def test_write_secrets_round_trips_a_multiline_value_a_literal_block_cannot_carry(tmp_path: Path, value: str) -> None:
+    """S-961, R1-1: such a value stays escaped, and load_manifest reads it back exactly."""
+    manifest = tmp_path / "acme.yaml"
+    manifest.write_text(SAMPLE_MANIFEST)
+
+    write_secrets(Loader(manifest.parent), manifest, "acme-creds", {"api_key": value})
+
+    assert "  api_key: |" not in manifest.read_text()
+    loaded = load_manifest(Loader(manifest.parent), manifest)
+    assert loaded is not None
+    assert loaded["secrets"]["api_key"] == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["\ta\tb\nc\n", " lead\nx\n", "\nfirst-blank\n", "a\n\n\n", "é ü 中\nz\n", "trailing \nx"],
+    ids=["tabs", "leading-space", "leading-newline", "keep-newlines", "unicode", "trailing-space"],
+)
+def test_write_secrets_round_trips_a_multiline_value_in_a_literal_block(tmp_path: Path, value: str) -> None:
+    manifest = tmp_path / "acme.yaml"
+    manifest.write_text(SAMPLE_MANIFEST)
+
+    write_secrets(Loader(manifest.parent), manifest, "acme-creds", {"api_key": value})
+
+    assert "  api_key: |" in manifest.read_text()
+    loaded = load_manifest(Loader(manifest.parent), manifest)
+    assert loaded is not None
+    assert loaded["secrets"]["api_key"] == value
+
+
 def test_write_secrets_writes_a_one_line_value_as_before(tmp_path: Path) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text(SAMPLE_MANIFEST)

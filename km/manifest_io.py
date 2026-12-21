@@ -27,6 +27,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from ruamel.yaml.reader import Reader
 from ruamel.yaml.scalarstring import LiteralScalarString
 
 from km import fileio, refs
@@ -244,8 +245,17 @@ def effective_login(file: refs.File) -> dict | None:
 def _block_if_multiline(value: Any) -> Any:
     """``value`` as a YAML literal block scalar (``|``) when it is a
     string with a newline, such as a PEM key (S-961), so the manifest
-    keeps it readable; else ``value`` unchanged."""
-    return LiteralScalarString(value) if isinstance(value, str) and "\n" in value else value
+    keeps it readable; else ``value`` unchanged.
+
+    A literal block cannot carry a character that YAML does not print
+    (ruamel's reader refuses it) or a line break other than ``\\n``
+    (YAML reads it back as ``\\n``). A value with one of those stays
+    with ruamel's default style, which escapes it."""
+    if not isinstance(value, str) or "\n" not in value:
+        return value
+    if Reader.NON_PRINTABLE.search(value) or any(ch in value for ch in "\r\x85\u2028\u2029"):
+        return value
+    return LiteralScalarString(value)
 
 
 def write_secrets(

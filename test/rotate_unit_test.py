@@ -15,6 +15,7 @@ from km import refs
 from km.commands import _rotate
 from km.commands._rotate import _due_groups
 from km.config import Directories, LoadedConfig
+from km.manifest_io import load_manifest
 
 
 def _cfg(tmp_path: Path) -> LoadedConfig:
@@ -421,6 +422,42 @@ def test_run_single_from_file_reads_the_key_with_no_prompt_for_it(
     assert rc == 0
     assert prompts == ["  Enter new key_id: ", "  Enter new client_secret: "]
     assert yaml.safe_load(manifest.read_text())["secrets"]["key"] == _PEM
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["ab\x1bc\nd\n", "a\x85b\nc\n", "a\x00b\nc\n", "a\x7fb\nc\n"],
+    ids=["esc", "nel", "nul", "del"],
+)
+def test_run_single_from_file_keeps_the_manifest_loadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    """S-961, R1-1: a file whose text a literal block cannot carry is written so that it loads back exactly."""
+    proj, manifest = _apple(tmp_path)
+    p8 = tmp_path / "AuthKey.p8"
+    p8.write_bytes(content.encode())
+    inputs = iter(["KID", "CS"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+
+    rc = _rotate.run(_make_args(slug="apple", config=str(_config_path(proj)), from_file=[f"key={p8}"]))
+    assert rc == 0
+    loaded = load_manifest(refs.Loader(manifest.parent), manifest)
+    assert loaded is not None
+    assert loaded["secrets"]["key"] == content
+
+
+def test_run_single_multiline_paste_with_an_inner_cr_keeps_the_manifest_loadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proj, manifest = _apple(tmp_path)
+    inputs = iter(["KID", "a\rb", "c", ".", "CS"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+
+    rc = _rotate.run(_make_args(slug="apple", config=str(_config_path(proj))))
+    assert rc == 0
+    loaded = load_manifest(refs.Loader(manifest.parent), manifest)
+    assert loaded is not None
+    assert loaded["secrets"]["key"] == "a\rb\nc\n"
 
 
 def _refuse_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
