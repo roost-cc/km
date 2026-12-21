@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from ruamel.yaml.reader import Reader
-from ruamel.yaml.scalarstring import LiteralScalarString
+from ruamel.yaml.scalarstring import DoubleQuotedScalarString, LiteralScalarString
 
 from km import fileio, refs
 from km._envexpand import expand as _expand_env_vars
@@ -242,20 +242,32 @@ def effective_login(file: refs.File) -> dict | None:
     return {k: v for k, v in login.items() if v is not None}
 
 
-def _block_if_multiline(value: Any) -> Any:
-    """``value`` as a YAML literal block scalar (``|``) when it is a
-    string with a newline, such as a PEM key (S-961), so the manifest
-    keeps it readable; else ``value`` unchanged.
+def _escape_only(value: str) -> bool:
+    """Whether ``value`` holds a character that only a double-quoted
+    scalar carries exactly: one that YAML does not print (ruamel's reader
+    refuses it), or a line break other than ``\\n``, which a block or
+    single-quoted scalar reads back as ``\\n`` or a space."""
+    return bool(Reader.NON_PRINTABLE.search(value)) or any(ch in value for ch in "\r\x85\u2028\u2029")
 
-    A literal block cannot carry a character that YAML does not print
-    (ruamel's reader refuses it) or a line break other than ``\\n``
-    (YAML reads it back as ``\\n``). A value with one of those stays
-    with ruamel's default style, which escapes it."""
-    if not isinstance(value, str) or "\n" not in value:
+
+def _secret_style(value: Any) -> Any:
+    """``value`` with the style that ``write_secrets`` writes it in.
+
+    A string with a newline, such as a PEM key (S-961), is a literal
+    block scalar (``|`` or ``|-``), so the manifest keeps it readable. A
+    literal block needs ``|+`` for a value that ends in more than one
+    ``\\n``, and ``|+`` takes in the blank lines that follow the block in
+    the file; such a value is double-quoted, and so is a value with a
+    character of :func:`_escape_only`. Each of these styles is explicit,
+    so the value does not take the style of the value it replaces. Any
+    other value is unchanged."""
+    if not isinstance(value, str):
         return value
-    if Reader.NON_PRINTABLE.search(value) or any(ch in value for ch in "\r\x85\u2028\u2029"):
-        return value
-    return LiteralScalarString(value)
+    if _escape_only(value) or ("\n" in value and (value.endswith("\n\n") or not value.strip("\n"))):
+        return DoubleQuotedScalarString(value)
+    if "\n" in value:
+        return LiteralScalarString(value)
+    return value
 
 
 def write_secrets(
@@ -299,7 +311,7 @@ def write_secrets(
     remove = set(remove)
     if last_rotated is _LAST_ROTATED_DEFAULT:
         last_rotated = dt.date.today().isoformat()
-    changes: dict[str, Any] = {_secret_pointer(n): _block_if_multiline(v) for n, v in name_to_value.items()}
+    changes: dict[str, Any] = {_secret_pointer(n): _secret_style(v) for n, v in name_to_value.items()}
     changes |= {_secret_pointer(n): refs.DELETE for n in remove}
     changes[_last_rotated_pointer(group_name)] = last_rotated
 

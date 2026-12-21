@@ -48,8 +48,14 @@ from urllib.request import url2pathname
 import yaml
 from jsonpointer import JsonPointer, JsonPointerException
 from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap
-from ruamel.yaml.scalarstring import PlainScalarString, SingleQuotedScalarString
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.scalarstring import (
+    FoldedScalarString,
+    LiteralScalarString,
+    PlainScalarString,
+    ScalarString,
+    SingleQuotedScalarString,
+)
 
 from km import fileio
 from km.errors import describe_error, load_yaml
@@ -302,8 +308,12 @@ def _as_written(value: Any) -> Any:
     """``value`` with each string that km's reader (PyYAML's
     ``SafeLoader``, a YAML 1.1 reader) would not read back as a string,
     such as ``yes``, ``off`` or ``12:30``, single-quoted. The writer
-    (ruamel, YAML 1.2) leaves those plain. Mappings and lists are walked,
-    and a mapping's keys are quoted the same way."""
+    (ruamel, YAML 1.2) leaves those plain. A string that already has a
+    quoted or block style, which every YAML reader reads as a string, is
+    unchanged. Mappings and lists are walked, and a mapping's keys are
+    quoted the same way."""
+    if isinstance(value, ScalarString) and not isinstance(value, PlainScalarString):
+        return value
     if isinstance(value, str):
         tag = yaml.SafeLoader("").resolve(yaml.ScalarNode, value, (True, False))
         return SingleQuotedScalarString(value) if tag != "tag:yaml.org,2002:str" else value
@@ -817,6 +827,18 @@ class File:
         self._refuse_ref(node, parts[:-1], pointer)
         return node
 
+    def _block_style_path(self, data: Any, parts: tuple[str, ...], pointer: str) -> None:
+        """Give each mapping and list on the path to the node at ``parts``
+        the block style: YAML has no block scalar inside a flow
+        collection (``{key: …}``), and ruamel would quote it there."""
+        node = data
+        for depth in range(1, len(parts)):
+            if isinstance(node, (CommentedMap, CommentedSeq)):
+                node.fa.set_block_style()
+            _, node = self._lookup(node, parts[:depth], pointer)
+        if isinstance(node, (CommentedMap, CommentedSeq)):
+            node.fa.set_block_style()
+
     def _change(self, data: Any, parts: tuple[str, ...], pointer: str, value: Any) -> None:
         container = self._container(data, parts, pointer, create=value is not DELETE)
         if container is None:
@@ -824,6 +846,8 @@ class File:
         key, _ = self._lookup(container, parts, pointer)
         if value is not DELETE:
             _set(container, key, _as_written(value))
+            if isinstance(value, (LiteralScalarString, FoldedScalarString)):
+                self._block_style_path(data, parts, pointer)
         elif isinstance(container, list):
             del container[key]
         else:

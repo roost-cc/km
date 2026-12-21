@@ -86,6 +86,10 @@ _NOT_BLOCKABLE = {
     "esc": "ab\x1bc\nd\n",
     "del": "a\x7fb\nc\n",
     "noncharacter-ffff": "a\uffffb\nc\n",
+    "keep-newlines": "a\n\n\n",
+    "two-final-newlines": "a\nb\n\n",
+    "only-newline": "\n",
+    "one-line-nel": "ab\x85c",
 }
 
 
@@ -103,10 +107,65 @@ def test_write_secrets_round_trips_a_multiline_value_a_literal_block_cannot_carr
     assert loaded["secrets"]["api_key"] == value
 
 
+_BLOCKABLE = ["a\nb\n", "a\nb", "true\n", "yes\n", "123\n", "~\n", "2001-12-15\n", "a \n  b\n"]
+
+# What follows `api_key:` in the file before the write: the value it
+# replaces, in each style, and the lines after it.
+_LAYOUTS = {
+    "plain": "OLD_KEY",
+    "comment-after": "OLD_KEY\n  # note",
+    "blank-after": "OLD_KEY\n",
+    "blank-and-comment-after": "OLD_KEY\n\n  # note\n",
+    "single-quoted": "'old'",
+    "double-quoted": '"old"',
+    "literal": "|\n    old\n",
+    "literal-keep-blank-comment-after": "|+\n    old\n\n  # note",
+    "folded": ">\n    old",
+}
+
+
+@pytest.mark.parametrize("layout", list(_LAYOUTS.values()), ids=list(_LAYOUTS))
+def test_write_secrets_keeps_each_value_exact_in_each_layout(tmp_path: Path, layout: str) -> None:
+    """S-961, R1-2: over each earlier style and the lines after it, twice in a row, a
+    value reads back exactly. A value that a `|` or `|-` block carries is one; any
+    other is double-quoted, not in the style of the value it replaces."""
+    manifest = tmp_path / "acme.yaml"
+    for value in [*_BLOCKABLE, *_NOT_BLOCKABLE.values()]:
+        manifest.write_text(SAMPLE_MANIFEST.replace("OLD_KEY  # inline comment", layout))
+        for _ in range(2):
+            write_secrets(Loader(manifest.parent), manifest, "acme-creds", {"api_key": value})
+            loaded = load_manifest(Loader(manifest.parent), manifest)
+            assert loaded is not None
+            assert loaded["secrets"]["api_key"] == value, (layout, value)
+            written = manifest.read_text().split("  api_key: ", 1)[1]
+            assert written.startswith("|" if value in _BLOCKABLE else '"'), (layout, value, written)
+
+
+@pytest.mark.parametrize("value", ["a\nb\n", "yes\n"])
+def test_write_secrets_writes_a_literal_block_in_a_flow_mapping(tmp_path: Path, value: str) -> None:
+    """S-961, R1-2: YAML has no block scalar inside `{…}`, so the write makes the mapping a block one."""
+    manifest = tmp_path / "acme.yaml"
+    manifest.write_text(
+        re.sub(
+            r"secrets:\n.*?infisical:",
+            "secrets: {api_key: old, api_secret: s}\ninfisical:",
+            SAMPLE_MANIFEST,
+            flags=re.S,
+        )
+    )
+
+    write_secrets(Loader(manifest.parent), manifest, "acme-creds", {"api_key": value})
+
+    assert f"secrets:\n  api_key: |\n    {value.splitlines()[0]}\n" in manifest.read_text()
+    loaded = load_manifest(Loader(manifest.parent), manifest)
+    assert loaded is not None
+    assert loaded["secrets"] == {"api_key": value, "api_secret": "s"}
+
+
 @pytest.mark.parametrize(
     "value",
-    ["\ta\tb\nc\n", " lead\nx\n", "\nfirst-blank\n", "a\n\n\n", "é ü 中\nz\n", "trailing \nx"],
-    ids=["tabs", "leading-space", "leading-newline", "keep-newlines", "unicode", "trailing-space"],
+    ["\ta\tb\nc\n", " lead\nx\n", "\nfirst-blank\n", "é ü 中\nz\n", "trailing \nx"],
+    ids=["tabs", "leading-space", "leading-newline", "unicode", "trailing-space"],
 )
 def test_write_secrets_round_trips_a_multiline_value_in_a_literal_block(tmp_path: Path, value: str) -> None:
     manifest = tmp_path / "acme.yaml"
