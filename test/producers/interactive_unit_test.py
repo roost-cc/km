@@ -535,8 +535,9 @@ def _other_file(path: Path) -> None:
 def test_from_file_reads_the_file_as_it_is_after_the_login_menu(
     tmp_path: Path, monkeypatch, replace, expected: str | None
 ) -> None:
-    """S-961, R1-3: the file is read after the menu. If the menu replaced it with something
-    that is not a regular file, such as a FIFO with no writer, the group aborts at once."""
+    """S-961, R1-3, R2-7: the file is read after the menu. If the menu replaced it with
+    something that is not a regular file, such as a FIFO with no writer, the group aborts
+    at once. No descriptor stays open."""
     f = tmp_path / "AuthKey.p8"
     f.write_text(_PEM)
 
@@ -555,6 +556,7 @@ def test_from_file_reads_the_file_as_it_is_after_the_login_menu(
 
     previous = signal.signal(signal.SIGALRM, _timeout)
     signal.alarm(5)
+    descriptors = len(os.listdir("/proc/self/fd"))
     try:
         if expected is None:
             assert produce() == [Secret(name="key", value="NEW\n")]
@@ -564,3 +566,4 @@ def test_from_file_reads_the_file_as_it_is_after_the_login_menu(
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
+    assert len(os.listdir("/proc/self/fd")) == descriptors

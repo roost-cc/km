@@ -103,8 +103,9 @@ def _read_regular_file(path: Path) -> bytes:
     """The bytes of ``path``. `km rotate` checked it before the login
     menu, but it may have changed since. The open does not wait for a
     writer, as it would for a FIFO, and a file that is not a regular
-    file is refused before the read."""
-    with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as f:
+    file is refused before the read. ``open`` owns the descriptor from
+    its ``opener`` on, so it closes it also when it refuses a directory."""
+    with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
             raise OSError(errno.EINVAL, "not a regular file", str(path))
         return f.read()
