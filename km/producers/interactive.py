@@ -80,8 +80,8 @@ def _no_echo() -> Iterator[None]:
 def _read_multiline(name: str) -> str:
     """Read lines until one that is exactly ``.``, with the terminal's
     echo off (:func:`_no_echo`); the value is the lines between the outer
-    blank lines, each ``\\r`` removed, joined with ``\\n`` and ended with
-    one ``\\n``."""
+    blank lines, each without its trailing ``\\r``, joined with ``\\n``
+    and ended with one ``\\n``."""
     lines: list[str] = []
     with _no_echo():
         sys.stdout.write(f'  Enter new {name} (end with a line holding only "{_END}"):\n')
