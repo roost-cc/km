@@ -349,6 +349,14 @@ def test_multiline_drops_outer_blank_lines_and_cr(tmp_path: Path, monkeypatch) -
     assert Interactive({}).produce([_ml("key", m)], _ctx()) == [Secret(name="key", value=_PEM)]
 
 
+def test_multiline_keeps_inner_blank_lines(tmp_path: Path, monkeypatch) -> None:
+    """S-961, R2-11: only the outer blank lines go; an inner empty or blank line stays."""
+    monkeypatch.setattr("builtins.input", _stub_input(["", " a ", "", "  ", "b", "", "."]))
+    assert Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _ctx()) == [
+        Secret(name="key", value=" a \n\n  \nb\n")
+    ]
+
+
 def test_multiline_dot_with_spaces_or_two_dots_is_content(tmp_path: Path, monkeypatch) -> None:
     m = tmp_path / "apple.yaml"
     monkeypatch.setattr("builtins.input", _stub_input([" . ", "..", "."]))
