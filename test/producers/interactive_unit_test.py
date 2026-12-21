@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from _answers import Answers
 
 from km.login_menu import MenuExit, NotATTY
 from km.producers import interactive as interactive_producer
@@ -29,19 +30,6 @@ from km.producers.interactive import Interactive
 
 def _entry(name: str, manifest: Path, group: str = "g", *, multiline: bool = False) -> ManifestEntry:
     return ManifestEntry(name=name, format=None, group_name=group, manifest_path=manifest, multiline=multiline)
-
-
-def _stub_input(answers: list[str]):
-    """An ``input`` that returns ``answers`` in turn, then raises EOFError as a closed stdin does."""
-    answers_iter = iter(answers)
-
-    def _input(prompt: str = "") -> str:
-        try:
-            return next(answers_iter)
-        except StopIteration:
-            raise EOFError from None
-
-    return _input
 
 
 def _no_input(prompt: str = "") -> str:
@@ -68,7 +56,7 @@ def test_paste_back_collects_values(tmp_path: Path, monkeypatch) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text("service: acme\n")
     entries = [_entry("api_key", manifest), _entry("api_secret", manifest)]
-    monkeypatch.setattr("builtins.input", _stub_input(["NEW_KEY", "NEW_SECRET"]))
+    monkeypatch.setattr("builtins.input", Answers(["NEW_KEY", "NEW_SECRET"]))
     out = Interactive({}).produce(entries, _ctx(current_secrets={"api_key": "OLD"}))
     assert out == [
         Secret(name="api_key", value="NEW_KEY"),
@@ -80,7 +68,7 @@ def test_empty_value_aborts_group(tmp_path: Path, monkeypatch) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text("service: acme\n")
     entries = [_entry("api_key", manifest)]
-    monkeypatch.setattr("builtins.input", _stub_input([""]))
+    monkeypatch.setattr("builtins.input", Answers([""]))
     with pytest.raises(ProducerContractError, match="empty value"):
         Interactive({}).produce(entries, _ctx())
 
@@ -107,7 +95,7 @@ def test_login_menu_skipped_without_url(tmp_path: Path, monkeypatch) -> None:
         "run_login_menu",
         lambda login, *a, **kw: calls.append(login),
     )
-    monkeypatch.setattr("builtins.input", _stub_input(["NEW"]))
+    monkeypatch.setattr("builtins.input", Answers(["NEW"]))
 
     out = Interactive({}).produce(
         [_entry("api_key", manifest)],
@@ -127,7 +115,7 @@ def test_login_menu_skipped_for_blank_url(tmp_path: Path, monkeypatch) -> None:
         "run_login_menu",
         lambda login, *a, **kw: calls.append(login),
     )
-    monkeypatch.setattr("builtins.input", _stub_input(["NEW"]))
+    monkeypatch.setattr("builtins.input", Answers(["NEW"]))
 
     out = Interactive({}).produce(
         [_entry("api_key", manifest)],
@@ -148,7 +136,7 @@ def test_login_menu_runs_when_url_present(tmp_path: Path, monkeypatch) -> None:
         return MenuExit.DONE
 
     monkeypatch.setattr(interactive_producer, "run_login_menu", _menu)
-    monkeypatch.setattr("builtins.input", _stub_input(["NEW_KEY"]))
+    monkeypatch.setattr("builtins.input", Answers(["NEW_KEY"]))
 
     out = Interactive({}).produce([_entry("api_key", manifest)], _ctx(login=_LOGIN))
     assert calls == [
@@ -175,7 +163,7 @@ def test_the_menu_gets_the_context_s_security_key(tmp_path: Path, monkeypatch, s
         return MenuExit.DONE
 
     monkeypatch.setattr(interactive_producer, "run_login_menu", _menu)
-    monkeypatch.setattr("builtins.input", _stub_input(["NEW_KEY"]))
+    monkeypatch.setattr("builtins.input", Answers(["NEW_KEY"]))
     ctx = ProduceContext(manifest={}, current_secrets={}, login=_LOGIN, security_key=security_key)
     Interactive({}).produce([_entry("api_key", manifest)], ctx)
     assert given == [security_key]
@@ -192,7 +180,7 @@ def test_login_menu_ignores_the_manifest_blocks(tmp_path: Path, monkeypatch) -> 
         "run_login_menu",
         lambda login, *a, **kw: calls.append(login),
     )
-    monkeypatch.setattr("builtins.input", _stub_input(["NEW"]))
+    monkeypatch.setattr("builtins.input", Answers(["NEW"]))
     raw = {
         "account": {"login_url": "https://example.com/login"},
         "login": {"url": "https://example.com/login"},
@@ -224,7 +212,7 @@ def test_login_menu_never_prints_a_value_that_failed_to_copy(
         )
 
     monkeypatch.setattr(interactive_producer, "run_login_menu", _menu)
-    monkeypatch.setattr("builtins.input", _stub_input(["NEW_KEY"]))
+    monkeypatch.setattr("builtins.input", Answers(["NEW_KEY"]))
 
     out = Interactive({}).produce([_entry("api_key", manifest)], _ctx(login=_LOGIN))
     assert opened == ["https://example.com/login"]
@@ -271,7 +259,7 @@ def test_print_runbook_resolves_via_project_dir(
     manifest = project / "vendors" / "twilio.yaml"
     manifest.write_text("service: twilio\n")
 
-    monkeypatch.setattr("builtins.input", _stub_input(["NEW_KEY"]))
+    monkeypatch.setattr("builtins.input", Answers(["NEW_KEY"]))
 
     Interactive({}).produce(
         [_entry("api_key", manifest, group="twilio")],
@@ -337,7 +325,7 @@ def _ml(name: str, manifest: Path) -> ManifestEntry:
 def test_multiline_reads_until_dot(tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]) -> None:
     m = tmp_path / "apple.yaml"
     lines = [*_PEM_LINES, "."]
-    monkeypatch.setattr("builtins.input", _stub_input(lines))
+    monkeypatch.setattr("builtins.input", Answers(lines))
     assert Interactive({}).produce([_ml("key", m)], _ctx()) == [Secret(name="key", value=_PEM)]
     assert '  Enter new key (end with a line holding only "."):' in capsys.readouterr().out
 
@@ -345,13 +333,13 @@ def test_multiline_reads_until_dot(tmp_path: Path, monkeypatch, capsys: pytest.C
 def test_multiline_drops_outer_blank_lines_and_cr(tmp_path: Path, monkeypatch) -> None:
     m = tmp_path / "apple.yaml"
     lines = ["", "  ", *(line + "\r" for line in _PEM_LINES), "", ".\r"]
-    monkeypatch.setattr("builtins.input", _stub_input(lines))
+    monkeypatch.setattr("builtins.input", Answers(lines))
     assert Interactive({}).produce([_ml("key", m)], _ctx()) == [Secret(name="key", value=_PEM)]
 
 
 def test_multiline_keeps_inner_blank_lines(tmp_path: Path, monkeypatch) -> None:
     """S-961, R2-11: only the outer blank lines go; an inner empty or blank line stays."""
-    monkeypatch.setattr("builtins.input", _stub_input(["", " a ", "", "  ", "b", "", "."]))
+    monkeypatch.setattr("builtins.input", Answers(["", " a ", "", "  ", "b", "", "."]))
     assert Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _ctx()) == [
         Secret(name="key", value=" a \n\n  \nb\n")
     ]
@@ -359,19 +347,19 @@ def test_multiline_keeps_inner_blank_lines(tmp_path: Path, monkeypatch) -> None:
 
 def test_multiline_dot_with_spaces_or_two_dots_is_content(tmp_path: Path, monkeypatch) -> None:
     m = tmp_path / "apple.yaml"
-    monkeypatch.setattr("builtins.input", _stub_input([" . ", "..", "."]))
+    monkeypatch.setattr("builtins.input", Answers([" . ", "..", "."]))
     assert Interactive({}).produce([_ml("key", m)], _ctx()) == [Secret(name="key", value=" . \n..\n")]
 
 
 @pytest.mark.parametrize("lines", [["."], ["", "  ", "."]], ids=["dot", "blanks"])
 def test_multiline_empty_aborts(tmp_path: Path, monkeypatch, lines: list[str]) -> None:
-    monkeypatch.setattr("builtins.input", _stub_input(lines))
+    monkeypatch.setattr("builtins.input", Answers(lines))
     with pytest.raises(ProducerContractError, match="empty value for 'key'"):
         Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _ctx())
 
 
 def test_multiline_eof_before_dot_aborts(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("builtins.input", _stub_input(_PEM_LINES[:2]))
+    monkeypatch.setattr("builtins.input", Answers(_PEM_LINES[:2]))
     with pytest.raises(ProducerContractError, match="stdin closed before 'key'"):
         Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _ctx())
 
@@ -449,7 +437,7 @@ def test_multiline_puts_the_echo_back_when_interrupted(monkeypatch) -> None:
 def test_mixed_group_consumes_inputs_in_order(tmp_path: Path, monkeypatch) -> None:
     m = tmp_path / "apple.yaml"
     answers = ["  KID  ", *_PEM_LINES, ".", "CS"]
-    monkeypatch.setattr("builtins.input", _stub_input(answers))
+    monkeypatch.setattr("builtins.input", Answers(answers))
     out = Interactive({}).produce([_entry("key_id", m), _ml("key", m), _entry("client_secret", m)], _ctx())
     assert out == [
         Secret(name="key_id", value="KID"),
@@ -481,7 +469,7 @@ def test_from_file_single_line_is_stripped(tmp_path: Path, monkeypatch) -> None:
     f = tmp_path / "kid"
     f.write_text("  KID\n")
     m = tmp_path / "a.yaml"
-    monkeypatch.setattr("builtins.input", _stub_input(["CS"]))
+    monkeypatch.setattr("builtins.input", Answers(["CS"]))
     out = Interactive({}).produce([_entry("key_id", m), _entry("client_secret", m)], _ctx(from_files={"key_id": f}))
     assert out == [Secret(name="key_id", value="KID"), Secret(name="client_secret", value="CS")]
 
