@@ -51,7 +51,6 @@ from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarstring import (
     DoubleQuotedScalarString,
-    FoldedScalarString,
     LiteralScalarString,
     PlainScalarString,
     ScalarString,
@@ -842,16 +841,23 @@ class File:
             self._fail(pointer, f"`{join_pointer(parts)}` names no item")
         return index, container[index]
 
-    def _container(self, data: Any, parts: tuple[str, ...], pointer: str, *, create: bool) -> Any:
+    def _container(self, data: Any, parts: tuple[str, ...], pointer: str, *, create: bool, block: bool = False) -> Any:
         """The mapping or list that holds the node at ``parts``. Refuses a
         ``$ref``, or a plain key that km reads as another type, on the way.
         A missing or empty node on the way becomes a
-        mapping when ``create`` is true, and gives None otherwise."""
+        mapping when ``create`` is true, and gives None otherwise. With
+        ``block``, each mapping and list on the way gets the block style:
+        YAML has no block scalar inside a flow collection (``{key: …}``),
+        and ruamel would quote it there."""
         if not parts:
             self._fail(pointer, "a write names a node, not the whole file")
         node = data
-        for depth in range(1, len(parts)):
+        for depth in range(1, len(parts) + 1):
             self._refuse_ref(node, parts[: depth - 1], pointer)
+            if block and isinstance(node, (CommentedMap, CommentedSeq)):
+                node.fa.set_block_style()
+            if depth == len(parts):
+                return node
             key, child = self._lookup(node, parts[:depth], pointer)
             if child is None:
                 if not create:
@@ -859,30 +865,15 @@ class File:
                 child = CommentedMap()
                 _set(node, key, child)
             node = child
-        self._refuse_ref(node, parts[:-1], pointer)
-        return node
-
-    def _block_style_path(self, data: Any, parts: tuple[str, ...], pointer: str) -> None:
-        """Give each mapping and list on the path to the node at ``parts``
-        the block style: YAML has no block scalar inside a flow
-        collection (``{key: …}``), and ruamel would quote it there."""
-        node = data
-        for depth in range(1, len(parts)):
-            if isinstance(node, (CommentedMap, CommentedSeq)):
-                node.fa.set_block_style()
-            _, node = self._lookup(node, parts[:depth], pointer)
-        if isinstance(node, (CommentedMap, CommentedSeq)):
-            node.fa.set_block_style()
 
     def _change(self, data: Any, parts: tuple[str, ...], pointer: str, value: Any) -> None:
-        container = self._container(data, parts, pointer, create=value is not DELETE)
+        block = isinstance(value, LiteralScalarString)
+        container = self._container(data, parts, pointer, create=value is not DELETE, block=block)
         if container is None:
             return
         key, _ = self._lookup(container, parts, pointer)
         if value is not DELETE:
             _set(container, key, _as_written(value))
-            if isinstance(value, (LiteralScalarString, FoldedScalarString)):
-                self._block_style_path(data, parts, pointer)
         elif isinstance(container, list):
             del container[key]
         else:
