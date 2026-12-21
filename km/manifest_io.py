@@ -27,6 +27,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from ruamel.yaml.scalarstring import LiteralScalarString
+
 from km import fileio, refs
 from km._envexpand import expand as _expand_env_vars
 from km.errors import describe_error
@@ -239,6 +241,13 @@ def effective_login(file: refs.File) -> dict | None:
     return {k: v for k, v in login.items() if v is not None}
 
 
+def _block_if_multiline(value: Any) -> Any:
+    """``value`` as a YAML literal block scalar (``|``) when it is a
+    string with a newline, such as a PEM key (S-961), so the manifest
+    keeps it readable; else ``value`` unchanged."""
+    return LiteralScalarString(value) if isinstance(value, str) and "\n" in value else value
+
+
 def write_secrets(
     loader: refs.Loader,
     manifest_path: Path,
@@ -280,7 +289,7 @@ def write_secrets(
     remove = set(remove)
     if last_rotated is _LAST_ROTATED_DEFAULT:
         last_rotated = dt.date.today().isoformat()
-    changes: dict[str, Any] = {_secret_pointer(n): v for n, v in name_to_value.items()}
+    changes: dict[str, Any] = {_secret_pointer(n): _block_if_multiline(v) for n, v in name_to_value.items()}
     changes |= {_secret_pointer(n): refs.DELETE for n in remove}
     changes[_last_rotated_pointer(group_name)] = last_rotated
 

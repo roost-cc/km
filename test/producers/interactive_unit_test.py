@@ -307,3 +307,118 @@ def test_extract_anchor_section_case_insensitive() -> None:
 
 def test_extract_anchor_section_missing() -> None:
     assert interactive_producer._extract_anchor_section("### other\n\nbody\n", "missing") is None
+
+
+# --- S-961: multi-line values and --from-file --------------------------------
+
+_LABEL = "PRIVATE KEY"  # a PEM label inline in the text trips the gitleaks hook
+_PEM_LINES = [f"-----BEGIN {_LABEL}-----", "abc", f"-----END {_LABEL}-----"]
+_PEM = "\n".join(_PEM_LINES) + "\n"
+
+
+def _ml(name: str, manifest: Path) -> ManifestEntry:
+    return ManifestEntry(name=name, format=None, group_name="g", manifest_path=manifest, multiline=True)
+
+
+def _input_then_eof(answers: list[str]):
+    answers_iter = iter(answers)
+
+    def _input(prompt: str = "") -> str:
+        try:
+            return next(answers_iter)
+        except StopIteration:
+            raise EOFError from None
+
+    return _input
+
+
+def _no_input(prompt: str = "") -> str:
+    raise AssertionError("no prompt expected")
+
+
+def test_multiline_reads_until_dot(tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]) -> None:
+    m = tmp_path / "apple.yaml"
+    lines = [*_PEM_LINES, "."]
+    monkeypatch.setattr("builtins.input", _stub_input(lines))
+    assert Interactive({}).produce([_ml("key", m)], _ctx()) == [Secret(name="key", value=_PEM)]
+    assert '  Enter new key (end with a line holding only "."):' in capsys.readouterr().out
+
+
+def test_multiline_drops_outer_blank_lines_and_cr(tmp_path: Path, monkeypatch) -> None:
+    m = tmp_path / "apple.yaml"
+    lines = ["", "  ", *(line + "\r" for line in _PEM_LINES), "", ".\r"]
+    monkeypatch.setattr("builtins.input", _stub_input(lines))
+    assert Interactive({}).produce([_ml("key", m)], _ctx()) == [Secret(name="key", value=_PEM)]
+
+
+def test_multiline_dot_with_spaces_or_two_dots_is_content(tmp_path: Path, monkeypatch) -> None:
+    m = tmp_path / "apple.yaml"
+    monkeypatch.setattr("builtins.input", _stub_input([" . ", "..", "."]))
+    assert Interactive({}).produce([_ml("key", m)], _ctx()) == [Secret(name="key", value=" . \n..\n")]
+
+
+@pytest.mark.parametrize("lines", [["."], ["", "  ", "."]], ids=["dot", "blanks"])
+def test_multiline_empty_aborts(tmp_path: Path, monkeypatch, lines: list[str]) -> None:
+    monkeypatch.setattr("builtins.input", _stub_input(lines))
+    with pytest.raises(ProducerContractError, match="empty value for 'key'"):
+        Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _ctx())
+
+
+def test_multiline_eof_before_dot_aborts(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("builtins.input", _input_then_eof(_PEM_LINES[:2]))
+    with pytest.raises(ProducerContractError, match="stdin closed before 'key'"):
+        Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _ctx())
+
+
+def test_mixed_group_consumes_inputs_in_order(tmp_path: Path, monkeypatch) -> None:
+    m = tmp_path / "apple.yaml"
+    answers = ["  KID  ", *_PEM_LINES, ".", "CS"]
+    monkeypatch.setattr("builtins.input", _stub_input(answers))
+    out = Interactive({}).produce([_entry("key_id", m), _ml("key", m), _entry("client_secret", m)], _ctx())
+    assert out == [
+        Secret(name="key_id", value="KID"),
+        Secret(name="key", value=_PEM),
+        Secret(name="client_secret", value="CS"),
+    ]
+
+
+def _file_ctx(files: dict[str, Path]) -> ProduceContext:
+    return ProduceContext(manifest={}, current_secrets={}, from_files=files)
+
+
+def test_from_file_multiline_adds_final_newline(tmp_path: Path, monkeypatch, capsys) -> None:
+    f = tmp_path / "AuthKey.p8"
+    f.write_bytes(_PEM.rstrip("\n").replace("\n", "\r\n").encode())
+    monkeypatch.setattr("builtins.input", _no_input)
+    out = Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _file_ctx({"key": f}))
+    assert out == [Secret(name="key", value=_PEM)]
+    printed = capsys.readouterr().out
+    assert f"  key: read from {f}" in printed
+    assert "abc" not in printed
+
+
+def test_from_file_multiline_keeps_content_verbatim(tmp_path: Path, monkeypatch) -> None:
+    f = tmp_path / "AuthKey.p8"
+    f.write_text("\n" + _PEM + "\n")
+    monkeypatch.setattr("builtins.input", _no_input)
+    out = Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _file_ctx({"key": f}))
+    assert out == [Secret(name="key", value="\n" + _PEM + "\n")]
+
+
+def test_from_file_single_line_is_stripped(tmp_path: Path, monkeypatch) -> None:
+    f = tmp_path / "kid"
+    f.write_text("  KID\n")
+    m = tmp_path / "a.yaml"
+    monkeypatch.setattr("builtins.input", _stub_input(["CS"]))
+    out = Interactive({}).produce([_entry("key_id", m), _entry("client_secret", m)], _file_ctx({"key_id": f}))
+    assert out == [Secret(name="key_id", value="KID"), Secret(name="client_secret", value="CS")]
+
+
+@pytest.mark.parametrize("multiline", [True, False])
+def test_from_file_empty_aborts(tmp_path: Path, monkeypatch, multiline: bool) -> None:
+    f = tmp_path / "empty"
+    f.write_text(" \n\n")
+    e = ManifestEntry(name="key", format=None, group_name="g", manifest_path=tmp_path / "a.yaml", multiline=multiline)
+    monkeypatch.setattr("builtins.input", _no_input)
+    with pytest.raises(ProducerContractError, match="empty value for 'key'"):
+        Interactive({}).produce([e], _file_ctx({"key": f}))

@@ -56,6 +56,32 @@ def test_write_secrets_updates_values_and_last_rotated(tmp_path: Path) -> None:
     assert data["rotation"]["groups"]["acme-creds"]["last_rotated"] == dt.date.today().isoformat()
 
 
+def test_write_secrets_writes_a_multiline_value_as_a_literal_block(tmp_path: Path) -> None:
+    """S-961: a value with a newline is a `|` block; load_manifest reads it back exactly."""
+    manifest = tmp_path / "acme.yaml"
+    manifest.write_text(SAMPLE_MANIFEST)
+    label = "PRIVATE KEY"  # a PEM label inline in the text trips the gitleaks hook
+    pem = f"-----BEGIN {label}-----\nMIG$HOME\n-----END {label}-----\n"
+    no_final = "line one\nline two"
+
+    write_secrets(Loader(manifest.parent), manifest, "acme-creds", {"api_key": pem, "api_secret": no_final})
+
+    text = manifest.read_text()
+    assert f"  api_key: |\n    -----BEGIN {label}-----\n" in text
+    assert "  api_secret: |-\n" in text
+    loaded = load_manifest(Loader(manifest.parent), manifest)
+    assert loaded is not None
+    assert loaded["secrets"]["api_key"] == pem
+    assert loaded["secrets"]["api_secret"] == no_final
+
+
+def test_write_secrets_writes_a_one_line_value_as_before(tmp_path: Path) -> None:
+    manifest = tmp_path / "acme.yaml"
+    manifest.write_text(SAMPLE_MANIFEST)
+    write_secrets(Loader(manifest.parent), manifest, "acme-creds", {"api_secret": "NEW"})
+    assert "  api_secret: NEW\n" in manifest.read_text()
+
+
 def test_write_secrets_preserves_top_level_comment(tmp_path: Path) -> None:
     manifest = tmp_path / "acme.yaml"
     manifest.write_text(SAMPLE_MANIFEST)

@@ -38,7 +38,9 @@ parsed manifest yaml, the rotation group's own block (so the producer
 can read its own ``last_rotated`` history, ``max_age_days``, etc.),
 the manifest's full ``secrets:`` block (so a producer like ``twilio``
 can read a sibling Account SID stored as a separate ``static`` group),
-and the operational ``revoke_old`` flag.
+the operational ``revoke_old`` flag, and ``from_files``: the files that
+`km rotate --from-file` names, by secret name, which only the
+``interactive`` producer reads (S-961).
 
 ``current_secrets`` carries the **entire manifest's** ``secrets:`` block,
 not just the group being rotated. Vendors often split immutable
@@ -70,28 +72,44 @@ class ManifestEntry:
     format: Any
     group_name: str
     manifest_path: Path
+    # The entry's ``multiline: true``: the ``interactive`` producer reads
+    # the value as several lines (S-961). Other producers ignore it.
+    multiline: bool = False
+
+
+def _group_specs(group: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
+    """``(name, entry)`` of each secret in rotation group ``group``'s
+    ``secrets:`` list. An entry is a name, or a mapping with a ``name``
+    and optional ``format`` and ``multiline``; a bare name gives an empty
+    mapping. Any other entry is left out (`km validate`'s schema gate
+    reports it)."""
+    out: list[tuple[str, Mapping[str, Any]]] = []
+    for s in group.get("secrets") or []:
+        if isinstance(s, Mapping) and isinstance(s.get("name"), str):
+            out.append((s["name"], s))
+        elif isinstance(s, str):
+            out.append((s, {}))
+    return out
 
 
 def group_secrets(group: Mapping[str, Any]) -> list[tuple[str, Any]]:
     """``(name, format)`` of each secret in rotation group ``group``'s
-    ``secrets:`` list. An entry is a name, or a mapping with a ``name``
-    and an optional ``format``; any other entry is left out (`km
-    validate`'s schema gate reports it)."""
-    out: list[tuple[str, Any]] = []
-    for s in group.get("secrets") or []:
-        if isinstance(s, Mapping) and isinstance(s.get("name"), str):
-            out.append((s["name"], s.get("format")))
-        elif isinstance(s, str):
-            out.append((s, None))
-    return out
+    ``secrets:`` list (:func:`_group_specs`)."""
+    return [(name, spec.get("format")) for name, spec in _group_specs(group)]
 
 
 def group_entries(group: Mapping[str, Any], *, group_name: str, manifest_path: Path) -> list[ManifestEntry]:
     """The :class:`ManifestEntry` of each secret of :func:`group_secrets`
-    (F-207 D6)."""
+    (F-207 D6). ``multiline`` is set only by ``multiline: true``."""
     return [
-        ManifestEntry(name=name, format=fmt, group_name=group_name, manifest_path=manifest_path)
-        for name, fmt in group_secrets(group)
+        ManifestEntry(
+            name=name,
+            format=spec.get("format"),
+            group_name=group_name,
+            manifest_path=manifest_path,
+            multiline=spec.get("multiline") is True,
+        )
+        for name, spec in _group_specs(group)
     ]
 
 
@@ -121,6 +139,9 @@ class ProduceContext:
     # ``security_key``), sign-in only. `km rotate` sets it when the login
     # has a ``passkey``; else None.
     security_key: Callable[[Callable[[str], None]], bool] | None = None
+    # `km rotate --from-file <name>=<path>`: the file of each named secret,
+    # checked to exist by `km rotate`. Only ``interactive`` reads it.
+    from_files: Mapping[str, Path] = field(default_factory=dict)
 
 
 _UNSET = object()

@@ -15,7 +15,8 @@ rotate command dispatches by the group's ``producer:``.
 - ``km rotate <slug>``: same dispatch against the manifest
   ``<directories.manifests>/<slug>.yaml`` (an unknown slug is a usage
   error listing the slugs). An ``interactive`` group runs the login
-  menu + paste-back flow.
+  menu + paste-back flow. ``--from-file <name>=<path>`` gives such a
+  group's secret its value from a file instead of the prompt (S-961).
   Login-only manifests with no ``rotation:`` block exit 2 with a clear
   message — they're login material, not rotation participants.
 """
@@ -25,6 +26,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import fnmatch
+import os
 import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -148,6 +150,7 @@ def _rotate_one_manifest(
     dry_run: bool,
     force: str | None,
     skip_producers: frozenset[str] = frozenset(),
+    from_files: dict[str, Path] | None = None,
 ) -> tuple[int, int]:
     """Run every due group in one manifest. Returns (rotated, failed) counts."""
     parsed = load_manifest(cfg.loader, manifest_path)
@@ -198,6 +201,7 @@ def _rotate_one_manifest(
             revoke_old=revoke_old,
             login=login,
             security_key=security_key,
+            from_files=from_files or {},
         )
 
         # Producers self-declare their authoritative name set via
@@ -323,6 +327,49 @@ def _project(args: argparse.Namespace) -> tuple[LoadedConfig, Project]:
     return cfg, load_project(cfg.project_dir)
 
 
+def _parse_from_file(raw: list[str] | None, parsed: dict, manifest_path: Path) -> dict[str, Path] | None:
+    """The files of ``--from-file <name>=<path>`` (``raw``), by secret name.
+    Each name must be a secret of an ``interactive`` rotation group of
+    ``parsed``, given once, and its path a readable file. On the first bad
+    argument, report it and return None."""
+    interactive = {
+        e.name
+        for gname, gdata in rotation_groups(parsed).items()
+        if gdata.get("producer") == "interactive"
+        for e in group_entries(gdata, group_name=gname, manifest_path=manifest_path)
+    }
+    out: dict[str, Path] = {}
+    for arg in raw or []:
+        name, sep, path_s = arg.partition("=")
+        if not sep or not name or not path_s:
+            _error(f"--from-file {arg!r}: expected NAME=PATH")
+            return None
+        if name in out:
+            _error(f"--from-file {name}: given more than once")
+            return None
+        if name not in interactive:
+            _error(f"--from-file {name}: not a secret of an `interactive` rotation group in {manifest_path.name}")
+            return None
+        path = Path(path_s).expanduser()
+        if not path.is_file() or not os.access(path, os.R_OK):
+            _error(f"--from-file {name}: {path} is not a readable file")
+            return None
+        out[name] = path
+    return out
+
+
+def _warn_unused_files(from_files: dict[str, Path], parsed: dict, manifest_path: Path, force: str | None) -> None:
+    """Warn for each ``--from-file`` name whose group this run did not
+    rotate: not due and not forced."""
+    due = {gname for gname, _ in _due_groups(parsed, force=force)}
+    for gname, gdata in rotation_groups(parsed).items():
+        if gname in due:
+            continue
+        for e in group_entries(gdata, group_name=gname, manifest_path=manifest_path):
+            if e.name in from_files:
+                sys.stderr.write(f"warn: --from-file {e.name}: group {gname} not rotated\n")
+
+
 def _run_single(args: argparse.Namespace) -> int:
     cfg, project = _project(args)
     manifest_path = resolve_slug(project, cfg, args.slug)
@@ -341,6 +388,10 @@ def _run_single(args: argparse.Namespace) -> int:
         if args.force not in rotation_groups(parsed):
             return _error(f"{manifest_path}: --force value {args.force!r} matches no rotation group")
 
+    from_files = _parse_from_file(args.from_file, parsed, manifest_path)
+    if from_files is None:
+        return 2
+
     rotated, failed = _rotate_one_manifest(
         manifest_path,
         args.slug,
@@ -349,7 +400,9 @@ def _run_single(args: argparse.Namespace) -> int:
         revoke_old=args.revoke_old,
         dry_run=args.dry_run,
         force=args.force,
+        from_files=from_files,
     )
+    _warn_unused_files(from_files, parsed, manifest_path, args.force)
     if rotated == 0 and failed == 0 and args.force is None:
         sys.stdout.write(
             f"{manifest_path.name}: no rotation groups are due — "
@@ -364,6 +417,9 @@ def _run_single(args: argparse.Namespace) -> int:
 
 
 def _run_batch(args: argparse.Namespace) -> int:
+    if args.from_file:
+        _error("--from-file needs a manifest <slug>")
+        return 2
     cfg, project = _project(args)
     files = project_manifests(project, cfg).items()
 

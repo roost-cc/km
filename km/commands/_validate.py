@@ -402,6 +402,8 @@ def _validate_file(
             if sname in grouped_names:
                 errors.append(f"{loc}: secret '{sname}' appears in multiple groups")
             grouped_names.add(sname)
+            if isinstance(s, dict) and "multiline" in s and not isinstance(s["multiline"], bool):
+                errors.append(f"{loc}: group '{gname}': secret '{sname}': multiline must be true or false")
             if secrets and sname not in secrets:
                 errors.append(f"{loc}: group '{gname}' references '{sname}', not in `secrets:`")
 

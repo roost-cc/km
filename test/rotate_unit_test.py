@@ -35,6 +35,7 @@ def _make_args(**kw) -> argparse.Namespace:
         "dry_run": False,
         "revoke_old": False,
         "yes": False,
+        "from_file": None,
     }
     defaults.update(kw)
     return argparse.Namespace(**defaults)
@@ -337,6 +338,168 @@ def test_run_single_interactive_producer_writes_secrets(tmp_path: Path, monkeypa
     assert rc == 0
     data = yaml.safe_load(manifest.read_text())
     assert data["secrets"]["api_key"] == "NEW_KEY"
+
+
+# --- S-961: multi-line values and --from-file ---
+
+_LABEL = "PRIVATE KEY"  # a PEM label inline in the text trips the gitleaks hook
+_PEM = f"-----BEGIN {_LABEL}-----\nab$c\n-----END {_LABEL}-----\n"
+
+_APPLE = (
+    "service: apple\n"
+    "secrets:\n"
+    "  key_id: OLD_KID\n"
+    "  key: OLD\n"
+    "  client_secret: OLD_CS\n"
+    "  team_id: TEAM\n"
+    "rotation:\n"
+    "  runbook: r.md\n"
+    "  groups:\n"
+    "    apple:\n"
+    "      max_age_days: 180\n"
+    "      last_rotated: null\n"
+    "      producer: interactive\n"
+    "      secrets:\n"
+    "        - key_id\n"
+    "        - name: key\n"
+    "          multiline: true\n"
+    "        - client_secret\n"
+    "    team:\n"
+    "      max_age_days: 0\n"
+    "      producer: static\n"
+    "      secrets:\n"
+    "        - team_id\n"
+)
+
+
+def _apple(tmp_path: Path) -> tuple[Path, Path]:
+    proj = _make_project(tmp_path)
+    manifest = proj / "manifests" / "apple.yaml"
+    manifest.write_text(_APPLE)
+    return proj, manifest
+
+
+def test_build_entries_sets_multiline_only_for_true() -> None:
+    from km.producers.contract import group_entries
+
+    group = {"secrets": ["a", {"name": "b", "multiline": True}, {"name": "c", "multiline": False}, {"name": "d"}]}
+    entries = group_entries(group, group_name="g", manifest_path=Path("m.yaml"))
+    assert [(e.name, e.multiline) for e in entries] == [("a", False), ("b", True), ("c", False), ("d", False)]
+
+
+def test_run_single_multiline_entry_writes_a_literal_block(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    proj, manifest = _apple(tmp_path)
+    inputs = iter(["KID", *_PEM.splitlines(), ".", "CS"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+
+    rc = _rotate.run(_make_args(slug="apple", config=str(_config_path(proj))))
+    assert rc == 0
+    text = manifest.read_text()
+    assert "  key: |\n" in text
+    data = yaml.safe_load(text)
+    assert data["secrets"]["key"] == _PEM
+    assert data["secrets"]["key_id"] == "KID"
+    assert data["secrets"]["client_secret"] == "CS"
+
+
+def test_run_single_from_file_reads_the_key_with_no_prompt_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proj, manifest = _apple(tmp_path)
+    p8 = tmp_path / "AuthKey.p8"
+    p8.write_text(_PEM.rstrip("\n"))
+    prompts: list[str] = []
+    inputs = iter(["KID", "CS"])
+
+    def _input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return next(inputs)
+
+    monkeypatch.setattr("builtins.input", _input)
+
+    rc = _rotate.run(_make_args(slug="apple", config=str(_config_path(proj)), from_file=[f"key={p8}"]))
+    assert rc == 0
+    assert prompts == ["  Enter new key_id: ", "  Enter new client_secret: "]
+    assert yaml.safe_load(manifest.read_text())["secrets"]["key"] == _PEM
+
+
+def _refuse_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from km.producers import interactive as interactive_producer
+
+    def _fail(*_a, **_kw):
+        raise AssertionError("km prompted before checking --from-file")
+
+    monkeypatch.setattr("builtins.input", _fail)
+    monkeypatch.setattr(interactive_producer, "run_login_menu", _fail)
+
+
+@pytest.mark.parametrize(
+    ("args", "named"),
+    [
+        (["key"], "'key'"),
+        (["=x"], "'=x'"),
+        (["key={p8}", "key={p8}"], "key"),
+        (["key={missing}"], "missing.p8"),
+        (["key={locked}"], "locked.p8"),
+        (["nope={p8}"], "nope"),
+        (["team_id={p8}"], "team_id"),
+    ],
+    ids=[
+        "no-equals",
+        "no-name",
+        "duplicate",
+        "missing-file",
+        "unreadable-file",
+        "unknown-name",
+        "non-interactive-group",
+    ],
+)
+def test_run_single_bad_from_file_exits_2_before_any_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], args: list[str], named: str
+) -> None:
+    proj, manifest = _apple(tmp_path)
+    p8 = tmp_path / "AuthKey.p8"
+    p8.write_text(_PEM)
+    _refuse_prompts(monkeypatch)
+    locked = tmp_path / "locked.p8"
+    locked.write_text(_PEM)
+    locked.chmod(0)
+    from_file = [a.format(p8=p8, missing=tmp_path / "missing.p8", locked=locked) for a in args]
+
+    rc = _rotate.run(_make_args(slug="apple", config=str(_config_path(proj)), from_file=from_file))
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "error: --from-file" in err
+    assert named in err
+    assert manifest.read_text() == _APPLE
+
+
+def test_run_batch_with_from_file_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj, manifest = _apple(tmp_path)
+    p8 = tmp_path / "AuthKey.p8"
+    p8.write_text(_PEM)
+    _refuse_prompts(monkeypatch)
+
+    rc = _rotate.run(_make_args(config=str(_config_path(proj)), from_file=[f"key={p8}"]))
+    assert rc == 2
+    assert "error: --from-file needs a manifest <slug>" in capsys.readouterr().err
+    assert manifest.read_text() == _APPLE
+
+
+def test_run_single_from_file_for_a_group_not_rotated_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj, manifest = _apple(tmp_path)
+    manifest.write_text(_APPLE.replace("last_rotated: null", f"last_rotated: {dt.date.today().isoformat()}"))
+    p8 = tmp_path / "AuthKey.p8"
+    p8.write_text(_PEM)
+    _refuse_prompts(monkeypatch)
+
+    rc = _rotate.run(_make_args(slug="apple", config=str(_config_path(proj)), from_file=[f"key={p8}"]))
+    assert rc == 0
+    assert "warn: --from-file key: group apple not rotated" in capsys.readouterr().err
 
 
 _LOGIN_ONLY = (

@@ -11,7 +11,10 @@ Operator-driven rotation. For each rotation-group invocation:
    never registers a passkey. Ctrl-C or
    Ctrl-D in the menu aborts the group (``ProducerContractError``).
 2. **Paste-back**: prompt ``Enter new <name>:`` once per secret in the
-   group; collect new values. Empty input on any secret aborts the
+   group; collect new values. A ``multiline: true`` entry reads lines
+   until a line holding only ``.`` (S-961). A secret that
+   ``ctx.from_files`` names (`km rotate --from-file`) is read from its
+   file instead of a prompt. Empty input on any secret aborts the
    group (``ProducerContractError``).
 3. **Return** a list of Secrets for the rotate command to write into
    the manifest's ``secrets:`` block.
@@ -23,8 +26,76 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
+from km.errors import describe_error
 from km.login_menu import MenuExit, NotATTY, run_login_menu
-from km.producers.contract import Producer, ProducerContractError, Secret
+from km.producers.contract import ManifestEntry, Producer, ProducerContractError, Secret
+
+_END = "."
+
+
+def _empty(name: str) -> ProducerContractError:
+    return ProducerContractError(
+        f"interactive producer: empty value for {name!r} — aborting group (no partial-rotate writes)"
+    )
+
+
+def _closed(name: str) -> ProducerContractError:
+    return ProducerContractError(f"interactive producer: stdin closed before {name!r} entered")
+
+
+def _trim_blank(lines: list[str]) -> list[str]:
+    """``lines`` without its leading and trailing blank lines."""
+    start = next((i for i, line in enumerate(lines) if line.strip()), len(lines))
+    end = next((i for i in range(len(lines), start, -1) if lines[i - 1].strip()), start)
+    return lines[start:end]
+
+
+def _read_multiline(name: str) -> str:
+    """Read lines until one that is exactly ``.``; the value is the
+    lines between the outer blank lines, each ``\\r`` removed, joined with
+    ``\\n`` and ended with one ``\\n``."""
+    sys.stdout.write(f'  Enter new {name} (end with a line holding only "{_END}"):\n')
+    lines: list[str] = []
+    while True:
+        try:
+            line = input("").rstrip("\r")
+        except EOFError as exc:
+            raise _closed(name) from exc
+        if line == _END:
+            break
+        lines.append(line)
+    lines = _trim_blank(lines)
+    if not lines:
+        raise _empty(name)
+    return "\n".join(lines) + "\n"
+
+
+def _read_file_value(entry: ManifestEntry, path: Path) -> str:
+    """The value of ``entry`` from ``path``: verbatim with a final
+    ``\\n`` for a multi-line entry, stripped for a single-line one.
+    ``\\r\\n`` becomes ``\\n``."""
+    sys.stdout.write(f"  {entry.name}: read from {path}\n")
+    try:
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    except (OSError, UnicodeDecodeError) as err:
+        raise ProducerContractError(
+            f"interactive producer: cannot read {path} for {entry.name!r}: {describe_error(err)}"
+        ) from err
+    if not text.strip():
+        raise _empty(entry.name)
+    if not entry.multiline:
+        return text.strip()
+    return text if text.endswith("\n") else text + "\n"
+
+
+def _read_single(name: str) -> str:
+    try:
+        value = input(f"  Enter new {name}: ").strip()
+    except EOFError as exc:
+        raise _closed(name) from exc
+    if not value:
+        raise _empty(name)
+    return value
 
 
 def _extract_anchor_section(text: str, anchor: str) -> str | None:
@@ -103,13 +174,12 @@ class Interactive(Producer):
         results: list[Secret] = []
         sys.stdout.write(f"\nPaste new values for group '{entries[0].group_name}' ({manifest_path.name}):\n")
         for e in entries:
-            try:
-                value = input(f"  Enter new {e.name}: ").strip()
-            except EOFError as exc:
-                raise ProducerContractError(f"interactive producer: stdin closed before {e.name!r} entered") from exc
-            if not value:
-                raise ProducerContractError(
-                    f"interactive producer: empty value for {e.name!r} — aborting group (no partial-rotate writes)"
-                )
+            path = ctx.from_files.get(e.name)
+            if path is not None:
+                value = _read_file_value(e, path)
+            elif e.multiline:
+                value = _read_multiline(e.name)
+            else:
+                value = _read_single(e.name)
             results.append(Secret(name=e.name, value=value))
         return results
