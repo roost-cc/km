@@ -1,5 +1,5 @@
 """Unit tests for YamlFilePublisher: JSONPath-addressed edits, apply and readback against
-fixture yaml (S-963; the cases of the synapse publisher it replaced, S-953)."""
+fixture yaml, with the cases of the synapse publisher it replaced."""
 
 from __future__ import annotations
 
@@ -870,7 +870,7 @@ def test_yaml_file_destination_update_commits_when_every_manifest_succeeds(
     assert marker.exists()
 
 
-# --- an error's text on stderr holds no secret (F-176 S-1754) ---
+# --- an error's text on stderr holds no secret ---
 
 
 def _one_secret_project(tmp_path: Path, target_text: str, value: str = "new"):
@@ -957,7 +957,7 @@ def test_collect_pairs_store_and_manifest_values_on_differs(files: Path) -> None
 def test_publish_reads_a_ref_in_secrets_and_in_a_mapping_file_as_plain_data(
     tmp_path: Path,
 ) -> None:
-    """F-177 D3: a `$ref` in a manifest's `secrets:` or in a mapping file's
+    """A `$ref` in a manifest's `secrets:` or in a mapping file's
     entry reaches the publisher as the plain data it names."""
     (tmp_path / "proj").mkdir()
     (tmp_path / "proj" / "shared.yaml").write_text("a: from-shared\nyaml_file:\n  dev:\n    a: s:$.a\n    b: s:$.b\n")

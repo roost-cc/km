@@ -43,7 +43,7 @@ def test_manifest_entry_equality() -> None:
 
 
 def test_group_problems_is_a_class_method_that_finds_none_by_default() -> None:
-    """F-207 A8: a producer that does not override it reports no problem,
+    """A producer that does not override it reports no problem,
     and the schema gate calls it on the class."""
 
     class Plain(Producer):
@@ -54,7 +54,7 @@ def test_group_problems_is_a_class_method_that_finds_none_by_default() -> None:
 
 
 def test_check_finds_no_problem_by_default() -> None:
-    """F-207 A8: the base check reports nothing and reads neither argument."""
+    """The base check reports nothing and reads neither argument."""
 
     class Plain(Producer):
         def produce(self, entries, ctx):
@@ -64,7 +64,7 @@ def test_check_finds_no_problem_by_default() -> None:
 
 
 def test_group_entries_reads_names_and_mappings() -> None:
-    """F-207 D6: a string entry has no format, a mapping keeps its format,
+    """A string entry has no format, a mapping keeps its format,
     and an entry with no string name is left out."""
     group = {
         "secrets": [

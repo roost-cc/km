@@ -1,4 +1,4 @@
-"""describe_error: the one way km turns a caught exception into text (F-176 D1)."""
+"""describe_error: the one way km turns a caught exception into text."""
 
 from __future__ import annotations
 
@@ -240,7 +240,7 @@ def test_an_exception_with_two_notes_gives_each_after_its_message():
     )
 
 
-# The guard (F-176 Design D3): in an `except … as <name>` handler, <name>
+# The guard: in an `except … as <name>` handler, <name>
 # must not reach text except through describe_error(…). An attribute of it
 # (`e.returncode`, `e.stderr`) is another value and is not flagged.
 _KM_DIR = Path(km.__file__).parent

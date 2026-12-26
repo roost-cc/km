@@ -62,7 +62,7 @@ def test_resolve_unknown_name_lists_groups_and_secrets() -> None:
 
 
 def test_resolve_a_slug_the_target_does_not_list_is_a_usage_error() -> None:
-    """F-56 D3: a target publishes only the manifests it lists."""
+    """A target publishes only the manifests it lists."""
     with pytest.raises(SelectionError) as exc:
         resolve(["login-only"], MANIFESTS, target="local", unlisted={"login-only"})
     assert str(exc.value) == (

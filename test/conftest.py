@@ -125,7 +125,7 @@ def pytest_collection_modifyitems(config, items):
 def _isolate_project_location(monkeypatch, tmp_path):
     """Keep every test independent of the developer's $KM_PROJECT_DIR and -C/--dir, and stop the
     project search below the directory that holds the checkout and below the one that holds the
-    test's temporary directory, so no test finds a real project (F-230 D8). Each test starts in
+    test's temporary directory, so no test finds a real project. Each test starts in
     the checkout, whatever directory pytest runs from, so a search from the cwd stays inside it."""
     from km import location
 

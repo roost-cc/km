@@ -1,4 +1,4 @@
-"""header_token: km checks a token before it puts it in an HTTP header (F-176)."""
+"""header_token: km checks a token before it puts it in an HTTP header."""
 
 from __future__ import annotations
 

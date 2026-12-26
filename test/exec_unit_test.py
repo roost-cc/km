@@ -1,4 +1,4 @@
-"""Unit tests for `km exec` (S-1876)."""
+"""Unit tests for `km exec`."""
 
 from __future__ import annotations
 

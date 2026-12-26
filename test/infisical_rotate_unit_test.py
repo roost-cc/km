@@ -319,7 +319,7 @@ def _fail_call(monkeypatch, obj, name: str, *, at: int) -> None:
 def test_auth_secret_rerun_at_the_record_limit_finishes_after_the_hourly_cleanup(
     rig, monkeypatch, capsys, break_it
 ) -> None:
-    """A run at 199 records mints one more (decision 1A, B-6). Whatever
+    """A run at 199 records mints one more. Whatever
     happens after that mint, the next run stops before any change and
     says to wait for Infisical's hourly cleanup; after it, a rerun finishes."""
     proj, admin, recorder = rig

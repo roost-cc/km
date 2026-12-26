@@ -11,7 +11,7 @@ from km.cli import build_parser
 
 
 def test_shells_subcommand_no_longer_registered(capsys) -> None:
-    """S-372: `km shells` was removed; argparse should reject it as an
+    """`km shells` was removed; argparse should reject it as an
     invalid choice (exit 2)."""
     parser = build_parser()
     with pytest.raises(SystemExit) as exc:
@@ -33,7 +33,7 @@ def test_mfa_subcommand_registered() -> None:
 
 
 def test_push_subcommand_is_gone(capsys) -> None:
-    """F-54: `km push` was retired in favour of `km publish`."""
+    """`km push` was retired in favour of `km publish`."""
     with pytest.raises(SystemExit) as exc:
         build_parser().parse_args(["push"])
     assert exc.value.code == 2
@@ -118,7 +118,7 @@ def test_undeclared_target_or_env_is_a_usage_error(tmp_path, capsys, command) ->
     assert "unknown environment(s) prod; config.yaml declares: dev, test" in (capsys.readouterr().err)
 
 
-# F-230 R1-31, R1-32: the help, the README, the example config and the config template name
+# The help, the README, the example config and the config template name
 # the marker and the variables that km reads. The tests look for those names, not for prose.
 _ROOT = Path(__file__).resolve().parent.parent
 

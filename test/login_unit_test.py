@@ -1370,7 +1370,7 @@ def test_k_on_a_locked_manifest_says_the_error_and_keeps_the_menu(
 
 
 def test_km_login_without_password_offers_the_id_and_the_totp_only(project: Path, capsys) -> None:
-    # F-177 D9: `secrets.password` is not the login's password.
+    # `secrets.password` is not the login's password.
     (project / "aws-sso.yaml").write_text(
         f"service: x\nlogin: {{url: u, id: me, mfa: {SECRET}}}\nsecrets:\n  password: hunter2\n"
     )
@@ -1385,7 +1385,7 @@ def test_km_login_without_password_offers_the_id_and_the_totp_only(project: Path
 
 
 def test_km_login_password_must_be_a_string(project: Path, capsys) -> None:
-    # F-177 D5: a value of another type is an error naming the reference.
+    # A value of another type is an error naming the reference.
     path = project / "aws-sso.yaml"
     path.write_text(_manifest("{url: 'https://example.com/'}", "123"))
     rc, _, opened = _login_run(_args())
@@ -1659,7 +1659,7 @@ def test_km_login_read_failure_is_a_controlled_error(
 ) -> None:
     path = project / "aws-sso.yaml"
     path.write_text(_manifest("{url: u, id: me}", "hunter2"))
-    # km reads a file's bytes first, to test for git-crypt ciphertext (F-180 D5).
+    # km reads a file's bytes first, to test for git-crypt ciphertext.
     real = Path.read_bytes
 
     def fail(self, *args, **kwargs):

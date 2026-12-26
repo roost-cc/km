@@ -168,7 +168,7 @@ def test_validate_silently_ignores_underscore_meta_keys() -> None:
 
 
 def test_validate_reports_a_local_name_that_is_not_in_secrets() -> None:
-    """F-181 S-1785: an entry must name a secret of its manifest; a glob key
+    """An entry must name a secret of its manifest; a glob key
     may match none, and no `secrets` given skips the check."""
     pub = InfisicalPublisher(_BASE_CONFIG)
     section: Mapping = {"dev": {"k": "/a", "gone": "/a", "j*": "/a"}}
@@ -850,7 +850,7 @@ def test_ensure_refuses_a_ref_under_credentials_before_the_instance_changes(tmp_
     ],
 )
 def test_destination_problems_name_a_ref_at_or_above_a_key_under_credentials(tmp_path: Path, written, problems) -> None:
-    """F-177 D3: km writes each key under the node, and a write never
+    """km writes each key under the node, and a write never
     follows a `$ref`."""
     manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
     manifest.parent.mkdir(parents=True)
@@ -873,7 +873,7 @@ def test_destination_problems_name_a_ref_at_or_above_a_key_under_credentials(tmp
     ids=["duplicate-key", "duplicate-secret", "duplicate-merge"],
 )
 def test_destination_problems_name_a_manifest_the_write_cannot_load(tmp_path: Path, text: str) -> None:
-    """F-178: PyYAML loads a duplicate key and the write's ruamel load
+    """PyYAML loads a duplicate key and the write's ruamel load
     refuses it, so the check loads the file as the write does."""
     manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
     manifest.parent.mkdir(parents=True)

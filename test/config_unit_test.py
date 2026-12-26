@@ -154,7 +154,7 @@ def test_directories_files_is_retired(tmp_path, capsys) -> None:
 
 
 def test_directories_targets_is_retired(tmp_path, capsys) -> None:
-    """km keeps no target values file (F-177 D13)."""
+    """km keeps no target values file."""
     with pytest.raises(SystemExit) as e:
         _load(tmp_path, "directories:\n  targets: targets\n")
     assert e.value.code == 2
@@ -335,7 +335,7 @@ def test_a_bare_list_target_names_the_new_shape(tmp_path, capsys) -> None:
 
 
 def test_a_slug_is_the_path_under_manifests(tmp_path, capsys) -> None:
-    """A nested manifest's slug is its path (F-177 D14); a file below a
+    """A nested manifest's slug is its path; a file below a
     dot directory and a name that is not a path name none."""
     (tmp_path / "manifests" / ".hidden").mkdir(parents=True)
     (tmp_path / "manifests" / ".hidden" / "x.yaml").write_text("service: x\n")
@@ -422,7 +422,7 @@ _TARGETS = "`targets:` must be a mapping of target name → `{manifests: [<slug>
 )
 def test_a_present_null_section_fails_the_load(tmp_path, capsys, body, message) -> None:
     """A present null is an error, as for `key:` and `projects:`; only an
-    absent key takes the default (S-2052)."""
+    absent key takes the default."""
     with pytest.raises(SystemExit) as e:
         _load(tmp_path, body)
     assert e.value.code == 2
@@ -459,7 +459,7 @@ def test_a_targets_ref_to_null_fails_the_load(tmp_path, capsys) -> None:
     assert capsys.readouterr().err == f"config {tmp_path / 'config.yaml'}: {_TARGETS}\n"
 
 
-# ---------- key: (S-1146) ----------
+# ---------- key: ----------
 
 
 @pytest.mark.parametrize("body", ["", "key: {}\n"])
@@ -519,7 +519,7 @@ def test_a_wrong_key_block_fails_the_load(tmp_path, capsys, body, message) -> No
     assert capsys.readouterr().err == f"config {tmp_path / 'config.yaml'}: {message}\n"
 
 
-# ---------- projects: (F-180 D1, D6.2) ----------
+# ---------- projects: ----------
 
 
 def test_projects_loads_with_an_unset_variable_and_the_loader_keeps_it_as_written(tmp_path, monkeypatch) -> None:
@@ -555,7 +555,7 @@ def test_a_wrong_projects_exits_2(tmp_path, capsys, projects, message) -> None:
     assert capsys.readouterr().err == f"config {tmp_path / 'config.yaml'}: {message}\n"
 
 
-# ---------- $ref in config.yaml (F-177 D3, D8) ----------
+# ---------- $ref in config.yaml ----------
 
 _REF_MANIFEST = "secrets:\n  token: 'has $KM_TEST_HOST inside'\n"
 
@@ -588,7 +588,7 @@ def test_a_ref_in_a_destination_and_a_producer_entry_reaches_them_as_plain_data(
     assert cfg.producer_config("aws_iam") == {"aws_profile": "has $KM_TEST_HOST inside"}
 
 
-# ---------- a producer entry is read when its producer loads (F-178 D10) ----------
+# ---------- a producer entry is read when its producer loads ----------
 
 _ABSENT = "https://example.test/other/"
 
@@ -848,7 +848,7 @@ def test_targets_may_be_a_ref(tmp_path) -> None:
     assert cfg.targets["t"].destinations[0].config == {"host": "$NOT_EXPANDED"}
 
 
-# ---------- a destination's mapping file (F-181 D3, D6) ----------
+# ---------- a destination's mapping file ----------
 
 
 def _two_targets(mapping: str) -> str:

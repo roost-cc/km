@@ -1,4 +1,4 @@
-"""Integration test: `km publish` takes an empty Infisical to complete (F-54 S-958).
+"""Integration test: `km publish` takes an empty Infisical to complete.
 
 Brings up ``infisical/infisical:v0.165.16`` with its postgres and redis
 from ``test/infisical-empty.compose.yml`` (``test/conftest.py``
@@ -12,7 +12,7 @@ Infisical, it checks:
    ``km`` and ``services`` identities and their tokens, mints the empty
    generated secrets, writes every value, records what it created
    under the destination's ``credentials:`` node (the ``secrets:`` of
-   manifest ``infisical/t``, F-177 D13, D15) and re-renders the client
+   manifest ``infisical/t``) and re-renders the client
    file with those values in the same run.
 2. Every manifest address resolves, read with the services' token.
 3. ``km validate t dev test`` is green.
@@ -114,7 +114,7 @@ rotation:
 """,
 }
 
-# Where each destination puts the manifests' secrets (F-181 D3).
+# Where each destination puts the manifests' secrets.
 MAPPINGS = {
     "infisical.yaml": """jwt:
   dev:

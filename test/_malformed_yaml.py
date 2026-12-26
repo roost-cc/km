@@ -1,5 +1,5 @@
 """YAML texts that do not parse, each with a secret on the line the parser
-quotes (F-176 Premise), shared by the describe_error and km publish tests."""
+quotes, shared by the describe_error and km publish tests."""
 
 import os
 from pathlib import Path

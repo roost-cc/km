@@ -1,7 +1,7 @@
 """Integration test: rotate → publish round-trip against the dev Infisical.
 
-S-432: rebuilds the historical bootstrap chain against the post-S-362
-unified rotation model. The chain under test is:
+Rebuilds the historical bootstrap chain against the unified rotation
+model. The chain under test is:
 
     1. `km rotate` (batch) — every minted producer (uuid, base64_32,
        passphrase, ed25519) writes fresh values into each manifest's
@@ -20,7 +20,7 @@ The Infisical project id and machine-identity token vary per
 developer, so they're sourced from environment variables rather
 than hard-coded, and written under the infisical destination's
 ``credentials:`` node, ``credentials.yaml#/infisical`` in the test
-project (F-177 D13, D15). The token is recorded as both identities'
+project. The token is recorded as both identities'
 token, so ensure touches nothing at instance level:
 
 - ``INFISICAL_TEST_PROJECT_ID`` — workspace id of a throwaway test

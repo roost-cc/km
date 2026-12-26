@@ -1,4 +1,4 @@
-"""Unit tests for the cloudflare_worker publisher (S-1752), against a mocked API."""
+"""Unit tests for the cloudflare_worker publisher, against a mocked API."""
 
 from __future__ import annotations
 
@@ -102,7 +102,7 @@ def test_validate_errors(section: object, fragment: str) -> None:
     errors = _validate(section, SECRETS)
     assert len(errors) == 1, errors
     assert fragment in errors[0]
-    # km puts the location in front (F-181 D4); the publisher adds none.
+    # km puts the location in front; the publisher adds none.
     assert "m/tsa" not in errors[0] and "publishers." not in errors[0]
 
 

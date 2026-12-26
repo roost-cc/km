@@ -1,4 +1,4 @@
-"""Write a project's mapping files in a test (F-181 D3)."""
+"""Write a project's mapping files in a test."""
 
 from __future__ import annotations
 

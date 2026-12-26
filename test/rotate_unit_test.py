@@ -238,7 +238,7 @@ def test_an_unknown_slug_is_a_usage_error_listing_the_slugs(tmp_path: Path, caps
 
 
 def test_a_nested_manifest_rotates_by_its_path_slug(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """F-177 D14: `km rotate infisical/local` rotates
+    """`km rotate infisical/local` rotates
     manifests/infisical/local.yaml, and the batch walk reaches it; the
     file stem alone names no manifest."""
     proj = _make_project(tmp_path)
@@ -344,7 +344,7 @@ def test_run_single_interactive_producer_writes_secrets(tmp_path: Path, monkeypa
     assert data["secrets"]["api_key"] == "NEW_KEY"
 
 
-# --- S-961: multi-line values and --from-file ---
+# --- multi-line values and --from-file ---
 
 _LABEL = "PRIVATE KEY"  # a PEM label inline in the text trips the gitleaks hook
 _PEM = f"-----BEGIN {_LABEL}-----\nab$c\n-----END {_LABEL}-----\n"
@@ -426,7 +426,7 @@ def test_run_single_multiline_entry_writes_a_literal_block(tmp_path: Path, monke
 
 
 def test_run_single_two_from_files_a_prompt_and_the_login_menu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """S-961, R1-8: two distinct --from-file options, the login menu, then the one prompt left."""
+    """Two distinct --from-file options, the login menu, then the one prompt left."""
     proj, manifest = _apple(tmp_path)
     manifest.write_text(_APPLE_LOGIN)
     p8 = tmp_path / "AuthKey.p8"
@@ -451,7 +451,7 @@ def test_run_single_two_from_files_a_prompt_and_the_login_menu(tmp_path: Path, m
 def test_run_single_from_file_keeps_the_manifest_loadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str
 ) -> None:
-    """S-961, R1-1, R1-2: a file whose text a literal block cannot carry is written so that
+    """A file whose text a literal block cannot carry is written so that
     it loads back exactly, also over a key that an earlier rotation wrote as a block."""
     proj, manifest = _apple(tmp_path)
     p8 = tmp_path / "AuthKey.p8"
@@ -480,7 +480,7 @@ def test_run_single_multiline_paste_with_an_inner_cr_keeps_the_manifest_loadable
 def test_run_single_abort_after_an_answer_keeps_the_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str], empty_cs: bool
 ) -> None:
-    """S-961, R1-8: an abort after an earlier answer writes nothing: no secret, no last_rotated."""
+    """An abort after an earlier answer writes nothing: no secret, no last_rotated."""
     proj, manifest = _apple(tmp_path)
     empty = tmp_path / "empty"
     empty.write_text(" \n")
@@ -544,7 +544,7 @@ def test_run_single_bad_from_file_exits_2_before_any_prompt(
     named: str,
     dry_run: bool,
 ) -> None:
-    """S-961, R1-4, R1-8, R2-6: with a login URL, so the menu would run if the check came
+    """With a login URL, so the menu would run if the check came
     late. The error names the path as given, also a final `/` or `/.` that Path drops."""
     proj, manifest = _apple(tmp_path)
     manifest.write_text(_APPLE_LOGIN)
@@ -568,7 +568,7 @@ def test_run_single_bad_from_file_exits_2_before_any_prompt(
     flags = [f for a in args for f in ("--from-file", a.format(**paths))]
 
     try:
-        # R2-10: a process that keeps its access after the chmod, such as root, cannot
+        # A process that keeps its access after the chmod, such as root, cannot
         # show the refusal.
         if any(f"{{{key}}}" in "".join(args) and os.access(paths[key], os.R_OK) for key in ("locked", "hidden")):
             pytest.skip("this process keeps read access after chmod 0, as root does")
@@ -644,7 +644,7 @@ def test_run_single_from_file_for_a_group_not_rotated_warns(
 def test_run_single_warns_with_the_date_it_selected_groups_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """S-961, R1-7: a run that starts on Dec 20 and ends on Dec 21 warns about the group it
+    """A run that starts on Dec 20 and ends on Dec 21 warns about the group it
     skipped on Dec 20, though that group is due on Dec 21."""
     proj, manifest = _apple(tmp_path)
     text = _APPLE.replace("max_age_days: 180", "max_age_days: 1").replace(
@@ -674,7 +674,7 @@ def test_run_single_warns_with_the_date_it_selected_groups_on(
 def test_run_single_from_file_takes_names_only_from_a_secrets_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], secrets: str
 ) -> None:
-    """S-961, R1-6: a `secrets:` that is not a list names no secret, not its characters or keys."""
+    """A `secrets:` that is not a list names no secret, not its characters or keys."""
     proj, manifest = _apple(tmp_path)
     text = _APPLE.replace(
         "      secrets:\n        - key_id\n        - name: key\n          multiline: true\n        - client_secret\n",
@@ -696,7 +696,7 @@ def test_run_single_from_file_takes_names_only_from_a_secrets_list(
 def test_run_single_a_malformed_skipped_group_does_not_stop_the_rotation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, producer: str, secrets: str
 ) -> None:
-    """S-961, R1-6: with no --from-file, a group outside the run is not read for names."""
+    """With no --from-file, a group outside the run is not read for names."""
     proj, manifest = _apple(tmp_path)
     manifest.write_text(
         _APPLE.replace(
@@ -725,7 +725,7 @@ _APPLE_SECRETS = (
 def test_run_single_a_malformed_selected_group_fails_and_keeps_its_date(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], secrets: str, flags: list[str]
 ) -> None:
-    """S-961, R2-5: a selected group whose `secrets:` is not a list of secret entries
+    """A selected group whose `secrets:` is not a list of secret entries
     fails before its producer runs, and the manifest, last_rotated included, stays."""
     proj, manifest = _apple(tmp_path)
     text = _APPLE.replace(_APPLE_SECRETS, f"      secrets: {secrets}\n")
@@ -742,7 +742,7 @@ def test_run_single_a_malformed_selected_group_fails_and_keeps_its_date(
 def test_run_single_a_malformed_selected_group_beside_a_from_file_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """S-961, R2-5: the group of --from-file rotates; a due uuid group with a malformed
+    """The group of --from-file rotates; a due uuid group with a malformed
     `secrets:` fails and keeps its date."""
     proj, manifest = _apple(tmp_path)
     manifest.write_text(
@@ -785,7 +785,7 @@ def test_run_single_a_malformed_selected_group_beside_a_from_file_group(
 def test_run_single_from_file_name_declared_twice_exits_2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change, owners: str
 ) -> None:
-    """S-961, R2-4: a --from-file name must name one entry, so one whitespace rule and
+    """A --from-file name must name one entry, so one whitespace rule and
     one producer apply. A name declared twice, in any group, stops km before any prompt."""
     proj, manifest = _apple(tmp_path)
     text = change(_APPLE.replace("max_age_days: 0", "max_age_days: 1"))
@@ -813,7 +813,7 @@ def test_run_single_from_file_name_declared_twice_exits_2(
 def test_run_single_checks_and_rotates_one_read_of_the_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change
 ) -> None:
-    """S-961, R2-3: another km run changes the manifest after the --from-file check. The
+    """Another km run changes the manifest after the --from-file check. The
     rotation and the warning use the groups that the check saw: the file's value is
     written, and no warning says that its group was skipped."""
     proj, manifest = _apple(tmp_path)
@@ -877,8 +877,8 @@ def _record_menu(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 def test_run_single_login_only_manifest_writes_only_the_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A login-only manifest has no publishers and no target lists it
-    # (F-56 D2); rotating it writes the manifest and nothing else.
+    # A login-only manifest has no publishers and no target lists it;
+    # rotating it writes the manifest and nothing else.
     proj = _make_project(tmp_path)
     manifest = proj / "manifests" / "apple-user.yaml"
     manifest.write_text(_LOGIN_ONLY)
@@ -977,7 +977,7 @@ def test_run_single_login_ref_shows_the_referenced_login(tmp_path: Path, monkeyp
 def test_rotate_fails_before_any_prompt_when_the_login_is_in_a_project_it_cannot_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """F-180 D2: a login read through `projects:` from a project km cannot
+    """A login read through `projects:` from a project km cannot
     read is one error, before the interactive producer prompts."""
     other = "https://example.test/other/"
     proj = _make_project(tmp_path)
@@ -1034,7 +1034,7 @@ def test_run_single_malformed_login_fails_without_writing(
 def test_a_manifest_that_does_not_parse_is_reported_without_its_secret(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], shape: str, slug: str | None, rc: int
 ) -> None:
-    """F-176: the error names the YAML error's type and line, never the text it quotes."""
+    """The error names the YAML error's type and line, never the text it quotes."""
     proj = _make_project(tmp_path)
     text, ending = text_and_ending(shape)
     (proj / "manifests" / "x.yaml").write_text(text)
@@ -1197,7 +1197,7 @@ def test_run_batch_skips_interactive_groups(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr("builtins.input", _no_input)
     monkeypatch.chdir(proj)
     # Batch rotation reads every manifest under manifests/, nested ones
-    # too (F-177 D14): a due group anywhere else in the project (a stray
+    # too: a due group anywhere else in the project (a stray
     # yaml at the root) is left alone.
     stray = (
         "service: stray\nsecrets:\n  k: null\nrotation:\n  runbook: r.md\n  groups:\n"
@@ -1249,7 +1249,7 @@ def test_run_batch_force_bypasses_producer_skip(tmp_path: Path, monkeypatch: pyt
 
 
 def test_rotate_calls_no_publisher(tmp_path: Path, monkeypatch, capsys) -> None:
-    """F-54 Decision Q2: rotation changes the manifest only. Even a producer
+    """Rotation changes the manifest only. Even a producer
     that removes names (formerly propagated to every publisher) leaves the
     stores alone; `km publish` is the only command that writes to one."""
     from km import loader
@@ -1298,7 +1298,7 @@ def test_rotate_calls_no_publisher(tmp_path: Path, monkeypatch, capsys) -> None:
     ],
 )
 def test_remove_rejects_indirect_login_secret_reference(tmp_path: Path, capsys, login: str) -> None:
-    """S-1692, F-177: a rotation that would remove a secret that the
+    """A rotation that would remove a secret that the
     effective login reads through a `$ref`, at any hop, fails, and the
     manifest keeps its secrets."""
     proj = _make_project(tmp_path)
@@ -1339,8 +1339,8 @@ def test_remove_rejects_indirect_login_secret_reference(tmp_path: Path, capsys, 
 
 
 def test_rotate_stops_before_produce_when_the_producer_entry_cannot_be_read(tmp_path: Path, capsys) -> None:
-    """F-178 D10: `load_producer` reads the producer's entry; a `$ref` in
-    it into a project km cannot read exits with F-180's D2 error, and the
+    """`load_producer` reads the producer's entry; a `$ref` in
+    it into a project km cannot read exits with an error, and the
     producer never runs."""
     proj = _make_project(tmp_path)
     (proj / "producers").mkdir()
@@ -1424,7 +1424,7 @@ _GROUP = "max_age_days: 30, producer: {producer}, secrets: [{declared}]"
 def test_rotate_refuses_before_any_call_when_the_manifest_cannot_be_written(
     tmp_path: Path, capsys, httpx_mock: HTTPXMock, request, manifest, slug, producer, declared
 ) -> None:
-    """F-178: when a `$ref` sits at or above a node that the write sets
+    """When a `$ref` sits at or above a node that the write sets
     (a secret of the group, a secret that its glob matches, or its
     `last_rotated`), or the write cannot load the manifest (a duplicate
     key), `km rotate` reports it and runs no producer: no Cloudflare call,
@@ -1465,7 +1465,7 @@ def test_rotate_refuses_before_any_call_when_the_manifest_cannot_be_written(
 def test_rotate_with_the_cloudflare_producer_writes_the_new_token_with_no_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, httpx_mock: HTTPXMock
 ) -> None:
-    """F-207 D3: `km rotate` of a `producer: cloudflare` group creates the
+    """`km rotate` of a `producer: cloudflare` group creates the
     token its declaration declares through Cloudflare's API (stubbed), with
     the admin token that its producer entry names, and writes the new
     value."""
@@ -1545,7 +1545,7 @@ def test_rotate_with_the_cloudflare_producer_writes_the_new_token_with_no_prompt
 
 
 def test_rotate_reads_a_ref_in_secrets_and_notes_as_plain_data(tmp_path: Path) -> None:
-    """F-177 D3: the producer gets a `$ref` in `secrets:` or `notes:` as
+    """The producer gets a `$ref` in `secrets:` or `notes:` as
     the plain data it names; the rotated secret is written as a value."""
     proj = _make_project(tmp_path)
     (proj / "producers").mkdir()

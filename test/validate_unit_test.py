@@ -89,7 +89,7 @@ def test_login_only_manifest_is_valid(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(("value", "ok"), [("true", True), ("false", True), ('"yes"', False), ("1", False)])
 def test_validate_checks_a_secret_entry_s_multiline(tmp_path: Path, value: str, ok: bool) -> None:
-    """S-961: `multiline` on a rotation secret entry must be a boolean."""
+    """`multiline` on a rotation secret entry must be a boolean."""
     proj, cfg = _project(tmp_path)
     p = _write(
         proj,
@@ -123,7 +123,7 @@ def test_validate_checks_a_secret_entry_s_multiline(tmp_path: Path, value: str, 
     ],
 )
 def test_validate_reports_a_bad_secrets_block(tmp_path: Path, block: str, error: str) -> None:
-    """The shared `secrets:` check (F-200 D2) names the secret, never its value."""
+    """The shared `secrets:` check names the secret, never its value."""
     proj, cfg = _project(tmp_path)
     p = _write(proj, "m.yaml", "service: m\n" + block)
     assert f"m.yaml: {error}" in _errs(p, proj, cfg)
@@ -362,7 +362,7 @@ def _validate_yaml_file_target(
 def test_validate_reports_a_manifest_that_does_not_parse_without_its_secret(
     tmp_path: Path, monkeypatch, capsys, shape: str, slug: str
 ) -> None:
-    """F-176: listed or not, the error gives the YAML error's type and line."""
+    """Listed or not, the error gives the YAML error's type and line."""
     text, ending = text_and_ending(shape)
     manifests = {"x": _YAML_FILE_MANIFEST, slug: text}
     rc, output = _validate_yaml_file_target(tmp_path, monkeypatch, capsys, manifests, "k: v\n", schema_only=True)
@@ -376,7 +376,7 @@ def test_validate_reports_a_manifest_that_does_not_parse_without_its_secret(
 def test_validate_reports_a_yaml_file_target_file_that_does_not_parse_without_its_secret(
     tmp_path: Path, monkeypatch, capsys, shape: str
 ) -> None:
-    """F-176: `collect` reads the target file, and its YAML error gives its
+    """`collect` reads the target file, and its YAML error gives its
     type and line, never the text it quotes."""
     text, ending = text_and_ending(shape)
     rc, output = _validate_yaml_file_target(tmp_path, monkeypatch, capsys, {"x": _YAML_FILE_MANIFEST}, text)
@@ -390,7 +390,7 @@ def test_validate_reports_a_yaml_file_target_file_that_does_not_parse_without_it
 def test_a_destination_naming_an_unknown_publisher_is_a_schema_error(
     tmp_path: Path, monkeypatch, capsys, name: str
 ) -> None:
-    """`km_account` is retired and `yaml_file` replaced `synapse` (S-963):
+    """`km_account` is retired and `yaml_file` replaced `synapse`:
     a destination naming one fails the schema gate too."""
     import argparse
 
@@ -485,7 +485,7 @@ def test_rotation_without_secrets_is_rejected(tmp_path: Path) -> None:
 
 
 def test_a_group_secret_not_in_secrets_is_rejected(tmp_path: Path) -> None:
-    """F-181 D6: a section names where a secret goes, never a secret, so a
+    """A section names where a secret goes, never a secret, so a
     group's secret must be in `secrets:`."""
     proj, cfg = _project(tmp_path)
     p = _write(proj, "x.yaml", _ROTATED_K.replace("  k: v\n", "  other: v\n", 1))
@@ -503,7 +503,7 @@ def test_publisher_validate_catches_bad_path(tmp_path: Path) -> None:
 
 
 def test_infisical_entry_for_a_secret_the_manifest_lacks_is_rejected(tmp_path: Path) -> None:
-    """F-181 D6: the check moved from the manifest into the publisher."""
+    """The check moved from the manifest into the publisher."""
     proj, cfg = _project(tmp_path)
     p = _write(proj, "x.yaml", _ROTATED_K)
     errs = _errs(p, proj, cfg, {"infisical": {"dev": {"k": "/x/k", "gone": "/x/gone"}}})
@@ -547,7 +547,7 @@ def test_validate_reports_a_mapping_entry_for_a_manifest_with_no_secrets(
     assert _errs(p, proj, cfg, {publisher: _K_SECTIONS[publisher]}) == []
 
 
-# --- S-378: template_file publisher validation ---
+# --- template_file publisher validation ---
 
 
 def _setup_env_template(tmp_path: Path) -> tuple[Project, LoadedConfig]:
@@ -608,7 +608,7 @@ def test_yaml_file_query_parse_error_is_a_schema_error(tmp_path: Path) -> None:
 
 
 def test_drift_flag_rejected_at_argparse(capsys) -> None:
-    """`--drift` was retired in S-372; argparse rejects it with exit 2."""
+    """`--drift` was retired; argparse rejects it with exit 2."""
     from km.cli import build_parser
 
     parser = build_parser()
@@ -620,7 +620,7 @@ def test_drift_flag_rejected_at_argparse(capsys) -> None:
     assert "--drift" in err
 
 
-# --- _validate_file return-shape contract (S-432) ---
+# --- _validate_file return-shape contract ---
 
 
 def test_validate_file_returns_tuple_with_parsed_on_success(tmp_path: Path) -> None:
@@ -665,7 +665,7 @@ def test_cloudflare_worker_section_is_checked(tmp_path: Path) -> None:
     assert "<worker>/<VARIABLE>" in errs[0]
 
 
-# ---------- $ref (F-177 D3, D10) ----------
+# ---------- $ref ----------
 
 _SHARED = "secrets:\n  s: SHARED-SECRET\n"
 
@@ -894,7 +894,7 @@ def test_validate_reports_each_broken_ref_in_unlisted_login(
 def test_validate_reports_a_manifest_that_links_outside_the_project(
     tmp_path: Path, monkeypatch, capsys, listed: bool
 ) -> None:
-    """F-200: a manifest km refuses to open (a symlink out of the project)
+    """A manifest km refuses to open (a symlink out of the project)
     is a schema row, not a traceback, whether the target lists it or not."""
     import argparse
 
@@ -946,7 +946,7 @@ def test_validate_reports_a_manifest_that_links_outside_the_project(
 def test_validate_reports_publishers_in_a_manifest_no_target_lists(
     tmp_path: Path, monkeypatch, capsys, body: str, files: str, listed: bool
 ) -> None:
-    """F-181 D6: a `publishers:` key is an error in every manifest, with
+    """A `publishers:` key is an error in every manifest, with
     one message, whether the validated target lists the manifest or not."""
     import argparse
 
@@ -1045,7 +1045,7 @@ def test_validate_reports_every_ref_of_the_target_in_the_config(tmp_path: Path, 
 def test_validate_reports_a_ref_at_or_above_a_key_under_credentials(
     tmp_path: Path, capsys, secrets: str, named: str
 ) -> None:
-    """F-177 D3: the infisical publisher writes every key under its
+    """The infisical publisher writes every key under its
     `credentials:` node, and a write never follows a `$ref`."""
     import argparse
 
@@ -1193,9 +1193,9 @@ _T = "mappings/template_file.yaml"
         (_Y, {_Y: "x:\n" + _BROKEN_W}, "", "x: the section is null", 1, [_Y, _T]),
         (
             _Y,
-            {_Y: "x: {dev: {k: $KM_F181_UNSET}}\n" + _BROKEN_W},
+            {_Y: "x: {dev: {k: $KM_TEST_UNSET}}\n" + _BROKEN_W},
             "",
-            "x: undefined env var(s): $KM_F181_UNSET",
+            "x: undefined env var(s): $KM_TEST_UNSET",
             1,
             [_Y, _T],
         ),
@@ -1213,8 +1213,8 @@ _T = "mappings/template_file.yaml"
         (
             _Y,
             {_Y: "x: {dev: {}}\n"},
-            "        note: $KM_F181_UNSET\n        other: {$ref: '#/nope'}\n",
-            "undefined env var(s): $KM_F181_UNSET",
+            "        note: $KM_TEST_UNSET\n        other: {$ref: '#/nope'}\n",
+            "undefined env var(s): $KM_TEST_UNSET",
             2,
             [],
         ),
@@ -1263,7 +1263,7 @@ def test_validate_reports_why_a_target_failed_beside_its_broken_refs(
 
     from km.commands import _validate
 
-    monkeypatch.delenv("KM_F181_UNSET", raising=False)
+    monkeypatch.delenv("KM_TEST_UNSET", raising=False)
     proj, _cfg_ = _project(tmp_path)
     _manifests(proj, x=_ROTATED_K, w=_ROTATED_K)
     (proj.dir / _T).write_text(_BROKEN_W)
@@ -1303,7 +1303,7 @@ def test_validate_reports_why_a_target_failed_beside_its_broken_refs(
     assert "#/o`" not in out
 
 
-# --- A `$ref` into a file of another project that km cannot read (F-180 D2, D7) ---
+# --- A `$ref` into a file of another project that km cannot read ---
 
 _OTHER = "https://example.test/other/"
 _LOGIN_REF = f"{_OTHER}manifests/user.yaml#/login"
@@ -1454,7 +1454,7 @@ def _producer_entry(ref: str, extra: str = "") -> str:
 
 
 def test_validate_warns_for_a_producer_entry_in_a_project_it_cannot_read(tmp_path: Path, monkeypatch, capsys) -> None:
-    """F-178 D10: km reads a producer entry when its producer loads, so a
+    """km reads a producer entry when its producer loads, so a
     `$ref` in one that km cannot read is a warning, and the rest of the
     target is checked."""
     entry = _producer_entry(f"{_OTHER}manifests/user.yaml#/secrets/api_token")
@@ -1525,7 +1525,7 @@ _ENTRY_AT = "target 'local' producer 'cloudflare'"
 def test_validate_reports_producer_entry_problems_of_an_unresolved_target(
     tmp_path: Path, monkeypatch, capsys, cause, reason, case, entry, line
 ) -> None:
-    """F-178 D10: when km leaves the target out for another reason, `km
+    """When km leaves the target out for another reason, `km
     validate <target>` still reports the problems of its producer entries
     as for a target that loads: a `$ref` km cannot read is a `warn:` line,
     and every other problem is an error. The reason is reported too."""
@@ -1601,7 +1601,7 @@ def _validate_declared(
 def test_validate_reports_a_cloudflare_token_that_differs_from_its_declaration(
     tmp_path: Path, monkeypatch, capsys, httpx_mock
 ) -> None:
-    """F-207 D4, D5: the publication gate's check of a `cloudflare` group
+    """The publication gate's check of a `cloudflare` group
     reads the token and reports its difference under `producer_problems`."""
     api = "https://api.cloudflare.com/client/v4"
     account, zone = "com.cloudflare.api.account", "com.cloudflare.api.account.zone"
@@ -1649,7 +1649,7 @@ def test_validate_reports_a_cloudflare_token_that_differs_from_its_declaration(
 def test_validate_accepts_a_token_declaration_with_no_http_call(
     tmp_path: Path, monkeypatch, capsys, httpx_mock
 ) -> None:
-    """F-207 D1, D5: a valid declaration is no schema error, and
+    """A valid declaration is no schema error, and
     `--schema-only` makes no Cloudflare call."""
     rc, out = _validate_declared(tmp_path, monkeypatch, capsys, _DECLARED)
     assert rc == 0, out
@@ -1673,7 +1673,7 @@ def test_validate_accepts_a_token_declaration_with_no_http_call(
 def test_validate_reports_a_bad_token_declaration_as_a_schema_error(
     tmp_path: Path, monkeypatch, capsys, httpx_mock, change: tuple[str, str], line: str
 ) -> None:
-    """F-207 A8, D5: the schema gate reports each problem of the cloudflare
+    """The schema gate reports each problem of the cloudflare
     producer's `group_problems`, with the manifest and the group."""
     rc, out = _validate_declared(tmp_path, monkeypatch, capsys, _DECLARED.replace(*change))
     assert rc == 1, out
@@ -1686,7 +1686,7 @@ def test_validate_reports_a_bad_token_declaration_as_a_schema_error(
 def test_validate_reports_non_list_secrets_of_a_cloudflare_group_without_a_crash(
     tmp_path: Path, monkeypatch, capsys, httpx_mock, value: str, schema_only: bool
 ) -> None:
-    """F-207 A8: for a `secrets:` that is not a list, the schema gate
+    """For a `secrets:` that is not a list, the schema gate
     reports only that it must be a list: no crash, and no count of
     secrets."""
     manifest = _DECLARED.replace("      secrets:\n        - name: api_token\n", f"      secrets: {value}\n")
@@ -1734,7 +1734,7 @@ def test_validate_warns_for_an_unreadable_ref_in_a_token_declaration(
     change: tuple[str, str],
     schema_only: bool,
 ) -> None:
-    """F-180 D2, F-207 D5: a `$ref` in a `cloudflare` group into a project
+    """A `$ref` in a `cloudflare` group into a project
     km cannot read is a `warn:` line. The schema gate does not report the
     left-out node as missing, and the publication gate lists the group as
     not checked and makes no Cloudflare call."""
@@ -1761,7 +1761,7 @@ def test_validate_warns_for_an_unreadable_ref_in_a_token_declaration(
 
 
 def test_validate_fails_a_target_whose_ref_it_cannot_read(tmp_path: Path, monkeypatch, capsys) -> None:
-    """F-180 D2 addition: a target's `$ref` into a file km cannot read
+    """A target's `$ref` into a file km cannot read
     leaves the target unresolved, and `km validate` exits with the error."""
     extra = f"        account: {{$ref: '{_OTHER}values.yaml#/a'}}\n"
     rc = _other_project(tmp_path, monkeypatch, "unset", _LISTED, extra)
@@ -1772,7 +1772,7 @@ def test_validate_fails_a_target_whose_ref_it_cannot_read(tmp_path: Path, monkey
     assert "needs undefined env var(s): $KM_TEST_OTHER" in out
 
 
-# --- The producer check of the publication gate (F-207 A8, D5) ---
+# --- The producer check of the publication gate ---
 
 # A project producer whose `check` records each call in the file
 # `record:` names, and whose `mode:` says what it returns. Its constructor
@@ -1905,7 +1905,7 @@ def _validate_checked(
 
 
 def test_validate_calls_each_groups_check_with_the_rotate_context(tmp_path: Path, monkeypatch, capsys) -> None:
-    """F-207 D5: the publication gate builds each group's producer and
+    """The publication gate builds each group's producer and
     calls `check` with the group's entries and the context `km rotate`
     gives `produce`, with `revoke_old` false. A check with no problem
     leaves the target valid."""
@@ -1928,7 +1928,7 @@ def test_validate_calls_each_groups_check_with_the_rotate_context(tmp_path: Path
 
 
 def test_validate_reports_a_check_problem_under_producer_problems(tmp_path: Path, monkeypatch, capsys) -> None:
-    """F-207 D5: a line from `check` names the manifest and the group, and
+    """A line from `check` names the manifest and the group, and
     makes the result invalid (exit 1)."""
     rc, _ = _validate_checked(tmp_path, monkeypatch, "        mode: problem\n")
     out, err = capsys.readouterr()
@@ -1950,7 +1950,7 @@ def test_validate_reports_a_check_problem_in_json(tmp_path: Path, monkeypatch, c
 
 
 def test_validate_reports_a_check_that_raises_as_a_reach_error(tmp_path: Path, monkeypatch, capsys) -> None:
-    """F-207 A8: a check that fails is a reach error (exit 2), as a
+    """A check that fails is a reach error (exit 2), as a
     publisher's `collect()` is."""
     rc, _ = _validate_checked(tmp_path, monkeypatch, "        mode: raise\n")
     out, err = capsys.readouterr()
@@ -1978,7 +1978,7 @@ def test_validate_reports_a_producer_that_fails_to_load_as_a_reach_error(tmp_pat
 def test_validate_warns_and_skips_the_check_of_an_unreadable_producer_entry(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """F-180 D2, F-207 D4: a `$ref` of the producer entry into a project km
+    """A `$ref` of the producer entry into a project km
     cannot read is a `warn:` line naming the group, and the check is
     skipped."""
     entry = f"        mode: problem\n        api_token: {{$ref: '{_OTHER}admin.yaml#/t'}}\n"
@@ -2007,7 +2007,7 @@ def test_validate_warns_and_skips_the_check_of_an_unreadable_producer_entry(
 def test_validate_reports_a_check_that_did_not_run_as_not_checked(
     tmp_path: Path, monkeypatch, capsys, entry: str, rc: int, as_json: bool
 ) -> None:
-    """F-207 D5: every path on which a check does not run lists the group
+    """Every path on which a check does not run lists the group
     as not checked, and the `producers` section never says `ok`."""
     import json
 
@@ -2025,7 +2025,7 @@ def test_validate_reports_a_check_that_did_not_run_as_not_checked(
 
 
 def test_validate_runs_the_check_when_the_login_ref_is_unreadable(tmp_path: Path, monkeypatch, capsys) -> None:
-    """F-207 D4, D5: a `login:` with a `$ref` km cannot read does not skip
+    """A `login:` with a `$ref` km cannot read does not skip
     the check. The schema gate warns about the `$ref`, and `check` gets
     the context with `login` None."""
     manifest = _checked_manifest(login=f"{{$ref: '{_LOGIN_REF}'}}")
@@ -2065,7 +2065,7 @@ def test_validate_runs_the_check_when_the_login_ref_is_unreadable(tmp_path: Path
 def test_validate_builds_no_producer_that_has_no_check(
     tmp_path: Path, monkeypatch, capsys, plain: str, staging: str
 ) -> None:
-    """F-207 D5: km builds no producer whose class does not override
+    """km builds no producer whose class does not override
     `check`. So its producer entry, here in another target, is not read:
     an unset variable or a `$ref` km cannot read in it is no reach error
     and no `warn:` line, and the check of the other groups still runs."""
@@ -2086,7 +2086,7 @@ def test_validate_builds_no_producer_that_has_no_check(
 
 
 def test_validate_schema_only_builds_no_producer(tmp_path: Path, monkeypatch, capsys) -> None:
-    """F-207 A5, D5: `--schema-only` builds no producer and calls no check."""
+    """`--schema-only` builds no producer and calls no check."""
     rc, records = _validate_checked(tmp_path, monkeypatch, "        mode: problem\n", schema_only=True)
     out, err = capsys.readouterr()
     assert rc == 0, out + err

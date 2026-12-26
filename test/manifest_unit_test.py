@@ -13,7 +13,7 @@ from km.manifest import (
     manifest_path,
 )
 
-# ---------- slugs (F-177 D14) ----------
+# ---------- slugs ----------
 
 
 @pytest.mark.parametrize("slug", ["apple-user", "infisical/local", "a/b/c.d", "_private"])
@@ -83,7 +83,7 @@ def test_manifest_files_maps_every_manifest_to_its_path_slug(tmp_path: Path) -> 
 
 
 def test_a_template_file_name_is_an_ordinary_manifest(tmp_path: Path) -> None:
-    """A file named like the retired template (F-180 D4) is an ordinary
+    """A file named like the retired template is an ordinary
     manifest whose slug is its name."""
     slug = "_template"
     manifests = tmp_path / "manifests"

@@ -1,5 +1,5 @@
 """Codec errors whose own text quotes a secret, shared by the describe_error
-and km publish tests (S-1753, F-176)."""
+and km publish tests."""
 
 SECRET = "PRE-secret-\ud800-POST"
 
