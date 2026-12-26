@@ -125,7 +125,7 @@ In the Infisical UI (at `INFISICAL_HOST`):
    tests target `dev` and won't fall back.
 
 > ⚠️ **Never reuse a real project for this.** `bootstrap_int_test.py`
-> writes under `/s432-bootstrap/` and deletes everything it wrote on
+> writes under `/km-bootstrap-test/` and deletes everything it wrote on
 > teardown. The `infisical_int_test.py` and
 > `publishers_infisical_int_test.py` round-trips do the same under
 > their own time-stamped paths. Pre-flight checks refuse to run if the
@@ -246,11 +246,11 @@ uv run pytest -m "not integration"
 
 ## Troubleshooting
 
-| Symptom                                                                     | Likely cause                                                                                                   |
-| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `RuntimeError: INFISICAL_TEST_TOKEN is unset`                               | `test/.env` missing or the variable is empty.                                                                  |
-| `httpx.ConnectError` / connection refused                                   | The instance at `INFISICAL_HOST` isn't up, or the URL is wrong. Check it with the `curl` in step 1.            |
-| `RuntimeError: Failed to list secrets: 401`                                 | Token expired or wrong identity. Re-issue.                                                                     |
-| `RuntimeError: Failed to list secrets: 403`                                 | Identity's role doesn't have read/write/delete on secrets. Re-check step 3a — `Developer` or higher is needed. |
-| `pytest.fail: Refusing to run bootstrap test: /s432-bootstrap is not empty` | A previous run died before cleanup. Delete the folder in the Infisical UI (or via `mc rb` equivalent), retry.  |
-| Tests pass locally but a teammate can't run them                            | Each developer needs their own `test/.env` — the file is gitignored and creds are per-developer.               |
+| Symptom                                                                        | Likely cause                                                                                                   |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `RuntimeError: INFISICAL_TEST_TOKEN is unset`                                  | `test/.env` missing or the variable is empty.                                                                  |
+| `httpx.ConnectError` / connection refused                                      | The instance at `INFISICAL_HOST` isn't up, or the URL is wrong. Check it with the `curl` in step 1.            |
+| `RuntimeError: Failed to list secrets: 401`                                    | Token expired or wrong identity. Re-issue.                                                                     |
+| `RuntimeError: Failed to list secrets: 403`                                    | Identity's role doesn't have read/write/delete on secrets. Re-check step 3a — `Developer` or higher is needed. |
+| `pytest.fail: Refusing to run bootstrap test: /km-bootstrap-test is not empty` | A previous run died before cleanup. Delete the folder in the Infisical UI (or via `mc rb` equivalent), retry.  |
+| Tests pass locally but a teammate can't run them                               | Each developer needs their own `test/.env` — the file is gitignored and creds are per-developer.               |

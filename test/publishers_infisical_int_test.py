@@ -32,7 +32,7 @@ if not HOST or not os.environ.get("INFISICAL_TEST_TOKEN") or not PROJECT_ID:
     )
 
 
-TEST_PATH = f"/test-s372-{int(time.time())}"
+TEST_PATH = f"/test-publish-infisical-{int(time.time())}"
 
 
 def _config() -> dict:

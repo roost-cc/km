@@ -23,7 +23,7 @@ if not HOST or not os.environ.get("INFISICAL_TEST_TOKEN") or not PROJECT_ID:
     )
 
 
-TEST_PATH = f"/test-s307-{int(time.time())}"
+TEST_PATH = f"/test-infisical-{int(time.time())}"
 
 
 @pytest.fixture(scope="module")
