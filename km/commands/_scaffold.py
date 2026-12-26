@@ -730,10 +730,10 @@ def _undo(made: _Made, err: BaseException, failed: str, root: Path) -> int | Non
     (:meth:`_Made.undo`) and report one line. A :class:`FileExistsError`
     means that another run, or the user, wrote in ``root`` after km's
     checks: km reports what ``root`` holds now, and if it is a project,
-    says so and exits 0, as for a marked directory. ``failed`` begins the message
-    for another :class:`OSError` or a :class:`_StepError`. Returns the exit
-    status, or None for another error, such as an interrupt, which the
-    caller raises again."""
+    says so and exits 0, as for a marked directory. ``failed`` begins the
+    message for another :class:`OSError` or a :class:`_StepError`. Returns
+    the exit status, or None for another error, such as an interrupt,
+    which the caller raises again."""
     left = made.undo()
     if isinstance(err, FileExistsError) and refs.is_project(root):
         # What km could not remove is in the project that the other writer made.
@@ -779,7 +779,7 @@ def _head(root: Path, env: dict[str, str]) -> str:
 
 
 def _not_top(root: Path, env: dict[str, str]) -> str:
-    """Why ``root`` is not the top of a git repo, or "" when it is
+    """Why ``root`` is not the top of a git repo, or "" when it is.
     Only a clean answer counts:
     ``git rev-parse --is-inside-work-tree`` prints ``true`` or ``false``,
     or fails with git's own "not a git repository" error, which

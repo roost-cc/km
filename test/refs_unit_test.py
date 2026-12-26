@@ -120,7 +120,7 @@ def test_a_nul_in_a_reference_path_is_a_ref_error(tmp_path: Path, text: str) -> 
 def test_parse_ref_is_the_only_reference_parser() -> None:
     """No other km module splits a URI reference's fragment or uses the
     JSON Pointer library. (``infisical.py``'s ``urljoin`` builds HTTP URLs.
-    The old ``<slug>:<secret>`` form is retired.)"""
+    The retired ``<manifest slug>:<secret>`` reference form has no parser.)"""
     km_dir = Path(refs.__file__).parent
     offenders = [
         str(path.relative_to(km_dir))

@@ -1,7 +1,8 @@
 """Infisical HTTP client.
 
-The client has no tag methods. Uses `httpx.Client` for synchronous connection-pooled
-HTTP — the CLI is linear so there's no throughput gain from asyncio.
+The client has no tag methods. Uses `httpx.Client` for synchronous
+connection-pooled HTTP — the CLI is linear so there's no throughput gain
+from asyncio.
 """
 
 from __future__ import annotations

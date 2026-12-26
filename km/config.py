@@ -36,7 +36,7 @@ file holds:
 
   ``mapping:`` is the project-relative path of a mapping file, by
   convention ``mappings/<publisher>.yaml``: a mapping of manifest slug →
-  that publisher's section, which says where the manifest's secrets go
+  that publisher's section, which says where the manifest's secrets go.
   Targets of one application name one file; a destination
   applies only the entries for the slugs of its target's ``manifests:``.
   km reads the file through the project's loader, expands ``$VAR`` in
