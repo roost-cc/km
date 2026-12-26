@@ -83,7 +83,10 @@ def test_constructor_requires_host_and_credentials() -> None:
     with pytest.raises(ValueError, match="host"):
         InfisicalPublisher({"credentials": CREDENTIALS})
     for credentials in (None, "", ["a"]):
-        with pytest.raises(ValueError, match=r"config\.credentials is required.*for example"):
+        with pytest.raises(
+            ValueError,
+            match=r"config\.credentials is required.*for example `manifests/infisical/local\.yaml#/secrets`$",
+        ):
             InfisicalPublisher({"host": "h", "credentials": credentials})
     with pytest.raises(ValueError, match="credentials"):
         InfisicalPublisher({"host": "h"})
@@ -91,7 +94,7 @@ def test_constructor_requires_host_and_credentials() -> None:
 
 def test_constructor_rejects_token_and_workspace_in_config() -> None:
     """km's token and project id are credentials in a manifest, not configuration."""
-    with pytest.raises(ValueError, match="`credentials:` node"):
+    with pytest.raises(ValueError, match="`credentials:` node$"):
         InfisicalPublisher({**_BASE_CONFIG, "token": "t"})
     with pytest.raises(ValueError, match="workspace_id"):
         InfisicalPublisher({**_BASE_CONFIG, "workspace_id": "ws"})
@@ -101,7 +104,8 @@ def test_values_is_retired_at_load() -> None:
     check_config(_BASE_CONFIG)
     with pytest.raises(ValueError) as err:
         check_config({**_BASE_CONFIG, "values": {"project_id": "infisical:project"}})
-    assert "`credentials:`" in str(err.value) and "km keeps no target values file" in str(err.value)
+    assert str(err.value).startswith("`values:` is retired: km keeps no target values file; ")
+    assert str(err.value).endswith("for example `credentials: manifests/infisical/local.yaml#/secrets`")
 
 
 def test_credentials_resolve_against_the_config_file_and_stay_in_the_project(

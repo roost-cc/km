@@ -707,9 +707,13 @@ def test_publish_and_validate_read_no_targets_file(tmp_path, monkeypatch, capsys
     [error] = out["schema"]["errors"]
     assert error["manifest"] == "targets/"
     [message] = error["errors"]
-    assert message.startswith("targets/: the targets directory is retired (km keeps no target")
-    assert "`credentials:` node in a manifest under manifests/" in message
-    assert message.endswith("and delete targets/")
+    assert message == (
+        "targets/: the targets directory is retired (km keeps no target values file and lays "
+        "nothing over a manifest; what km creates on a system is a credential in that instance's "
+        "manifest, and the infisical destination names it with `credentials:`); move each value "
+        "under its infisical destination's `credentials:` node in a manifest under manifests/ "
+        "and delete targets/"
+    )
     assert "PER-TARGET" not in message
     assert (proj / "targets" / "t.yaml").read_text().startswith("g:\n  client_id: PER-TARGET")
 
@@ -1406,7 +1410,10 @@ def test_validate_fails_while_accounts_dir_exists(tmp_path, monkeypatch, capsys)
     assert _validate.run(_validate_args(proj, schema_only=True)) == 1
     errors = json.loads(capsys.readouterr().out)["schema"]["errors"]
     assert errors[0]["manifest"] == "accounts/"
-    assert "accounts directory is retired" in errors[0]["errors"][0]
+    assert errors[0]["errors"] == [
+        "accounts/: the accounts directory is retired (a login is its manifest's `login:` block); "
+        "move each login into its manifest's `login:` block (manifests/<slug>.yaml) and delete accounts/"
+    ]
 
 
 def test_a_target_naming_km_account_fails_to_load_it(tmp_path, capsys):

@@ -133,8 +133,7 @@ def test_directories_accounts_is_retired(tmp_path, capsys) -> None:
         _load(tmp_path, "directories:\n  accounts: accounts\n")
     assert e.value.code == 2
     err = capsys.readouterr().err
-    assert "`directories.accounts` is retired" in err
-    assert "`login:`" in err
+    assert err.endswith(": `directories.accounts` is retired: a login is its manifest's `login:` block; remove it\n")
 
 
 def test_directories_have_no_accounts(tmp_path) -> None:
@@ -149,8 +148,10 @@ def test_directories_files_is_retired(tmp_path, capsys) -> None:
         _load(tmp_path, "directories:\n  files: files\n")
     assert e.value.code == 2
     err = capsys.readouterr().err
-    assert "`directories.files` is retired" in err
-    assert "`root:`" in err
+    assert err.endswith(
+        ": `directories.files` is retired: rendered files leave the project; "
+        "each `template_file` destination names its `root:`; remove it\n"
+    )
 
 
 def test_directories_targets_is_retired(tmp_path, capsys) -> None:
@@ -159,8 +160,11 @@ def test_directories_targets_is_retired(tmp_path, capsys) -> None:
         _load(tmp_path, "directories:\n  targets: targets\n")
     assert e.value.code == 2
     err = capsys.readouterr().err
-    assert "`directories.targets` is retired" in err
-    assert "`credentials:`" in err and "km keeps no target values file" in err
+    assert err.endswith(
+        ": `directories.targets` is retired: km keeps no target values file and lays nothing "
+        "over a manifest; what km creates on a system is a credential in that instance's "
+        "manifest, and the infisical destination names it with `credentials:`; remove it\n"
+    )
 
 
 def test_directories_have_no_targets(tmp_path) -> None:
@@ -177,8 +181,8 @@ def test_values_on_an_infisical_destination_fails_the_load(tmp_path, capsys) -> 
         _load(tmp_path, body)
     assert e.value.code == 2
     err = capsys.readouterr().err
-    assert "targets.t.destinations[0]" in err and "`values:` is retired" in err
-    assert "`credentials:`" in err and "km keeps no target values file" in err
+    assert "targets.t.destinations[0]" in err and "`values:` is retired: km keeps no target values file; " in err
+    assert err.endswith("for example `credentials: manifests/infisical/local.yaml#/secrets`\n")
 
 
 def _template_file(extra: str) -> str:
@@ -867,13 +871,19 @@ def _two_targets(mapping: str) -> str:
 @pytest.mark.parametrize(
     ("mapping", "content", "message"),
     [
-        ("", None, "destinations[1]: `mapping:` is required"),
+        (
+            "",
+            None,
+            "destinations[1]: `mapping:` is required: the project-relative path of the file that maps "
+            "each manifest slug to the publisher's section, for example `mappings/<publisher>.yaml`\n",
+        ),
         ("        mapping: ''\n", None, "destinations[1]: `mapping:` is required"),
         (
             "        mapping: {$ref: 'mappings/m.yaml'}\n",
             None,
             "destinations[1]: `mapping:` is the plain project-relative path of the mapping "
-            "file, not a `$ref` or another value",
+            "file, not a `$ref` or another value: km reads the file itself, so `$VAR` in it is "
+            "expanded\n",
         ),
         (
             "        mapping: [mappings/m.yaml]\n",
