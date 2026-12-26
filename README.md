@@ -46,11 +46,11 @@ The search checks the start directory, then each directory above it. A directory
 that holds `.km` is the project, so km finds the project from any directory inside
 it. Else one subdirectory one level down, with no hidden name, that holds `.km` is
 the project: so km finds a credentials project that is a sibling of the current
-checkout. Two such subdirectories are an error that names both; set `$KM_PROJECT_DIR` to choose
-one. The nearest level wins. The search does not move up into a directory listed in
-`$KM_CEILING_DIRECTORIES` (absolute paths separated by `:`, as git reads
-`GIT_CEILING_DIRECTORIES`). If no project is found, km exits 2 and names the start
-directory and the directory where the search stopped.
+checkout. Two such subdirectories are an error that names both; set
+`$KM_PROJECT_DIR` to choose one. The nearest level wins. The search does not move
+up into a directory listed in `$KM_CEILING_DIRECTORIES` (absolute paths separated by
+`:`, as git reads `GIT_CEILING_DIRECTORIES`). If no project is found, km exits 2 and
+names the start directory and the directory where the search stopped.
 
 **Confirmation before a write.** If a subdirectory listing found the project, km asks
 before a command writes to it: `km rotate`, `km new`, `km publish --execute`,
