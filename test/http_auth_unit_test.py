@@ -55,8 +55,8 @@ def _organisation_token(httpx_mock: HTTPXMock, token: str) -> None:
 
 
 # Every place km/infisical.py puts a token in an Authorization header, given
-# the token. cloudflare_worker has its own test, and producers/sendgrid.py is
-# under the feature's Deferred.
+# the token. cloudflare_worker has its own test. producers/sendgrid.py does
+# not call header_token, so it has no site here.
 _SITES = {
     "InfisicalClient": lambda _mock, token: InfisicalClient(host=H, token=token, project_id="p", environment="dev"),
     "InfisicalAdmin": lambda _mock, token: InfisicalAdmin(host=H, token=token),
