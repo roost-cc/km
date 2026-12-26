@@ -45,6 +45,7 @@ from pathlib import Path
 
 import pytest
 from _mappings import write_mapping
+from _run_folder import run_folder
 
 from km import refs
 from km.commands import _publish, _rotate
@@ -57,6 +58,9 @@ INFISICAL_ENVIRONMENT = "dev"
 
 if not INFISICAL_HOST:
     pytest.skip("INFISICAL_HOST not set", allow_module_level=True)
+
+# The folder of this run; the teardown deletes everything under it.
+TEST_PATH = run_folder("km-bootstrap-test")
 
 
 CONFIG_TEMPLATE = """schema: 2
@@ -118,7 +122,7 @@ rotation:
 def _all_addresses() -> list[str]:
     out: list[str] = []
     for _fname, _producer, names, _fmt in _MANIFESTS:
-        out.extend(f"/km-bootstrap-test/{n}" for n in names)
+        out.extend(f"{TEST_PATH}/{n}" for n in names)
     return out
 
 
@@ -154,7 +158,7 @@ def _list_or_empty(client: InfisicalClient, path: str) -> list:
 def _cleanup(client: InfisicalClient):
     """Best-effort delete every secret the test wrote, after the test runs."""
     yield
-    leftover = _list_or_empty(client, "/km-bootstrap-test")
+    leftover = _list_or_empty(client, TEST_PATH)
     for s in leftover:
         try:
             client.delete(s.name, s.path)
@@ -163,15 +167,6 @@ def _cleanup(client: InfisicalClient):
 
 
 def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> None:
-    # --- pre-flight: refuse to run against a non-empty target folder ---
-    existing = _list_or_empty(client, "/km-bootstrap-test")
-    if existing:
-        pytest.fail(
-            f"Refusing to run bootstrap test: /km-bootstrap-test is not empty "
-            f"({len(existing)} secret(s) present) in project "
-            f"{client.project_id}. Clean the folder before re-running."
-        )
-
     # --- project layout: config.yaml + manifests/ in tmp_path ---
     proj = tmp_path / "proj"
     (proj / "manifests").mkdir(parents=True)
@@ -190,7 +185,7 @@ def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> Non
         (proj / "manifests" / fname).write_text(
             _manifest_body(group=Path(fname).stem, producer=producer, names=names, fmt=fmt)
         )
-        section = {"dev": {n: f"/km-bootstrap-test/{n}" for n in names}}
+        section = {"dev": {n: f"{TEST_PATH}/{n}" for n in names}}
         write_mapping(proj, Path(fname).stem, {"infisical": section})
 
     monkeypatch.chdir(proj)
@@ -227,7 +222,7 @@ def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> Non
     # --- step 3: verify ---
     runtime = {
         f"{s.path.rstrip('/')}/{s.name}" if s.path != "/" else f"/{s.name}": s.value
-        for s in client.list("/km-bootstrap-test", recursive=True)
+        for s in client.list(TEST_PATH, recursive=True)
     }
     for address in _all_addresses():
         assert address in runtime, f"missing {address} in store after publish"

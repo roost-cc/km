@@ -9,11 +9,11 @@ Exercises ``publish`` + ``collect`` end-to-end against live Infisical
 from __future__ import annotations
 
 import os
-import time
 from pathlib import Path
 
 import pytest
 from _fake_infisical import CREDENTIALS, bind, credentials_manifest
+from _run_folder import run_folder
 
 from km.infisical import InfisicalClient
 from km.publishers import ManifestRef
@@ -32,7 +32,7 @@ if not HOST or not os.environ.get("INFISICAL_TEST_TOKEN") or not PROJECT_ID:
     )
 
 
-TEST_PATH = f"/test-publish-infisical-{int(time.time())}"
+TEST_PATH = run_folder("test-publish-infisical")
 
 
 def _config() -> dict:

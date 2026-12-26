@@ -4,9 +4,9 @@ INFISICAL_HOST / INFISICAL_TEST_TOKEN / INFISICAL_TEST_PROJECT_ID."""
 from __future__ import annotations
 
 import os
-import time
 
 import pytest
+from _run_folder import run_folder
 
 from km.infisical import InfisicalClient
 
@@ -23,7 +23,7 @@ if not HOST or not os.environ.get("INFISICAL_TEST_TOKEN") or not PROJECT_ID:
     )
 
 
-TEST_PATH = f"/test-infisical-{int(time.time())}"
+TEST_PATH = run_folder("test-infisical")
 
 
 @pytest.fixture(scope="module")
