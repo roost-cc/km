@@ -1,7 +1,7 @@
 """`km key` implementation.
 
 Resolves ``<project>/<directories.manifests>/<slug>.yaml``'s effective login
-(F-56 D2) the way ``km login`` does, makes km a USB security key
+the way ``km login`` does, makes km a USB security key
 (:mod:`km.uhid_device`, :mod:`km.ctaphid`) and answers one register or
 sign-in request with the login's ``passkey`` (:mod:`km.security_key`), after
 the operator approves it on the terminal. Then km removes the device and

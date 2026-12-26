@@ -376,7 +376,7 @@ def test_load_manifest_refuses_a_publishers_key_naming_its_mapping_files(
     assert str(e.value) == (
         f"`publishers:` is no longer read from a manifest: move each section to {files} "
         "under the manifest's slug, and name that file with `mapping:` on the target's "
-        "destination (F-181 D3)"
+        "destination"
     )
 
 

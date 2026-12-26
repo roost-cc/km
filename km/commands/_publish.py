@@ -15,7 +15,7 @@ The run, in order:
    not a scalar stops the run before anything is written.
 2. Resolve the selection: exactly one of ``--all`` (every secret of
    every manifest; writing everything is always said out loud) or
-   ``--only <slug>[:<name>]``, repeatable (F-54 Decision S2, resolved by
+   ``--only <slug>[:<name>]``, repeatable (resolved by
    :mod:`km.selection`). An unknown slug or name, or a slug the target
    does not list, is a usage error.
 3. Check for empty secrets among the selected secrets of every manifest
@@ -31,14 +31,14 @@ The run, in order:
    names) → ``apply``, the last only when the publish wrote something
    to that destination for that env and no write there failed.
 5. After each ensure, read the run's manifests again. An ensure records
-   what it creates in a manifest (F-177 D13), and another run may have
+   what it creates in a manifest, and another run may have
    recorded values too, so a secret may have changed: the destinations
    before that one publish the changed names again.
 
 Dry run by default: nothing is minted into a manifest or written to a
 store, each publisher lists what it would write, and each apply that
 would run is listed. ``--execute`` writes. Publishers write
-unconditionally (Decision S1).
+unconditionally.
 """
 
 from __future__ import annotations
@@ -371,7 +371,7 @@ def run(args: argparse.Namespace) -> int:
                     totals["written"] += result.written
                     totals["skipped"] += result.skipped
                 totals["failed"] += failed
-                # Apply only where the selection wrote (Decision S1), and never
+                # Apply only where the selection wrote, and never
                 # over a partial publish: it would activate a half-written env.
                 if written == 0 or not pub.applies():
                     continue

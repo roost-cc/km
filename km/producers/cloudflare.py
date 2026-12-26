@@ -6,14 +6,14 @@ loads)::
 
     - producer: cloudflare
       account_id: c10318540b7aba8e13f5836e5390862c
-      api_token: { $ref: "https://github.com/roost-cc/credentials/manifests/cloudflare-admin.yaml#/secrets/api_token" }
+      api_token: { $ref: "https://github.com/example/credentials/manifests/cloudflare-admin.yaml#/secrets/api_token" }
 
 ``account_id`` is the account that owns the tokens. ``api_token`` is the
 admin token: an account-owned token with Account API Tokens Write, and
-Zone Read on the zones that a ``zone`` policy names (F-207 A2). Any
+Zone Read on the zones that a ``zone`` policy names. Any
 other key fails the construction (:func:`km.cloudflare.check_config`).
 
-The rotation group declares its token in a ``token:`` key (F-207 D1):
+The rotation group declares its token in a ``token:`` key:
 its ``name``, and its ``policies``, each with a ``kind`` (``account`` or
 ``zone``), ``permissions`` (Cloudflare's permission group names) and, for
 a ``zone`` policy, ``zones`` (zone names). :func:`parse_declaration`
@@ -23,8 +23,8 @@ reads it, and :meth:`Cloudflare.group_problems` gives its problems to
 The rotation group declares exactly one secret, the token, and
 :meth:`Cloudflare.group_problems` reports a group that does not. Its current
 value in the manifest's ``secrets:``, if it has one, is the token that the
-rotation replaces. :meth:`Cloudflare.produce` runs these steps, in order
-(F-207 D3), with calls on ``/accounts/<account_id>``:
+rotation replaces. :meth:`Cloudflare.produce` runs these steps, in order,
+with calls on ``/accounts/<account_id>``:
 
 1. :func:`parse_declaration` reads the declaration, and
    :func:`token_body` builds the ``POST /tokens`` body from it with the
@@ -48,7 +48,7 @@ rotation replaces. :meth:`Cloudflare.produce` runs these steps, in order
    ``error:`` line names the old token's id and says that it may still be
    valid, and the new value is still returned.
 
-:meth:`Cloudflare.check` (`km validate`'s publication gate, F-207 D4)
+:meth:`Cloudflare.check` (`km validate`'s publication gate)
 builds the same body, then reports each difference between it and the
 current token, one line each. With no current value, the line is
 ``no token``. If verify does not say the token is ``active``, one line
@@ -90,7 +90,7 @@ _WHO = "cloudflare producer"
 
 @dataclass(frozen=True)
 class TokenPolicy:
-    """One policy of a token declaration (F-207 D1). An ``account``
+    """One policy of a token declaration. An ``account``
     policy's resource is the producer entry's account, so its ``zones``
     is empty; a ``zone`` policy names its zones."""
 
@@ -101,7 +101,7 @@ class TokenPolicy:
 
 @dataclass(frozen=True)
 class TokenDeclaration:
-    """A rotation group's ``token:`` key (F-207 D1): the token's name and
+    """A rotation group's ``token:`` key: the token's name and
     its policies, each of effect ``allow``."""
 
     name: str
@@ -110,7 +110,7 @@ class TokenDeclaration:
 
 _TOKEN_KEYS = ("name", "policies")
 _POLICY_KEYS = ("kind", "permissions", "zones")
-# The scope of a policy kind's permission groups and resources (F-207 D2).
+# The scope of a policy kind's permission groups and resources.
 _SCOPES = {"account": "com.cloudflare.api.account", "zone": "com.cloudflare.api.account.zone"}
 _KINDS = tuple(_SCOPES)
 _NAME_MAX = 120  # Cloudflare's limit on a token's name
@@ -165,7 +165,7 @@ def _parse_policy(policy: Any, at: str) -> tuple[TokenPolicy | None, list[str]]:
 
 def parse_declaration(group: Mapping[str, Any]) -> tuple[TokenDeclaration | None, list[str]]:
     """The token declaration of rotation group ``group`` (its ``token:``
-    key, F-207 D1), and every problem with it, one line each, naming the
+    key), and every problem with it, one line each, naming the
     key path. The declaration is None when there is a problem."""
     token = group.get("token")
     if token is None:
@@ -218,8 +218,8 @@ def _scopes(group: Mapping[str, Any]) -> list[Any]:
 
 
 def _permission_id(groups: list[Mapping[str, Any]], name: str, kind: str) -> str:
-    """The id of the permission group named ``name`` in ``kind``'s scope
-    (F-207 D2 step 1); ProducerContractError naming ``name`` and the
+    """The id of the permission group named ``name`` in ``kind``'s scope;
+    ProducerContractError naming ``name`` and the
     selectable names of that scope that share its first word (all of them
     when none does), and saying so when ``name`` is in the other scope."""
     scope = _SCOPES[kind]
@@ -264,7 +264,7 @@ def _call(
 
 @dataclass(frozen=True)
 class _Resolved:
-    """A token's request body (F-207 D2), and the names of the ids in it:
+    """A token's request body, and the names of the ids in it:
     each permission group id of the permission-groups reply, and each
     declared zone's id."""
 
@@ -280,7 +280,7 @@ def token_body(
     hidden: Collection[str],
 ) -> dict[str, Any]:
     """The ``POST /accounts/<account_id>/tokens`` body that creates the
-    token ``declaration`` declares (F-207 D2), built with ``client``, the
+    token ``declaration`` declares, built with ``client``, the
     admin token's: ``GET /tokens/permission_groups`` once maps each
     permission name to its id, and ``GET /zones`` once per distinct zone
     maps each zone name to its id. ProducerContractError for a permission
@@ -325,7 +325,7 @@ def _resolve(
 
 
 def _zone_id(client: cloudflare.Client, zone: str, account_id: str, hidden: Collection[str]) -> str:
-    """The id of the account's zone named ``zone`` (F-207 D2 step 2);
+    """The id of the account's zone named ``zone``;
     ProducerContractError naming it unless exactly one zone matches."""
     params = {"name": zone, "account.id": account_id}
     found = _call(client, "GET", "/zones", hidden, params=params, root=True)
@@ -361,7 +361,7 @@ def _show_resources(resources: Any, zone_names: Mapping[str, str], account_id: s
 
 
 def _policy(policy: Any, resolved: _Resolved, account_id: str) -> tuple[tuple, str]:
-    """A policy as what the comparison counts (F-207 D4: its effect, the
+    """A policy as what the comparison counts (its effect, the
     set of its permission group ids, and its resources), and as a line
     shows it: permissions by name, zones by declared name."""
     policy = policy if isinstance(policy, Mapping) else {}
@@ -383,7 +383,7 @@ def _policy(policy: Any, resolved: _Resolved, account_id: str) -> tuple[tuple, s
 
 def _surplus(these: list[tuple[tuple, str]], those: list[tuple[tuple, str]]) -> list[str]:
     """How each policy of ``these`` that ``those`` lacks shows, counting
-    repeats: the policies as a multiset (F-207 D4)."""
+    repeats: the policies as a multiset."""
     left = Counter(key for key, _ in those)
     out = []
     for key, shown in these:
@@ -396,7 +396,7 @@ def _surplus(these: list[tuple[tuple, str]], those: list[tuple[tuple, str]]) -> 
 
 def _differences(token: Any, resolved: _Resolved, account_id: str) -> list[str]:
     """One line for each difference between ``token``, the reply of
-    ``GET /tokens/<id>``, and the body ``resolved`` holds (F-207 D4): the
+    ``GET /tokens/<id>``, and the body ``resolved`` holds: the
     name, a declared policy the token lacks, a policy of the token that
     is not declared, and a condition. No line holds a token value."""
     if not isinstance(token, Mapping):
@@ -435,8 +435,8 @@ class Cloudflare(Producer):
 
     @classmethod
     def group_problems(cls, group: Mapping[str, Any]) -> list[str]:
-        """The problems of the group's secrets and token declaration
-        (F-207 D1): every refusal of :meth:`_start`, with no call. A
+        """The problems of the group's secrets and token declaration:
+        every refusal of :meth:`_start`, with no call. A
         ``secrets:`` that is not a list gets no count: `km validate`'s
         schema gate says that it must be a list."""
         listed = isinstance(group.get("secrets"), list)
@@ -480,7 +480,7 @@ class Cloudflare(Producer):
 
     def check(self, entries, ctx):
         """The differences between the current token's grants and the
-        group's declaration (F-207 D4), one line each. Raises when a call
+        group's declaration, one line each. Raises when a call
         fails, so `km validate` reports a reach error."""
         entry, declaration, current = self._start(entries, ctx)
         hidden = [self._api_token, *([current] if current else [])]
@@ -552,8 +552,8 @@ class Cloudflare(Producer):
     @staticmethod
     def _verify(own: cloudflare.Client, hidden: Collection[str]) -> tuple[str | None, str]:
         """``(id, "")`` of the current token, which ``own`` sends, when
-        verify says it is an active token of the account (F-207 D3 step 2,
-        D4 step 2). Otherwise ``(None, why)``. ProducerContractError when
+        verify says it is an active token of the account.
+        Otherwise ``(None, why)``. ProducerContractError when
         no reply comes, or an active token's reply has no id."""
         try:
             verified = _request(own, "GET", "/tokens/verify", hidden)
@@ -572,7 +572,7 @@ class Cloudflare(Producer):
 
     def _old_id(self, own: cloudflare.Client, key: str, hidden: Collection[str]) -> str | None:
         """The id of the current token when :meth:`_verify` gives one.
-        Otherwise None, after a ``warn:`` line (Decision A4)."""
+        Otherwise None, after a ``warn:`` line."""
         old_id, why = self._verify(own, hidden)
         if old_id is not None:
             return old_id

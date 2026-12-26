@@ -1,4 +1,4 @@
-"""Logins: the manifests with a ``login:`` block (F-56 D2).
+"""Logins: the manifests with a ``login:`` block.
 
 Shared by ``km mfa``, ``km login`` and ``km key``. A login is named by its
 manifest's slug; its fields are the manifest's effective login

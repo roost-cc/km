@@ -160,7 +160,7 @@ def test_directories_targets_is_retired(tmp_path, capsys) -> None:
     assert e.value.code == 2
     err = capsys.readouterr().err
     assert "`directories.targets` is retired" in err
-    assert "`credentials:`" in err and "F-177 D13" in err
+    assert "`credentials:`" in err and "km keeps no target values file" in err
 
 
 def test_directories_have_no_targets(tmp_path) -> None:
@@ -178,7 +178,7 @@ def test_values_on_an_infisical_destination_fails_the_load(tmp_path, capsys) -> 
     assert e.value.code == 2
     err = capsys.readouterr().err
     assert "targets.t.destinations[0]" in err and "`values:` is retired" in err
-    assert "`credentials:`" in err and "F-177 D13" in err
+    assert "`credentials:`" in err and "km keeps no target values file" in err
 
 
 def _template_file(extra: str) -> str:

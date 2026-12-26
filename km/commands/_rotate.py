@@ -10,13 +10,13 @@ rotate command dispatches by the group's ``producer:``.
   the manifest's ``secrets:`` block. ``interactive`` and ``static``
   groups are silently skipped in batch mode (the former is
   operator-driven, the latter is a no-op anyway). Rotation changes the
-  manifest only and calls no publisher (F-54 Decision Q2) — run
+  manifest only and calls no publisher — run
   ``km publish <target>`` afterwards to write the fresh values.
 - ``km rotate <slug>``: same dispatch against the manifest
   ``<directories.manifests>/<slug>.yaml`` (an unknown slug is a usage
   error listing the slugs). An ``interactive`` group runs the login
   menu + paste-back flow. ``--from-file <name>=<path>`` gives such a
-  group's secret its value from a file instead of the prompt (S-961).
+  group's secret its value from a file instead of the prompt.
   Login-only manifests with no ``rotation:`` block exit 2 with a clear
   message — they're login material, not rotation participants.
 """
@@ -324,7 +324,7 @@ def _normalize_produce_result(raw: Any) -> ProduceResult | None:
 
 
 def _project(args: argparse.Namespace) -> tuple[LoadedConfig, Project]:
-    """The config and the project of ``km rotate``: found, asked about before a write (F-230 D7),
+    """The config and the project of ``km rotate``: found, asked about before a write,
     then loaded."""
     located = find_project(args.config)
     if not args.dry_run:
@@ -350,8 +350,8 @@ def _usable_file(path_s: str) -> tuple[Path | None, str | None]:
 def _parse_from_file(raw: list[str] | None) -> dict[str, Path] | None:
     """The files of ``--from-file <name>=<path>`` (``raw``), by secret name.
     Each name must be given once, and its path a readable file. It reads no
-    file of the project, so it runs before the project question (S-961
-    R1-5). On the first bad argument, report it and return None."""
+    file of the project, so it runs before the project question. On the
+    first bad argument, report it and return None."""
     if not raw:
         return {}
     out: dict[str, Path] = {}

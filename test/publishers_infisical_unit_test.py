@@ -83,7 +83,7 @@ def test_constructor_requires_host_and_credentials() -> None:
     with pytest.raises(ValueError, match="host"):
         InfisicalPublisher({"credentials": CREDENTIALS})
     for credentials in (None, "", ["a"]):
-        with pytest.raises(ValueError, match=r"config\.credentials is required.*F-177 D15"):
+        with pytest.raises(ValueError, match=r"config\.credentials is required.*for example"):
             InfisicalPublisher({"host": "h", "credentials": credentials})
     with pytest.raises(ValueError, match="credentials"):
         InfisicalPublisher({"host": "h"})
@@ -101,7 +101,7 @@ def test_values_is_retired_at_load() -> None:
     check_config(_BASE_CONFIG)
     with pytest.raises(ValueError) as err:
         check_config({**_BASE_CONFIG, "values": {"project_id": "infisical:project"}})
-    assert "`credentials:`" in str(err.value) and "F-177 D13" in str(err.value)
+    assert "`credentials:`" in str(err.value) and "km keeps no target values file" in str(err.value)
 
 
 def test_credentials_resolve_against_the_config_file_and_stay_in_the_project(

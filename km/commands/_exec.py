@@ -1,7 +1,7 @@
 """`km exec` implementation.
 
 Runs a command with secrets of ``<project>/<directories.manifests>/<slug>.yaml``
-in its environment (S-1876). Each ``--env NAME=<secret>`` sets the
+in its environment. Each ``--env NAME=<secret>`` sets the
 variable ``NAME`` to the value of ``secrets.<secret>``; the command gets
 the rest of km's environment too. km replaces itself with the command
 (:func:`os.execvpe`), so the command's exit code, signals and output are

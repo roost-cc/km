@@ -1,4 +1,4 @@
-"""How `km` finds its project (F-230 D3).
+"""How `km` finds its project.
 
 A project is a directory that holds the marker file ``.km`` (:data:`km.refs.MARKER`,
 :func:`km.refs.is_project`). :func:`find_project` is the one function that finds it. The first
@@ -50,11 +50,11 @@ class Found:
 
     dir: Path  # the project directory, a real path
     config: Path  # its config file
-    searched: bool  # true only when a subdirectory listing found it (F-230 D7 reads this)
+    searched: bool  # true only when a subdirectory listing found it (:func:`confirm_write` reads this)
 
 
 def find_project(config: str | None = None) -> Found:
-    """The project of this run, by the rules of F-230 D3 (see the module docstring). ``config``
+    """The project of this run, by the rules of the module docstring. ``config``
     is ``--config``. Each failure writes one line to stderr and exits 2. An option that is given
     selects the project or fails; only a ``KM_PROJECT_DIR`` that km cannot use falls through."""
     if config is not None:
@@ -90,8 +90,8 @@ def find_project(config: str | None = None) -> Found:
 
 
 def confirm_write(found: Found, command: str, yes: bool) -> None:
-    """Ask before ``km <command>`` writes to a project that a subdirectory listing found (F-230
-    D7). It returns at once if the search did not find the project that way, or if ``yes``
+    """Ask before ``km <command>`` writes to a project that a subdirectory listing found.
+    It returns at once if the search did not find the project that way, or if ``yes``
     (``-y``). With no terminal on stdin (also a closed stdin) it exits 2; a declined question
     exits 1, also an answer that stdin cannot decode or read."""
     if not found.searched or yes:

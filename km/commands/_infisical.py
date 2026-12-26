@@ -1,7 +1,7 @@
 """`km infisical rotate-encryption-key|rotate-auth-secret <target> [--execute]`.
 
 Each command rotates one of the two master keys of the target's Infisical
-instance (S-853). Like ``km publish``, each is a dry run unless
+instance. Like ``km publish``, each is a dry run unless
 ``--execute`` is given. Both log in as the instance admin
 (``admin_email`` from the infisical destination, ``admin_password`` and
 ``org_id`` from the destination's ``credentials:`` node), and record each
@@ -9,7 +9,7 @@ new value under that node the moment it exists. Every file render and
 restart is a ``km publish <target> --only <slug>:<secret>`` of the new
 value, so the target's own ``template_file`` render and ``apply`` do it.
 The ``credentials:`` node must therefore be the ``secrets:`` of a
-manifest (F-177 D15).
+manifest.
 
 ``rotate-encryption-key``: Infisical generates the new key and keeps the
 old one usable for its retention window (``KMS_ROOT_KEY_RETENTION_DAYS``,

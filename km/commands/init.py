@@ -1,5 +1,5 @@
-"""km init — write a new credentials project in a new git repo (F-180 D4),
-or mark an existing one with the marker file (F-230 D4)."""
+"""km init — write a new credentials project in a new git repo,
+or mark an existing one with the marker file."""
 
 from __future__ import annotations
 

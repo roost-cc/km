@@ -2,7 +2,7 @@
 
 A manifest is ``<directories.manifests>/<slug>.yaml``; its slug is its
 path under the manifests directory without ``.yaml``, and every command
-names a manifest by it (F-177 D14, :func:`km.manifest.manifest_files`).
+names a manifest by it (:func:`km.manifest.manifest_files`).
 """
 
 from __future__ import annotations
@@ -99,7 +99,7 @@ def manifest_refs(
     manifests: Iterable[tuple[str, Mapping[str, str]]],
 ) -> list[ManifestRef]:
     """One :class:`ManifestRef` per ``(slug, secrets)`` that has a section
-    in ``destination``'s mapping file (F-181 D3). This is the one place
+    in ``destination``'s mapping file. This is the one place
     km reads a section."""
     sections = destination.mapping.sections
     return [
@@ -112,7 +112,7 @@ def manifest_refs(
 def located(file: str, where: str, messages: Iterable[str]) -> list[str]:
     """``messages`` of a publisher, each with its location in front:
     ``<file>: <where>: <message>``, for example ``<mapping file>: <slug>:``.
-    A publisher's messages carry none (F-181 D4)."""
+    A publisher's messages carry none."""
     return [f"{file}: {where}: {m}" for m in messages]
 
 

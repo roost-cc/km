@@ -980,7 +980,7 @@ def test_validate_reports_publishers_in_a_manifest_no_target_lists(
     assert (
         "manifests/other-z.yaml: ValueError: `publishers:` is no longer read from a manifest: "
         f"move each section to {files} under the manifest's slug, and "
-        "name that file with `mapping:` on the target's destination (F-181 D3)"
+        "name that file with `mapping:` on the target's destination"
     ) in lines, out
 
 

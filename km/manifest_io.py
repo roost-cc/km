@@ -6,11 +6,11 @@ side (:func:`load_manifest`) parses a manifest, env-expands ``$VAR`` /
 ``secrets:``, ``login:`` and ``notes:`` (operator-controlled cells that
 might legitimately contain a literal ``$``), then follows every ``$ref``
 and returns a plain dict. A value read through a ``$ref`` is never
-expanded (F-177 D8).
+expanded.
 
 :func:`effective_login` reads a manifest's ``login:`` through the
 loader, every ``$ref`` in it followed, into the mapping ``km login``,
-``km mfa``, ``km key`` and the interactive producer read (F-56 D2, F-177 D9);
+``km mfa``, ``km key`` and the interactive producer read;
 :func:`login_errors` is its schema check.
 
 The write side (:func:`write_secrets`) writes through
@@ -49,8 +49,7 @@ LOGIN_KEYS = frozenset({"url", "command", "id", "password", "mfa", "passkey"})
 # the order km writes them; each value is a non-empty string.
 PASSKEY_KEYS = ("rp_id", "credential_id", "user_handle", "private_key")
 
-# The retired keys of ``login:``, each with the form that replaces it
-# (F-177 D1, D9).
+# The retired keys of ``login:``, each with the form that replaces it.
 _RETIRED_LOGIN_KEYS = {
     "from": 'login: {$ref: "<file>.yaml#/login"}',
     "id_secret": 'login.id: {$ref: "#/secrets/<name>"}',
@@ -65,14 +64,14 @@ def load_manifest(loader: refs.Loader, path: Path, skip: Iterable[str] = ()) -> 
     """Read + parse a manifest yaml through ``loader``, env-expanding
     non-secret cells and then following every ``$ref``. The node at each
     pointer of ``skip`` is left out before (:meth:`km.refs.File.written`):
-    ``km validate`` passes the ``$ref``s km cannot read (F-180 D7), and a
+    ``km validate`` passes the ``$ref``s km cannot read, and a
     command passes none, so it fails on them.
 
     Returns ``None`` for empty files or non-mapping top levels. Yaml
     parse errors propagate as :class:`yaml.YAMLError`, and a ``$ref`` km
     cannot follow as :class:`km.refs.RefError`. A ``publishers:`` key
-    raises :class:`ValueError` naming the mapping files that replace it
-    (F-181 D6). Undefined env vars exit with status 2 (consistent with
+    raises :class:`ValueError` naming the mapping files that replace it.
+    Undefined env vars exit with status 2 (consistent with
     the config loader).
     """
     file = loader.file(path)
@@ -87,8 +86,8 @@ def load_manifest(loader: refs.Loader, path: Path, skip: Iterable[str] = ()) -> 
 
 
 def publishers_error(file: refs.File) -> str | None:
-    """The error for a ``publishers:`` key in the manifest ``file`` (F-181
-    D6), or None. A manifest that is a whole-file ``$ref`` is checked
+    """The error for a ``publishers:`` key in the manifest ``file``,
+    or None. A manifest that is a whole-file ``$ref`` is checked
     through it. A ``$ref`` that km cannot follow gives None: the caller's
     own read of the file reports it."""
     data = file.written()
@@ -104,7 +103,7 @@ def publishers_error(file: refs.File) -> str | None:
 
 def _publishers_moved(block: Any) -> str:
     """The error for a manifest's ``publishers:`` key: it names the
-    mapping file of each publisher in the block (F-181 D3). A block that
+    mapping file of each publisher in the block. A block that
     is a ``$ref`` names no publisher, so the error names the pattern."""
     plain = isinstance(block, Mapping) and not refs.is_ref(block)
     names = [n for n in block if isinstance(n, str) and n] if plain else []
@@ -112,14 +111,14 @@ def _publishers_moved(block: Any) -> str:
     return (
         "`publishers:` is no longer read from a manifest: move each section to "
         f"{files} under the manifest's slug, and name that file with `mapping:` "
-        "on the target's destination (F-181 D3)"
+        "on the target's destination"
     )
 
 
 def _through(written: Any, key: str | None = None) -> str:
     """`` (read through `$ref: <text>`)`` when the ``login:`` as written,
     or its ``key``, is a ``$ref``; else an empty string. It names the
-    reference that brought a value of the wrong type (F-177 D5)."""
+    reference that brought a value of the wrong type."""
     node = written
     if key is not None and not refs.is_ref(node) and isinstance(node, Mapping):
         node = node.get(key)
@@ -130,7 +129,7 @@ def _through(written: Any, key: str | None = None) -> str:
 
 def login_errors(file: refs.File, skip: Iterable[str] = ()) -> list[str]:
     """Schema errors of the manifest's ``account:``, ``login:`` and
-    ``notes:`` blocks (F-56 D2, F-177 D9). An empty list means the shapes
+    ``notes:`` blocks. An empty list means the shapes
     are good. The nodes at the pointers of ``skip`` are left out, as in
     :func:`load_manifest`.
 
@@ -226,7 +225,7 @@ def effective_login(file: refs.File) -> dict | None:
     """The manifest's effective login: its ``login:`` read through
     ``file``'s loader (:meth:`km.refs.File.read`), every ``$ref`` in it
     followed, without the keys whose value is null. ``password`` comes
-    only from the block: a login without it has no password (F-177 D9).
+    only from the block: a login without it has no password.
 
     Returns ``None`` when the manifest has no ``login:``. Raises
     :class:`ValueError` (naming keys and references, never values) when
@@ -253,7 +252,7 @@ def _escape_only(value: str) -> bool:
 def _secret_style(value: Any) -> Any:
     """``value`` with the style that ``write_secrets`` writes it in.
 
-    A string with a newline, such as a PEM key (S-961), is a literal
+    A string with a newline, such as a PEM key, is a literal
     block scalar (``|``, ``|-`` or ``|+``), so the manifest keeps it
     readable. :meth:`km.refs.File.write` double-quotes such a block when
     the lines after it in the file would change it, such as an indented
@@ -342,7 +341,7 @@ def check_write_secrets(loader: refs.Loader, manifest_path: Path, group_name: st
     and the YAML error of a manifest that the write cannot load
     (:meth:`km.refs.File.check_write`). `km rotate` runs it before a
     producer, which may make a change that km cannot undo, such as a new
-    Cloudflare token (F-178)."""
+    Cloudflare token."""
     file = loader.file(manifest_path)
     pointers = ["/secrets", *map(_secret_pointer, names), _last_rotated_pointer(group_name)]
     for pointer in pointers:

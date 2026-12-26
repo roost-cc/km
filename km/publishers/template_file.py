@@ -1,6 +1,6 @@
 """TemplateFilePublisher — render `${var}` templates to per-env output files.
 
-The second backing store km can drive (S-378). Reads a template at
+The second backing store km can drive. Reads a template at
 ``template`` (relative to the project's ``directories.templates``)
 and writes a rendered file to ``output`` (with ``{env}`` substituted,
 relative to the destination's ``root``), one per spec in the section's
@@ -33,7 +33,7 @@ There is no ``store_only``: the rendered file is the store, every line
 came from us, and drift is whole-file (``differs`` or ``manifest_only``).
 
 Destination configuration: a local destination names its ``root``, a
-remote one its ``transport`` and ``remote_dir`` (F-56 D4; km supplies no
+remote one its ``transport`` and ``remote_dir`` (km supplies no
 default, so a rendered file never lands in the project)::
 
     - publisher: template_file
@@ -49,7 +49,7 @@ default, so a rendered file never lands in the project)::
 - ``root``: the directory outputs render into (``<root>/<output>``);
   absolute after ``$VAR`` expansion, or ``./``-relative to the config
   dir. Required without ``transport``, not allowed with it.
-- ``transport`` (F-54 D5): a command that runs a shell command on the
+- ``transport``: a command that runs a shell command on the
   target, given as its one extra argument (``ssh.sh`` is one; ``[sh,
   -c]`` is the local equivalent). A remote destination writes each file
   straight to ``<remote_dir>/<output>`` by running ``mkdir``/``cat``/``mv``

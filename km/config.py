@@ -1,17 +1,17 @@
 """Project config loading for `km`.
 
 Each project carries its own ``config.yaml`` at the project root, beside
-the marker ``.km`` (F-230 D1). :func:`km.location.find_project` finds the
+the marker ``.km``. :func:`km.location.find_project` finds the
 project and names its config file; :func:`load` reads and checks it. The
 file holds:
 
 - ``schema:`` — required: the integer number of the layout of
-  ``config.yaml``, every manifest and every mapping file (F-177 D11). km exits on a missing
+  ``config.yaml``, every manifest and every mapping file. km exits on a missing
   or unsupported number; :data:`km.refs.SUPPORTED_SCHEMAS` lists the
   numbers it reads.
 - ``projects:`` — optional: a mapping of an absolute ``https://`` URL
   prefix, ending in ``/``, to the directory of a local checkout of another
-  credentials project (F-180 D1, D6.2). A ``$ref`` whose URL starts with
+  credentials project. A ``$ref`` whose URL starts with
   a prefix reads that project's file; km never fetches the URL. ``$VAR``
   in a directory is expanded when a reference uses the entry, so an unset
   variable fails only those references; a relative directory resolves
@@ -26,9 +26,9 @@ file holds:
 - ``environments:`` — the application's deployment environments
   (``dev``, ``test``, …), declared once.
 - ``targets:`` — named targets, each a mapping
-  ``{manifests: [<slug>…], destinations: [...]}`` (F-56 D3). ``manifests``
+  ``{manifests: [<slug>…], destinations: [...]}``. ``manifests``
   lists the slugs (paths under ``directories.manifests`` without
-  ``.yaml``, F-177 D14) the target publishes and validates; each must name a manifest.
+  ``.yaml``) the target publishes and validates; each must name a manifest.
   ``destinations`` run in the order listed. Each names a ``publisher:``,
   the ``envs:`` it accepts (a subset of ``environments:``) and its
   ``mapping:``, and carries the publisher's whole configuration as its
@@ -37,7 +37,7 @@ file holds:
   ``mapping:`` is the project-relative path of a mapping file, by
   convention ``mappings/<publisher>.yaml``: a mapping of manifest slug →
   that publisher's section, which says where the manifest's secrets go
-  (F-181 D3). Targets of one application name one file; a destination
+  Targets of one application name one file; a destination
   applies only the entries for the slugs of its target's ``manifests:``.
   km reads the file through the project's loader, expands ``$VAR`` in
   those entries, and follows each ``$ref`` in them.
@@ -46,7 +46,7 @@ file holds:
   that producer's configuration (e.g. ``aws_iam``'s ``aws_profile``) and
   is not a destination. Producers read the first such entry across all
   targets. A producer entry is read when its producer loads, not with its
-  target (F-178 D10): the load keeps it as written, and
+  target: the load keeps it as written, and
   :meth:`LoadedConfig.producer_config` expands its ``$VAR`` and follows
   its ``$ref``. So an unset variable or a ``$ref`` km cannot read in a
   producer entry written in ``config.yaml`` fails only the producer's
@@ -58,7 +58,7 @@ file holds:
 
 - ``key:`` — optional: a mapping whose one key, ``timeout_seconds`` (a
   positive integer), is how long ``km key`` and the login menus' ``k``
-  wait for an approved request (S-1146, S-2056). km has no built-in
+  wait for an approved request. km has no built-in
   value: both fail without it.
 
 Each of these top-level keys that is present must hold its value: a
@@ -72,15 +72,15 @@ error: their contents moved onto destinations.
 String values may reference environment variables via ``$VAR`` or
 ``${VAR}``; an undefined variable is a hard error, except in ``targets:``
 and ``projects:``. Any value except ``schema:`` and ``projects:`` may be
-a ``$ref`` (F-177 D3); km reads the file through the
+a ``$ref``; km reads the file through the
 project's :class:`km.refs.Loader` and follows each ``$ref`` after the
-expansion, so a value read through one is never expanded (D8). Each
+expansion, so a value read through one is never expanded. Each
 target expands and follows its references, and reads its mapping files,
 on its own: a target that references an unset variable, a ``$ref`` km
 cannot read, or a mapping file km cannot use, fails only when a command
 names it, so ``local`` still runs without the variables and files
-another target needs (F-55 D1). The target's producer entries are not
-part of that read (F-178 D10).
+another target needs. The target's producer entries are not
+part of that read.
 """
 
 from __future__ import annotations
@@ -112,12 +112,12 @@ DEFAULT_DIRECTORIES: dict[str, str] = {
 
 # ``directories:`` keys that no longer exist, with what replaced them.
 RETIRED_DIRECTORIES: dict[str, str] = {
-    "accounts": "a login is its manifest's `login:` block (F-56 D2)",
-    "files": ("rendered files leave the project; each `template_file` destination names its `root:` (F-56 D4)"),
+    "accounts": "a login is its manifest's `login:` block",
+    "files": ("rendered files leave the project; each `template_file` destination names its `root:`"),
     "targets": (
         "km keeps no target values file and lays nothing over a manifest; what km "
-        "creates on a system is a credential in that instance's manifest (F-177 D13), "
-        "and the infisical destination names it with `credentials:` (F-177 D15)"
+        "creates on a system is a credential in that instance's manifest, "
+        "and the infisical destination names it with `credentials:`"
     ),
 }
 
@@ -130,9 +130,9 @@ _DESTINATION_KEYS = frozenset({"publisher", "envs", "mapping"})
 # fails the load rather than the run.
 _LOAD_CHECKS = frozenset(
     {
-        "template_file",  # where rendered files land (F-56 D4)
-        "cloudflare_worker",  # the retired `<slug>:<secret>` api_token (F-177 D1)
-        "infisical",  # `values:` is retired (F-177 D13)
+        "template_file",  # where rendered files land
+        "cloudflare_worker",  # the retired `<slug>:<secret>` api_token
+        "infisical",  # `values:` is retired
     }
 )
 
@@ -153,7 +153,7 @@ class Directories:
 
 @dataclass(frozen=True)
 class MappingFile:
-    """A destination's mapping file (F-181 D3), as one target reads it."""
+    """A destination's mapping file, as one target reads it."""
 
     file: str  # project-relative path, as km prints it
     # Slug → the publisher's section, for each slug of the target's
@@ -189,8 +189,7 @@ class Target:
 
 @dataclass(frozen=True)
 class ProducerEntry:
-    """A ``producer:`` entry of a target, kept until its producer loads
-    (F-178 D10)."""
+    """A ``producer:`` entry of a target, kept until its producer loads."""
 
     name: str  # the producer it configures
     target: str
@@ -233,7 +232,7 @@ class LoadedConfig:
     # ``km validate`` to report beside the reason in ``unresolved``
     # (:func:`_ref_problems`).
     mapping_problems: dict[str, dict[str, list[str]]] = field(default_factory=dict)
-    # The project's loader (F-177 D8): every reader of a manifest uses it.
+    # The project's loader: every reader of a manifest uses it.
     loader: refs.Loader | None = None
     # `key.timeout_seconds`: how long `km key` and the menus' `k` wait; None when not set.
     key_timeout_seconds: int | None = None
@@ -260,7 +259,7 @@ class LoadedConfig:
         names it. Raises ``ValueError`` for an unset variable and
         :class:`km.refs.RefError` for a ``$ref`` km cannot follow (a
         :class:`km.refs.RefUnavailable` for a file of another project
-        that km cannot read, F-180 D2). Each message names the entry."""
+        that km cannot read). Each message names the entry."""
         entry = next((e for e in self.producer_entries if e.name == name), None)
         if entry is None:
             return {}
@@ -321,7 +320,7 @@ def load(config_path: str | Path) -> LoadedConfig:
         path = refs.resolve(Path(config_path))
         if not stat.S_ISREG(path.stat().st_mode):
             _fail(path, "not a regular file")
-        # The loader reads and checks `schema:` and `projects:` first (F-180 D6.1).
+        # The loader reads and checks `schema:` and `projects:` first.
         loader = refs.Loader.open(Path(config_path))
     except OSError as e:
         sys.stderr.write(f"Failed to read config from {config_path}: {describe_error(e)}\n")
@@ -353,7 +352,7 @@ def _load(path: Path, loader: refs.Loader) -> LoadedConfig:
         )
 
     # The loader expands each `projects:` entry when a reference uses it,
-    # and each target expands its own (F-180 D6.2, F-55 D1).
+    # and each target expands its own.
     as_written = frozenset({"targets", "projects"})
     raw = _expand_env_vars(raw, "config", skip_keys=as_written)
     try:
@@ -462,7 +461,7 @@ def _take_producers(
     true.
 
     With ``written`` None, ``body`` is the target as written: an entry
-    keeps the rest of it as written (F-178 D10), and only its
+    keeps the rest of it as written, and only its
     ``producer:`` value is expanded and followed, to name the producer
     (:func:`_producer_name`). Otherwise ``body`` is plain data (a
     ``$ref`` that the load followed), and ``written`` holds the entries
@@ -575,13 +574,13 @@ def _read_mapping(name: Any, loader: refs.Loader, listed: list[str]) -> MappingF
         raise _MappingError(
             "`mapping:` is the plain project-relative path of the mapping file, not a "
             "`$ref` or another value: km reads the file itself, so `$VAR` in it is "
-            "expanded (F-181 D3)"
+            "expanded"
         )
     if not name:
         raise _MappingError(
             "`mapping:` is required: the project-relative path of the file that maps "
             "each manifest slug to the publisher's section, for example "
-            "`mappings/<publisher>.yaml` (F-181 D3)"
+            "`mappings/<publisher>.yaml`"
         )
     try:
         file = loader.file(name)
@@ -715,7 +714,7 @@ def _parse_targets(
                 pname = entry.get("producer")
                 if "publisher" in entry or not isinstance(pname, str) or not pname:
                     _fail(path, f"{where}: a `producer:` entry names one producer and no publisher")
-                continue  # LoadedConfig.producer_config reads it (F-178 D10)
+                continue  # LoadedConfig.producer_config reads it
             pub = entry.get("publisher")
             if not isinstance(pub, str) or not pub:
                 _fail(path, f"{where}.publisher is required (non-empty string)")

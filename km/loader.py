@@ -117,7 +117,7 @@ def publisher_class(name: str, project: Project, cfg: LoadedConfig) -> type[Publ
 
 def load_producer(name: str, project: Project, cfg: LoadedConfig) -> Producer:
     """Construct producer ``name`` with its configuration, read now
-    (:meth:`LoadedConfig.producer_config`, F-178 D10). Raises what that
+    (:meth:`LoadedConfig.producer_config`). Raises what that
     raises, before the producer exists."""
     cls = producer_class(name, project, cfg)
     return cls(cfg.producer_config(name))
@@ -145,7 +145,7 @@ def _set_roots(inst: Publisher, project: Project, cfg: LoadedConfig) -> None:
     # The project's template root, for publishers that render templates
     # (template_file). Set after construction so it doesn't show up as an
     # unexpected key in the destination's configuration. Where a
-    # publisher writes is its destination's configuration (F-56 D4).
+    # publisher writes is its destination's configuration.
     inst.templates_root = (project.dir / cfg.directories.templates).resolve()
     inst.bind_config(cfg)
 

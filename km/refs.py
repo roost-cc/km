@@ -1,4 +1,4 @@
-"""References between the files of a credentials project (F-177 D1–D5, D8).
+"""References between the files of a credentials project.
 
 A reference is a mapping with the one key ``$ref``. Its value is an RFC
 3986 URI reference whose fragment is an RFC 6901 JSON Pointer:
@@ -13,8 +13,8 @@ meets one (at the node a pointer names, inside it, and at any step of
 the path) and returns plain data. :meth:`File.write` changes the file as
 written and never follows a ``$ref``.
 
-An absolute ``https://`` URL names a file of another credentials project
-(F-180 D1, D6). The URL is a name: km never opens it. The ``projects:``
+An absolute ``https://`` URL names a file of another credentials project.
+The URL is a name: km never opens it. The ``projects:``
 map of the referring project's config file maps a URL prefix to a local
 checkout, and the hop goes through that project's own loader, which
 :meth:`Loader.open` makes from its config file and checks
@@ -27,8 +27,7 @@ and references, never a value: km cannot tell whether a node that a
 reference names is a secret. A file of another project that km cannot
 read (no checkout, an unset variable, a file it cannot open, git-crypt
 ciphertext) is a
-:class:`RefUnavailable`, which ``km validate`` reports as a warning
-(F-180 D2, D7).
+:class:`RefUnavailable`, which ``km validate`` reports as a warning.
 """
 
 from __future__ import annotations
@@ -65,7 +64,7 @@ REF = "$ref"
 CONFIG_FILENAME = "config.yaml"
 
 MARKER = ".km"
-"""The file that marks a project directory (F-230 D1): a regular file,
+"""The file that marks a project directory: a regular file,
 also through a symlink, with any content."""
 
 
@@ -79,8 +78,8 @@ def is_project(directory: Path) -> bool:
         return False
 
 
-# The layouts of ``config.yaml`` and the manifests that this km reads
-# (F-177 D11). The schema belongs to km; ``schema:`` names one of these.
+# The layouts of ``config.yaml`` and the manifests that this km reads.
+# The schema belongs to km; ``schema:`` names one of these.
 SUPPORTED_SCHEMAS = frozenset({2})
 
 # The value that deletes a node in File.write. A mapping key that is
@@ -89,7 +88,7 @@ DELETE = object()
 
 _UNREAD = object()
 
-# The first bytes of a file that git-crypt has encrypted (F-180 D5), from
+# The first bytes of a file that git-crypt has encrypted, from
 # git-crypt's source code. km reads this prefix and nothing else of the
 # format.
 GIT_CRYPT_HEADER = b"\0GITCRYPT\0"
@@ -106,9 +105,9 @@ class RefError(ValueError):
 
 
 class RefUnavailable(RefError):
-    """A file of another project that km cannot read (F-180 D2, D7): the
+    """A file of another project that km cannot read: the
     checkout directory or its config file is missing, the checkout holds
-    no :data:`MARKER` (F-230 A3), the ``projects:``
+    no :data:`MARKER`, the ``projects:``
     entry names an unset variable, km cannot open the file (it is missing
     or not readable), or the file is git-crypt ciphertext.
     The message names the fix."""
@@ -177,7 +176,7 @@ def check_schema(data: Mapping, label: str) -> None:
     """Raise :class:`RefError` unless ``data``'s ``schema:`` is one of
     :data:`SUPPORTED_SCHEMAS`, as an integer. ``data`` is a config file as
     written and ``label`` its name; the check runs before anything else of
-    the file is read (F-180 D6.1)."""
+    the file is read."""
     supported = ", ".join(str(n) for n in sorted(SUPPORTED_SCHEMAS))
     if "schema" not in data:
         raise RefError(f"schema: is required; km supports: {supported}")
@@ -192,7 +191,7 @@ def check_schema(data: Mapping, label: str) -> None:
 
 
 def _check_projects(raw: Any, label: str) -> dict[str, str]:
-    """``projects:`` of a config file as written (F-180 D6.2): a mapping of
+    """``projects:`` of a config file as written: a mapping of
     absolute ``https://`` URL prefix, ending in ``/``, to a directory. The
     values stay as written; :meth:`Loader._project` expands them. A
     ``projects:`` that is present must be a mapping, also when it is null."""
@@ -387,13 +386,12 @@ class Loader:
     def open(cls, config: Path, *, url: str | None = None, registry: dict[Path, Loader] | None = None) -> Loader:
         """The loader of the project whose config file is ``config``. It
         reads ``schema:`` and ``projects:`` as written, before anything
-        else, and checks both (F-180 D6.1, D6.2). Raises :class:`RefError`
+        else, and checks both. Raises :class:`RefError`
         for a file that is not a mapping, an unsupported schema or a wrong
         ``projects:``; the file's own load errors propagate as in
         :meth:`File.written`. A ``config`` that is a symlink to a file
         in another directory is a :class:`RefError`: the project is the
-        directory that holds the marker, so its config file stays in it
-        (F-230 D1, D9)."""
+        directory that holds the marker, so its config file stays in it."""
         real = resolve(config)
         if real.parent != resolve(Path(config).parent):
             raise RefError(
@@ -439,7 +437,7 @@ class Loader:
     def unreadable(self, label: str, err: OSError) -> RefError:
         """The error for the file ``label`` of this project that km cannot
         resolve or open (``err``): a :class:`RefUnavailable` that names the
-        fix for a file of another project (F-180 D2, D7), and a plain
+        fix for a file of another project, and a plain
         :class:`RefError` for a file of this project."""
         message = f"cannot load `{label}`: {describe_error(err)}"
         if not self.foreign:
@@ -461,12 +459,12 @@ class Loader:
 
     def _project(self, url: str) -> tuple[Loader, str]:
         """The loader of the project that ``url`` names a file of, and the
-        file's path inside it (F-180 D6.3): the longest ``projects:`` key
+        file's path inside it: the longest ``projects:`` key
         that ``url`` starts with, its directory with ``$VAR`` expanded and
         resolved against this project's directory. Raises
         :class:`RefUnavailable` for an unset variable, a missing checkout, a
-        checkout that holds no :data:`MARKER` (F-230 A3), a config file km
-        cannot open, and a config file that is ciphertext (F-180 D7)."""
+        checkout that holds no :data:`MARKER`, a config file km
+        cannot open, and a config file that is ciphertext."""
         from km._envexpand import expand, undefined  # it imports this module
 
         prefix = max((k for k in self.projects if url.startswith(k)), key=len, default=None)
@@ -490,7 +488,7 @@ class Loader:
             root = resolve(root)
             config = root / CONFIG_FILENAME
             loader = self._registry.get(root)
-            # A checkout that exists and holds no marker is not a project (F-230 A3).
+            # A checkout that exists and holds no marker is not a project.
             if loader is None and not (root.is_dir() and not is_project(root)):
                 loader = Loader.open(config, url=prefix, registry=self._registry)
         except RefError as err:
@@ -517,7 +515,7 @@ class File:
     def __init__(self, loader: Loader, path: Path) -> None:
         self.loader = loader
         self.path = path
-        # A file of another project is named by its URL (F-180 D1).
+        # A file of another project is named by its URL.
         rel = path.relative_to(loader.root).as_posix()
         self.label = rel if loader.url is None else loader.url + quote(rel)
         self._data: Any = _UNREAD
@@ -537,7 +535,7 @@ class File:
 
     def _text(self) -> str:
         """The file's text: every read of the file goes through here, so the
-        git-crypt test runs before any YAML parse (F-180 D5). A file that
+        git-crypt test runs before any YAML parse. A file that
         is ciphertext raises :class:`RefUnavailable` in another project and
         :class:`RefError` in the home project."""
         raw = self.path.read_bytes()
@@ -585,7 +583,7 @@ class File:
         """A copy of the file's data as written: no ``$ref`` followed. The
         node at each pointer of ``skip`` is left out (a list item becomes
         None, so the pointers of the other items stay true); ``km validate``
-        leaves out each ``$ref`` that km cannot read (F-180 D7). The file's
+        leaves out each ``$ref`` that km cannot read. The file's
         own load errors propagate as they are (:class:`OSError`,
         :class:`UnicodeDecodeError`, :class:`yaml.YAMLError`)."""
         data = copy.deepcopy(self._parsed())
@@ -641,7 +639,7 @@ class File:
         """Raise :class:`RefError` when :meth:`write` would refuse to set
         ``pointer`` now: a ``$ref`` is at the node or on its path, or a
         key on it is plain and km's reader would misread it, such as
-        ``on`` (F-220 D2). ``written`` is as in :meth:`read_each`. With it,
+        ``on``. ``written`` is as in :meth:`read_each`. With it,
         km sees no quote style, so only a ``$ref`` is refused. Without
         it, the file is loaded as :meth:`write` loads it (:meth:`_for_write`), so a load
         that the write refuses, such as a duplicate key, raises its YAML
@@ -679,9 +677,9 @@ class File:
     def problems(self, skip: Iterable[str] = (), only: Iterable[str] | None = None) -> list[Problem]:
         """One :class:`Problem` for each ``$ref`` of the file that km
         refuses or cannot read, each message naming the file and the
-        pointer; the ``km validate`` check of F-177 D3 and D10. A problem
+        pointer; ``km validate`` reports them. A problem
         has the pointer of its ``$ref``, and ``unavailable`` when it is a
-        :class:`RefUnavailable` (F-180 D7). Each ``$ref`` that a
+        :class:`RefUnavailable`. Each ``$ref`` that a
         reference reads through, also in another file, is checked on its
         own (:meth:`read_each`). A ``$ref`` used as a
         mapping key is refused: a ``$ref`` is a value. Nodes at or under a
@@ -761,11 +759,11 @@ class File:
         it. A write never changes a key already in the file: when a key
         at a changed node or on its path is plain and km's reader would
         misread it, such as ``on``, nothing is written and the
-        :class:`RefError` says to quote it (F-220 D2). A later read of
+        :class:`RefError` says to quote it. A later read of
         this object sees the new values.
 
         A file of another project (a foreign loader's) is never written,
-        whatever path led to it (F-180 D6.5)."""
+        whatever path led to it."""
         self._refuse_foreign(next(iter(changes), ""))
         with fileio.locked([self.path.parent]):
             rt, data = self._for_write()
@@ -929,7 +927,7 @@ class _Reader:
         except RefError as err:  # git-crypt ciphertext (File._text)
             self.fail(err.message, type(err))
         except OSError as err:
-            # A file of another project that km cannot open is a D2 warning in
+            # A file of another project that km cannot open is a warning in
             # `km validate`; a file of this project is an error.
             failure = file.loader.unreadable(file.label, err)
             self.fail(failure.message, type(failure))
