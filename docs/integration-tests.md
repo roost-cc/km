@@ -17,7 +17,7 @@ compose project with its volumes (`docker compose down -v`), pass or
 fail.
 
 `test/ensure_int_test.py` checks that `km publish` takes an Infisical
-from an empty database to complete, with no UI step (F-54 S-958):
+from an empty database to complete, with no UI step:
 
 1. In a fixture project whose target `t` is a rendered client file
    followed by that Infisical, `km publish t dev test --all --execute`
@@ -33,8 +33,8 @@ from an empty database to complete, with no UI step (F-54 S-958):
    byte-identical, and validate is still green.
 
 `test/infisical_rotate_int_test.py` checks that `km infisical
-rotate-encryption-key` and `rotate-auth-secret` rotate both master keys
-(S-853). Its fixture project's target `t` renders the instance's server
+rotate-encryption-key` and `rotate-auth-secret` rotate both master keys.
+Its fixture project's target `t` renders the instance's server
 env file and a client env file, with an `apply:` that restarts the
 instance (`up -d --force-recreate --no-deps --wait infisical`), then
 publishes to that Infisical:
