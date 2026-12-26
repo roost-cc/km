@@ -508,7 +508,7 @@ def _refuse_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
         (["key={missing}"], "missing.p8"),
         (["key={locked}"], "locked.p8"),
         (["key={hidden}"], "hidden"),
-        (["key=~no_such_km_user_s961/AuthKey.p8"], "~no_such_km_user_s961/AuthKey.p8"),
+        (["key=~no_such_km_test_user/AuthKey.p8"], "~no_such_km_test_user/AuthKey.p8"),
         (["key={long}"], "x" * 300),
         (["key={p8}/"], "{p8}/:"),
         (["key={p8}/."], "{p8}/.:"),

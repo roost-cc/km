@@ -299,7 +299,7 @@ def test_an_empty_option_exits_2_and_never_searches(tmp_path, monkeypatch, capsy
     assert list((proj / "manifests").iterdir()) == []
 
 
-_UNUSABLE = {"unknown user": "~not_a_user_f230/abc", "name too long": "x" * 300}
+_UNUSABLE = {"unknown user": "~not_a_km_test_user/abc", "name too long": "x" * 300}
 
 
 @pytest.mark.parametrize("value", _UNUSABLE.values(), ids=_UNUSABLE)
