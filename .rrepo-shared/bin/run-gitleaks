@@ -2,7 +2,7 @@
 # shared-config `gitleaks` hook: scan staged changes with the shared gitleaks config.
 # If the repo has its own .gitleaks.toml and the hook runs from the repo's .rrepo-shared/ copy,
 # the hook uses it, and that file must extend the shared gitleaks config (`[extend] path`), so
-# gitleaks merges the shared gitleaks config's rules and allowlist with the repo's own (S-570).
+# gitleaks merges the shared gitleaks config's rules and allowlist with the repo's own.
 # Requires the gitleaks binary on PATH (see README "Prerequisites").
 set -euo pipefail
 
@@ -24,8 +24,8 @@ fi
 # .rrepo-shared/. A repo that still pins the remote shared-config block runs this hook from a
 # pre-commit cache clone, outside the repo or inside it (a PRE_COMMIT_HOME in the workspace).
 # No repo file can name that cache path in `[extend] path`, so there the hook ignores the
-# repo's .gitleaks.toml and scans with the baseline alone, as it did before S-570. The repo's
-# rollout copies the hooks into .rrepo-shared/, and then the file is used.
+# repo's .gitleaks.toml and scans with the baseline alone. The repo's rollout copies the
+# hooks into .rrepo-shared/, and then the file is used.
 if [[ "$HOOK_DIR" -ef .rrepo-shared && -f .gitleaks.toml ]]; then
   # A file Python cannot read, or a Python older than 3.11 (no tomllib), ends in one line on
   # stderr and exit 1, never a traceback.

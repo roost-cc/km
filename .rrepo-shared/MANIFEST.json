@@ -1,6 +1,6 @@
 {
   "source": "roost-cc/shared-config",
-  "rev": "v0.2.0",
+  "rev": "v0.2.1",
   "files": [
     ".pre-commit-hooks.yaml",
     "bin/file_hygiene.py",

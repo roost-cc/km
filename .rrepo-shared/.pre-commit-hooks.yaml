@@ -2,10 +2,10 @@
 #
 # Every hook declares explicit `stages:` — never rely on stage defaults.
 # Upstream hooks that declare multi-stage `stages` override a consumer's
-# `default_stages` and leak file-rewriting hooks into the pre-push stage
-# (hit in S-565, PR #252). Roost consumers install pre-push hooks for the
-# local CI gate, so all file hooks here are pinned to [pre-commit] and
-# commitlint to [commit-msg].
+# `default_stages` and leak file-rewriting hooks into the pre-push stage.
+# Roost consumers install pre-push hooks for the local CI gate, so all
+# file hooks here are pinned to [pre-commit] and commitlint to
+# [commit-msg].
 
 - id: gitleaks
   name: gitleaks (shared-config)
@@ -14,7 +14,7 @@
   language: script
   pass_filenames: false
   # The scan covers the whole staged change, so it must run even when every
-  # staged path is excluded by the consumer's filters (S-1154).
+  # staged path is excluded by the consumer's filters.
   always_run: true
   stages: [pre-commit]
   minimum_pre_commit_version: 3.2.0
@@ -51,7 +51,7 @@
 # `types_or` is the list of registered file types: the only files the fixers
 # may change. Any other file is never touched, even if it looks like text:
 # with `types: [file]` the hook appended a newline to a NUL-free binary, a
-# git-crypt key (F-98 R9).
+# git-crypt key.
 - id: file-hygiene
   name: file hygiene (shared-config)
   description: Trailing whitespace, end-of-file, merge-conflict, and YAML/JSON validity checks.
@@ -97,7 +97,7 @@
   language: script
   pass_filenames: false
   # The hook lists the staged files itself, so it must run even when every
-  # staged path is excluded by the consumer's filters, like gitleaks (S-1555).
+  # staged path is excluded by the consumer's filters, like gitleaks.
   always_run: true
   stages: [pre-commit]
   minimum_pre_commit_version: 3.2.0
