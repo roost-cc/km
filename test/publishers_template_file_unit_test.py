@@ -406,7 +406,7 @@ def test_ensure_creates_the_output_directories(tmp_path: Path) -> None:
     assert pub.ensure(env="dev", manifests=refs, dry_run=False).created == ()
 
 
-# --- through km publish: the mapping file (F-181 D3) ---
+# --- through km publish: the mapping file ---
 
 
 def test_publish_renders_from_a_template_path_expanded_in_the_mapping_file(tmp_path: Path, monkeypatch) -> None:

@@ -4,9 +4,9 @@ A "manifest" is a yaml file under the project's manifests directory that
 describes one credential (or a related group of credentials): its
 ``secrets:``, how they are produced and rotated (``rotation:``), and its
 ``login:`` and ``notes:``. Where its secrets go is not in the manifest:
-each destination of a target names a mapping file that says it (F-181
-D3, :mod:`km.config`). Every command names a manifest by its slug
-(F-177 D14, :func:`manifest_files`).
+each destination of a target names a mapping file that says it
+(:mod:`km.config`). Every command names a manifest by its slug
+(:func:`manifest_files`).
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ MANIFEST_SUFFIX = ".yaml"
 
 
 def is_slug(text: Any) -> bool:
-    """True when ``text`` can name a manifest (F-177 D14): ``/``-separated
+    """True when ``text`` can name a manifest: ``/``-separated
     segments, each non-empty and not starting with ``.`` (so no ``..``),
     and no ``\\`` anywhere. A slug therefore never reaches outside the
     manifests directory."""

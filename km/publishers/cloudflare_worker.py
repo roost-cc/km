@@ -10,7 +10,7 @@ Destination configuration (a ``targets.<target>`` entry)::
 ``account_id`` is the Cloudflare account that owns the Workers.
 ``api_token`` is the API token km calls Cloudflare with (an account-owned
 token with ``Workers Scripts:Edit``), a string. A ``$ref`` gives it the
-value of a manifest's secret (F-177 D1); km follows it when it loads the
+value of a manifest's secret; km follows it when it loads the
 config, and the manifest need not be in the target's ``manifests:``.
 :func:`check_config` refuses the retired ``<manifest slug>:<secret>``
 string at load.

@@ -3,9 +3,8 @@
 Owns the per-env :class:`InfisicalClient` lifecycle for secrets and
 uses :class:`InfisicalAdmin` for what :meth:`InfisicalPublisher.ensure`
 creates: from an instance with no admin to a project with its
-environments, folders and machine identities (F-54 D3), recorded under
-the destination's ``credentials:`` node in its instance's manifest
-(F-177 D13, D15).
+environments, folders and machine identities, recorded under
+the destination's ``credentials:`` node in its instance's manifest.
 """
 
 from __future__ import annotations
@@ -129,10 +128,10 @@ def check_config(config: Mapping[str, Any]) -> None:
     ``values:`` is retired. Raises :class:`ValueError`."""
     if "values" in config:
         raise ValueError(
-            "`values:` is retired: km keeps no target values file (F-177 D13); the "
+            "`values:` is retired: km keeps no target values file; the "
             "infisical destination records what it creates under one `credentials:` "
             "node of its instance's manifest, for example "
-            "`credentials: manifests/infisical/local.yaml#/secrets` (F-177 D15)"
+            "`credentials: manifests/infisical/local.yaml#/secrets`"
         )
 
 
@@ -158,7 +157,7 @@ class InfisicalPublisher(Publisher):
       credentials node has no project id yet.
     - ``credentials``: required. The node of the instance's manifest that
       holds what km creates on the instance and km's own credentials for
-      it (F-177 D13, D15), for example
+      it, for example
       ``manifests/infisical/local.yaml#/secrets``. It is one plain
       pointer string, not a ``$ref``, because km writes there; it is
       parsed like a ``$ref`` (:func:`km.refs.parse_ref`) and resolves
@@ -202,7 +201,7 @@ class InfisicalPublisher(Publisher):
             raise ValueError(
                 f"infisical publisher: {', '.join(moved)} moved out of config.yaml; "
                 "km reads `project_id` and `token` under the destination's "
-                "`credentials:` node (F-177 D15)"
+                "`credentials:` node"
             )
         known = {"host", "admin_email", "org_name", "project_name", "credentials"}
         unknown = sorted(set(config) - known)
@@ -217,7 +216,7 @@ class InfisicalPublisher(Publisher):
             raise ValueError(
                 "infisical publisher: config.credentials is required: the node of the "
                 "instance's manifest that km records the instance's credentials under, "
-                "for example `manifests/infisical/local.yaml#/secrets` (F-177 D15)"
+                "for example `manifests/infisical/local.yaml#/secrets`"
             )
         self._host: str = config["host"]
         self._admin_email: str | None = config.get("admin_email")
@@ -294,8 +293,8 @@ class InfisicalPublisher(Publisher):
 
     def destination_problems(self) -> list[str]:
         """A ``$ref``, or a plain key that km reads as another type, at or
-        above a key the publisher writes under the credentials node (F-177
-        D3): km would refuse to write it."""
+        above a key the publisher writes under the credentials node:
+        km would refuse to write it."""
         out: list[str] = []
         for key in _RECORDED:
             try:
@@ -368,7 +367,7 @@ class InfisicalPublisher(Publisher):
         sees what the first recorded.
 
         Raises :class:`RuntimeError` when the instance already has an
-        admin but km holds no credential for it (F-54 D3), and when the
+        admin but km holds no credential for it, and when the
         instance has no admin but the node holds credentials (they belong
         to an earlier instance), and, a dry run too, for a ``$ref`` where
         the publisher writes (:meth:`check_writable`).

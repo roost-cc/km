@@ -1,6 +1,6 @@
 """`km mfa` implementation.
 
-Reads ``mfa`` from the effective login (F-56 D2) of
+Reads ``mfa`` from the effective login of
 ``<project>/<directories.manifests>/<slug>.yaml``, computes the current
 TOTP in-process, writes only the code to stdout and copies it to the
 clipboard. Status lines go to stderr. The secret is never printed or put

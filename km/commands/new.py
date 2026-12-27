@@ -1,4 +1,4 @@
-"""km new — write one manifest from a template of km (F-180 D4)."""
+"""km new — write one manifest from a template of km."""
 
 from __future__ import annotations
 

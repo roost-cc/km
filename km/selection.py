@@ -1,4 +1,4 @@
-"""What `km publish --only <slug>[:<name>]` selects (F-54 Decision S2).
+"""What `km publish --only <slug>[:<name>]` selects.
 
 A selector is ``<slug>`` (every secret of that manifest) or
 ``<slug>:<name>``, where ``<name>`` is a rotation group of the manifest

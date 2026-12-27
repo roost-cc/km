@@ -1,7 +1,7 @@
 """Integration test: rotate → publish round-trip against the dev Infisical.
 
-S-432: rebuilds the historical bootstrap chain against the post-S-362
-unified rotation model. The chain under test is:
+Rebuilds the historical bootstrap chain against the unified rotation
+model. The chain under test is:
 
     1. `km rotate` (batch) — every minted producer (uuid, base64_32,
        passphrase, ed25519) writes fresh values into each manifest's
@@ -20,7 +20,7 @@ The Infisical project id and machine-identity token vary per
 developer, so they're sourced from environment variables rather
 than hard-coded, and written under the infisical destination's
 ``credentials:`` node, ``credentials.yaml#/infisical`` in the test
-project (F-177 D13, D15). The token is recorded as both identities'
+project. The token is recorded as both identities'
 token, so ensure touches nothing at instance level:
 
 - ``INFISICAL_TEST_PROJECT_ID`` — workspace id of a throwaway test
@@ -45,6 +45,7 @@ from pathlib import Path
 
 import pytest
 from _mappings import write_mapping
+from _run_folder import run_folder
 
 from km import refs
 from km.commands import _publish, _rotate
@@ -57,6 +58,9 @@ INFISICAL_ENVIRONMENT = "dev"
 
 if not INFISICAL_HOST:
     pytest.skip("INFISICAL_HOST not set", allow_module_level=True)
+
+# The folder of this run; the teardown deletes everything under it.
+TEST_PATH = run_folder("km-bootstrap-test")
 
 
 CONFIG_TEMPLATE = """schema: 2
@@ -100,7 +104,7 @@ _MANIFESTS: list[tuple[str, str, list[str], str | None]] = [
 def _manifest_body(group: str, producer: str, names: list[str], fmt: str | None) -> str:
     secrets_block = "\n".join(f"  {n}: null" for n in names)
     secret_entries = "\n".join(f"        - name: {n}" + (f"\n          format: {fmt}" if fmt else "") for n in names)
-    return f"""service: s432-bootstrap-{group}
+    return f"""service: km-bootstrap-test-{group}
 secrets:
 {secrets_block}
 rotation:
@@ -118,7 +122,7 @@ rotation:
 def _all_addresses() -> list[str]:
     out: list[str] = []
     for _fname, _producer, names, _fmt in _MANIFESTS:
-        out.extend(f"/s432-bootstrap/{n}" for n in names)
+        out.extend(f"{TEST_PATH}/{n}" for n in names)
     return out
 
 
@@ -139,39 +143,14 @@ def client() -> InfisicalClient:
     c.close()
 
 
-def _list_or_empty(client: InfisicalClient, path: str) -> list:
-    """Listing a non-existent folder returns 404 — treat that as empty
-    rather than an error, since a fresh test run starts from no folder."""
-    try:
-        return client.list(path, recursive=True)
-    except RuntimeError as e:
-        if "SecretPathNotFound" in str(e) or "404" in str(e):
-            return []
-        raise
-
-
 @pytest.fixture(autouse=True)
 def _cleanup(client: InfisicalClient):
-    """Best-effort delete every secret the test wrote, after the test runs."""
+    """Delete the run's folder with all it holds, after the test runs."""
     yield
-    leftover = _list_or_empty(client, "/s432-bootstrap")
-    for s in leftover:
-        try:
-            client.delete(s.name, s.path)
-        except Exception:
-            pass
+    client.delete_folder(TEST_PATH)
 
 
 def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> None:
-    # --- pre-flight: refuse to run against a non-empty target folder ---
-    existing = _list_or_empty(client, "/s432-bootstrap")
-    if existing:
-        pytest.fail(
-            f"Refusing to run bootstrap test: /s432-bootstrap is not empty "
-            f"({len(existing)} secret(s) present) in project "
-            f"{client.project_id}. Clean the folder before re-running."
-        )
-
     # --- project layout: config.yaml + manifests/ in tmp_path ---
     proj = tmp_path / "proj"
     (proj / "manifests").mkdir(parents=True)
@@ -190,7 +169,7 @@ def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> Non
         (proj / "manifests" / fname).write_text(
             _manifest_body(group=Path(fname).stem, producer=producer, names=names, fmt=fmt)
         )
-        section = {"dev": {n: f"/s432-bootstrap/{n}" for n in names}}
+        section = {"dev": {n: f"{TEST_PATH}/{n}" for n in names}}
         write_mapping(proj, Path(fname).stem, {"infisical": section})
 
     monkeypatch.chdir(proj)
@@ -227,7 +206,7 @@ def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> Non
     # --- step 3: verify ---
     runtime = {
         f"{s.path.rstrip('/')}/{s.name}" if s.path != "/" else f"/{s.name}": s.value
-        for s in client.list("/s432-bootstrap", recursive=True)
+        for s in client.list(TEST_PATH, recursive=True)
     }
     for address in _all_addresses():
         assert address in runtime, f"missing {address} in store after publish"

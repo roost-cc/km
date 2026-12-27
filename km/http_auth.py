@@ -1,4 +1,4 @@
-"""The one check on a token before km puts it in an HTTP header (F-176).
+"""The one check on a token before km puts it in an HTTP header.
 
 An HTTP library refuses a header value that holds a character other than
 visible ASCII, such as the trailing newline of a hand-edited ``token: |``

@@ -1,5 +1,4 @@
-"""Unit tests for km.producers.cloudflare (F-178 D6 to D8, F-207 D1 to
-D3), with Cloudflare's API stubbed by pytest-httpx."""
+"""Unit tests for km.producers.cloudflare, with Cloudflare's API stubbed by pytest-httpx."""
 
 from __future__ import annotations
 
@@ -35,7 +34,7 @@ TOKENS = (ADMIN, OLD, NEW)
 BASE = "https://api.cloudflare.com/client/v4/accounts/acc"
 CONFIG = {"account_id": "acc", "api_token": ADMIN}
 
-# The paraph.cc Worker token's declaration (F-207 A3), and the body that
+# The paraph.cc Worker token's declaration, and the body that
 # PERMISSION_GROUPS builds from it.
 WORKERS = {
     "name": "paraph workers",
@@ -229,7 +228,7 @@ def test_progress_lines_name_the_calls_and_the_token_ids(
     )
 
 
-# --- a current token that verify does not accept (F-207 A4) ---
+# --- a current token that verify does not accept ---
 
 
 @pytest.mark.parametrize("revoke_old", [False, True])
@@ -513,7 +512,7 @@ def test_a_bad_configuration_fails_the_construction(config: dict, message: str) 
     assert ADMIN not in str(ei.value)
 
 
-# ---------- the token declaration (F-207 D1) ----------
+# ---------- the token declaration ----------
 
 
 def test_a_declaration_parses_to_its_dataclasses() -> None:
@@ -640,7 +639,7 @@ def test_each_declaration_problem_names_its_key_path(token, problems: list[str])
 def test_group_problems_reports_every_refusal_of_produce_and_check(
     httpx_mock: HTTPXMock, secrets: list, token: object, problems: list[str], run: str
 ) -> None:
-    """F-207 A8: `km validate --schema-only` reports, through
+    """`km validate --schema-only` reports, through
     `group_problems`, every group that `produce` and `check` refuse before
     any call, and no other group."""
     group: dict = {"producer": "cloudflare", "secrets": secrets}
@@ -657,7 +656,7 @@ def test_group_problems_reports_every_refusal_of_produce_and_check(
     assert httpx_mock.get_requests() == []
 
 
-# --- token_body (F-207 D2) ---
+# --- token_body ---
 
 ACCOUNT_SCOPE = "com.cloudflare.api.account"
 ZONE_SCOPE = "com.cloudflare.api.account.zone"
@@ -855,7 +854,7 @@ def test_token_body_failed_call_names_it(httpx_mock: HTTPXMock) -> None:
     )
 
 
-# --- check (F-207 D4) ---
+# --- check ---
 
 # A declaration with two zones, and the token Cloudflare holds for it:
 # its policies, permission groups and zones in another order, with the

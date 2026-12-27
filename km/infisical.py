@@ -1,8 +1,8 @@
 """Infisical HTTP client.
 
-Port of `src/adapters/infisical.js` — matches the post-S-305 public surface
-(no tag methods). Uses `httpx.Client` for synchronous connection-pooled
-HTTP — the CLI is linear so there's no throughput gain from asyncio.
+The client has no tag methods. Uses `httpx.Client` for synchronous
+connection-pooled HTTP — the CLI is linear so there's no throughput gain
+from asyncio.
 """
 
 from __future__ import annotations

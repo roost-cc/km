@@ -1,4 +1,4 @@
-"""Unit tests for km/cloudflare.py, the shared Cloudflare API client (F-178 D9)."""
+"""Unit tests for km/cloudflare.py, the shared Cloudflare API client."""
 
 from __future__ import annotations
 

@@ -12,14 +12,14 @@ are responsible for demarshalling what they need (host, paths, etc.)
 into typed instance state. What a publisher creates on a system and
 its own credentials for it (km's token for the instance, a project id)
 are not configuration: they are credentials in that instance's manifest,
-which the destination's configuration names (F-177 D13, D15).
+which the destination's configuration names.
 
 The contract, in the order ``km publish`` drives it per destination:
 
 - :meth:`Publisher.ensure`   — create the destination's structure if
   missing (folders, roles, output dirs); idempotent; default no-op.
 - :meth:`Publisher.publish`  — write the selected secret values out,
-  unconditionally (F-54 Decision S1: no compare-before-write).
+  unconditionally (no compare-before-write).
 - :meth:`Publisher.apply`    — restart or reload what reads the
   destination; default no-op. Called only when publish wrote something
   to the destination for that env.
@@ -35,7 +35,7 @@ and, for the other commands:
 
 A destination's mapping file (``mapping:``, for example
 ``mappings/<name>.yaml``) maps each manifest's slug to its section for
-the publisher (F-181 D3). Each section's shape is opaque to km — the
+the publisher. Each section's shape is opaque to km — the
 publisher interprets it. Most publishers use an env-keyed mapping
 (``dev:``, ``prod:``, …); ``template_file`` uses a list of per-spec
 entries instead. The base class's
@@ -105,7 +105,7 @@ class EnsureResult:
 class ManifestRef:
     """Per-manifest payload handed to :meth:`Publisher.collect`.
 
-    ``slug`` names the manifest (F-177 D14). ``section`` is opaque to
+    ``slug`` names the manifest. ``section`` is opaque to
     km — typically a Mapping for env-keyed publishers (infisical,
     postgresql) and a list for template_file.
     """
@@ -127,7 +127,7 @@ class Publisher(ABC):
     project-relative ``directories.templates`` path resolved to an
     absolute :class:`Path`. A publisher that renders templates
     (``template_file``) anchors relative template paths there; where it
-    writes is its destination's configuration (F-56 D4), never the
+    writes is its destination's configuration, never the
     project.
 
     The loader also sets :attr:`target_name`, the name of the target the
@@ -175,7 +175,7 @@ class Publisher(ABC):
 
         Returns a list of human-readable error strings; empty list means
         the section is well-formed. A message carries no location: km
-        puts the file and the section in front of each one (F-181 D4).
+        puts the file and the section in front of each one.
         """
 
     @abstractmethod
@@ -224,7 +224,7 @@ class Publisher(ABC):
     def destination_problems(self) -> list[str]:
         """Errors in the destination's configuration that only the
         project's files show, for ``km validate``: for example a ``$ref``
-        where the publisher writes (F-177 D3). Default: none."""
+        where the publisher writes. Default: none."""
         return []
 
     def apply(self, *, env: str, dry_run: bool) -> None:
@@ -264,8 +264,8 @@ class Publisher(ABC):
         Default: no-op. Publishers that own a mutable per-key store
         (Infisical) override; whole-file publishers (template_file)
         inherit the no-op since "removing one var" isn't a meaningful
-        operation for a re-rendered file. Nothing calls it today (F-54
-        Decision Q2); it stays for a later prune verb.
+        operation for a re-rendered file. Nothing calls it today;
+        it stays for a later prune verb.
         """
         return PublishResult(written=0, skipped=0, failed=0)
 

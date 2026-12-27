@@ -57,7 +57,7 @@ def test_write_secrets_updates_values_and_last_rotated(tmp_path: Path) -> None:
 
 
 def test_write_secrets_writes_a_multiline_value_as_a_literal_block(tmp_path: Path) -> None:
-    """S-961: a value with a newline is a `|` block; load_manifest reads it back exactly."""
+    """A value with a newline is a `|` block; load_manifest reads it back exactly."""
     manifest = tmp_path / "acme.yaml"
     manifest.write_text(SAMPLE_MANIFEST)
     label = "PRIVATE KEY"  # a PEM label inline in the text trips the gitleaks hook
@@ -92,7 +92,7 @@ _NOT_BLOCKABLE = {
 
 @pytest.mark.parametrize("value", list(_NOT_BLOCKABLE.values()), ids=list(_NOT_BLOCKABLE))
 def test_write_secrets_round_trips_a_multiline_value_a_literal_block_cannot_carry(tmp_path: Path, value: str) -> None:
-    """S-961, R1-1: such a value stays escaped, and load_manifest reads it back exactly."""
+    """Such a value stays escaped, and load_manifest reads it back exactly."""
     manifest = tmp_path / "acme.yaml"
     manifest.write_text(SAMPLE_MANIFEST)
 
@@ -134,7 +134,7 @@ _LAYOUTS = {
 
 @pytest.mark.parametrize("layout", list(_LAYOUTS.values()), ids=list(_LAYOUTS))
 def test_write_secrets_keeps_each_value_exact_in_each_layout(tmp_path: Path, layout: tuple[str, bool, bool]) -> None:
-    """S-961, R1-2, R2-1: over each earlier style and the lines after it, twice in a
+    """Over each earlier style and the lines after it, twice in a
     row, a value reads back exactly and a comment after it stays. A value with a
     newline is a literal block where the lines after it leave it unchanged; any
     other is double-quoted, not in the style of the value it replaces."""
@@ -157,7 +157,7 @@ def test_write_secrets_keeps_each_value_exact_in_each_layout(tmp_path: Path, lay
 
 @pytest.mark.parametrize("value", ["a\nb\n", "yes\n"])
 def test_write_secrets_writes_a_literal_block_in_a_flow_mapping(tmp_path: Path, value: str) -> None:
-    """S-961, R1-2: YAML has no block scalar inside `{…}`, so the write makes the mapping a block one."""
+    """YAML has no block scalar inside `{…}`, so the write makes the mapping a block one."""
     manifest = tmp_path / "acme.yaml"
     manifest.write_text(
         re.sub(
@@ -282,7 +282,7 @@ def test_write_secrets_rejects_unknown_group(tmp_path: Path) -> None:
         write_secrets(Loader(manifest.parent), manifest, "nope", {"api_key": "NEW"})
 
 
-# ---------- login: and notes: (F-56 D2) ----------
+# ---------- login: and notes: ----------
 
 
 def _manifests(tmp_path: Path, **files: str) -> Path:
@@ -301,7 +301,7 @@ def test_load_manifest_takes_no_accounts_dir(tmp_path: Path) -> None:
 
 
 def test_load_manifest_leaves_out_the_skipped_nodes_before_it_resolves(tmp_path: Path) -> None:
-    """F-180 D7: `km validate` leaves out a `$ref` km cannot read; without
+    """`km validate` leaves out a `$ref` km cannot read; without
     the skip, the same manifest fails."""
     d = _manifests(
         tmp_path,
@@ -330,7 +330,7 @@ def test_load_manifest_leaves_login_and_notes_unexpanded(tmp_path: Path, monkeyp
 def test_load_manifest_expands_its_own_values_and_not_those_read_through_a_ref(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """F-177 D8: the manifest's own values outside `secrets:`, `login:` and
+    """The manifest's own values outside `secrets:`, `login:` and
     `notes:` are expanded as before; a value read through a `$ref` is
     as written, wherever the `$ref` is."""
     monkeypatch.setenv("FOO", "expanded")
@@ -369,14 +369,14 @@ def test_load_manifest_expands_its_own_values_and_not_those_read_through_a_ref(
 def test_load_manifest_refuses_a_publishers_key_naming_its_mapping_files(
     tmp_path: Path, block: str, files: str
 ) -> None:
-    """F-181 D6: where a manifest's secrets go is in mapping files."""
+    """Where a manifest's secrets go is in mapping files."""
     d = _manifests(tmp_path, x="service: x\nsecrets: {k: v}\n" + block)
     with pytest.raises(ValueError) as e:
         load_manifest(Loader(tmp_path), d / "x.yaml")
     assert str(e.value) == (
         f"`publishers:` is no longer read from a manifest: move each section to {files} "
         "under the manifest's slug, and name that file with `mapping:` on the target's "
-        "destination (F-181 D3)"
+        "destination"
     )
 
 
@@ -444,7 +444,7 @@ def test_login_any_subset(tmp_path: Path, login: str) -> None:
 
 
 def test_password_comes_only_from_the_block(tmp_path: Path) -> None:
-    # F-177 D9: `secrets.password` is not the login's password.
+    # `secrets.password` is not the login's password.
     file = _manifest_file(tmp_path, "login: {url: u, id: me}\nsecrets:\n  password: pw\n")
     assert login_errors(file) == []
     assert effective_login(file) == {"url": "u", "id": "me"}
@@ -472,7 +472,7 @@ def test_each_value_may_be_a_ref(tmp_path: Path) -> None:
 
 def test_a_login_ref_reads_the_named_login_and_its_refs(tmp_path: Path) -> None:
     # `login: {$ref: …}` replaces `login.from`. A `$ref` inside the named
-    # login resolves against its own file (F-177 D4), so the password is
+    # login resolves against its own file, so the password is
     # the named manifest's.
     file = _manifest_file(
         tmp_path,

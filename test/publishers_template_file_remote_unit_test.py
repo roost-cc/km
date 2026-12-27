@@ -1,5 +1,5 @@
 """Unit tests for TemplateFilePublisher's destinations: `root`, `transport`, `apply` and readback
-through the transport (F-54 D5, S-953; F-56 D4, S-963). The transport is
+through the transport. The transport is
 `test/fixtures/fake-transport.sh`, which logs each command and runs it locally, so the "remote"
 is a directory under tmp_path."""
 

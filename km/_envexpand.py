@@ -9,8 +9,7 @@ untouched — useful when reading manifests, where the ``secrets:``
 block holds operator-chosen values that must not be reinterpreted.
 
 A ``$ref`` (:func:`km.refs.is_ref`) is left as written: km follows it
-after the expansion, and a value read through it is never expanded
-(F-177 D8).
+after the expansion, and a value read through it is never expanded.
 """
 
 from __future__ import annotations

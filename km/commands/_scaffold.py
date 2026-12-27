@@ -1,4 +1,4 @@
-"""`km init` and `km new` implementation (F-180 D4).
+"""`km init` and `km new` implementation.
 
 Both write a file from a template inside km: ``km/templates/<schema>/``
 holds one set per schema number. A template is a ``string.Template``, the
@@ -9,7 +9,7 @@ ignores every ``config.yaml``, so that no project's config is committed here.
 
 ``km init`` also makes the new project a git repo on branch ``main``, with
 git-crypt set up to encrypt ``config.yaml`` and the manifests, and makes the
-first commit (S-2173). It is the only code here that runs ``git``,
+first commit. It is the only code here that runs ``git``,
 ``git-crypt`` or GPG, each through :func:`_run`.
 """
 
@@ -196,8 +196,8 @@ class _Made:
 
     This does not defend against a process that moves km's paths while km
     records or removes them, or that adds to a tree of km's: Linux has no
-    call that removes a path only if it is still a given inode. The
-    operator accepted that limit (S-2173, settles R2-2 and R2-3)."""
+    call that removes a path only if it is still a given inode. km
+    accepts that limit."""
 
     def __init__(self, top: Path) -> None:
         self.top = top
@@ -549,7 +549,7 @@ def _commit_id(out: bytes) -> str:
 
 
 def init(args: argparse.Namespace) -> int:
-    """``km init`` (F-230 D4). If ``args.dir`` holds :data:`refs.MARKER`,
+    """``km init``. If ``args.dir`` holds :data:`refs.MARKER`,
     do nothing. Else, if it has ``config.yaml``, mark it (:func:`_mark`).
     Else write a new project in ``args.dir``, a missing or empty directory:
     every directory that ``config.yaml`` names, with a ``.gitkeep`` in it,
@@ -730,10 +730,10 @@ def _undo(made: _Made, err: BaseException, failed: str, root: Path) -> int | Non
     (:meth:`_Made.undo`) and report one line. A :class:`FileExistsError`
     means that another run, or the user, wrote in ``root`` after km's
     checks: km reports what ``root`` holds now, and if it is a project,
-    says so and exits 0 (F-230 D4, state 1). ``failed`` begins the message
-    for another :class:`OSError` or a :class:`_StepError`. Returns the exit
-    status, or None for another error, such as an interrupt, which the
-    caller raises again."""
+    says so and exits 0, as for a marked directory. ``failed`` begins the
+    message for another :class:`OSError` or a :class:`_StepError`. Returns
+    the exit status, or None for another error, such as an interrupt,
+    which the caller raises again."""
     left = made.undo()
     if isinstance(err, FileExistsError) and refs.is_project(root):
         # What km could not remove is in the project that the other writer made.
@@ -779,8 +779,8 @@ def _head(root: Path, env: dict[str, str]) -> str:
 
 
 def _not_top(root: Path, env: dict[str, str]) -> str:
-    """Why ``root`` is not the top of a git repo, or "" when it is
-    (Decisions A4, A8.1). Only a clean answer counts (Decision R1-2):
+    """Why ``root`` is not the top of a git repo, or "" when it is.
+    Only a clean answer counts:
     ``git rev-parse --is-inside-work-tree`` prints ``true`` or ``false``,
     or fails with git's own "not a git repository" error, which
     ``LC_ALL=C`` keeps in English. With ``true``, git's top of the work
@@ -838,7 +838,7 @@ def _index_marker(root: Path, env: dict[str, str], blob: str) -> _StepError | No
 
 def _mark(root: Path) -> int:
     """Mark the existing project ``root``, which has ``config.yaml`` and no
-    :data:`refs.MARKER` (F-230 D4, state 2). km does not read
+    :data:`refs.MARKER`. km does not read
     ``config.yaml``.
 
     If ``root`` is the top of a git repo (:func:`_not_top`), km refuses
@@ -855,9 +855,9 @@ def _mark(root: Path) -> int:
     commit, it keeps the marker and says how to check.
 
     If ``root`` is not the top of a git repo, or ``git`` is not on the
-    PATH, km writes the marker and makes no commit (Decision A4). If git
+    PATH, km writes the marker and makes no commit. If git
     fails to say whether ``root`` is the top of a repo, km writes nothing
-    and exits non-zero (Decision R1-2)."""
+    and exits non-zero."""
     marker = root / refs.MARKER
     env: dict[str, str] = {}
     if shutil.which("git") is None:

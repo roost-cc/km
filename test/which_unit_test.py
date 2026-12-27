@@ -1,4 +1,4 @@
-"""`km which`: print the directory of the project that km uses (F-230 D9)."""
+"""`km which`: print the directory of the project that km uses."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def test_cwd_inside_the_project(tmp_path, monkeypatch, capsys):
 
 
 def test_cwd_beside_the_project_prints_the_real_path_and_asks_nothing(tmp_path, monkeypatch, capsys):
-    """A subdirectory listing finds the project, and `km which` still asks no confirmation (D7)."""
+    """A subdirectory listing finds the project, and `km which` still asks no confirmation."""
     real = _project(tmp_path / "real", "p")
     (tmp_path / "link").symlink_to(tmp_path / "real")
     (tmp_path / "link" / "beside").mkdir()
@@ -75,7 +75,7 @@ def test_a_relative_dir_prints_an_absolute_path(tmp_path, monkeypatch, capsys):
 
 @pytest.mark.parametrize("config", ["{t}/link/loop", "link/loop", "m/../m/loop", "{t}/m/loop"])
 def test_config_symlink_loop_prints_the_real_directory(tmp_path, monkeypatch, capsys, config):
-    """A `--config` that loops: `km which` still prints the real path of its directory (R1-9)."""
+    """A `--config` that loops: `km which` still prints the real path of its directory."""
     proj = _project(tmp_path, "m", config=None)
     (proj / "loop").symlink_to(proj / "loop")
     (tmp_path / "link").symlink_to(proj)
@@ -120,7 +120,7 @@ def test_two_projects_at_one_level_give_the_message_of_any_command(tmp_path, mon
 
 
 def test_a_name_that_is_not_utf8_prints_its_bytes(tmp_path, capsysbinary):
-    """A directory name that is not UTF-8: `km which` prints its bytes and exits 0 (R1-10)."""
+    """A directory name that is not UTF-8: `km which` prints its bytes and exits 0."""
     proj = _project(tmp_path, os.fsdecode(b"caf\xe9"))
     assert main(["-C", str(proj), "which"]) == 0
     out, err = capsysbinary.readouterr()

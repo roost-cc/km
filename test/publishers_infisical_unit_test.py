@@ -83,7 +83,10 @@ def test_constructor_requires_host_and_credentials() -> None:
     with pytest.raises(ValueError, match="host"):
         InfisicalPublisher({"credentials": CREDENTIALS})
     for credentials in (None, "", ["a"]):
-        with pytest.raises(ValueError, match=r"config\.credentials is required.*F-177 D15"):
+        with pytest.raises(
+            ValueError,
+            match=r"config\.credentials is required.*for example `manifests/infisical/local\.yaml#/secrets`$",
+        ):
             InfisicalPublisher({"host": "h", "credentials": credentials})
     with pytest.raises(ValueError, match="credentials"):
         InfisicalPublisher({"host": "h"})
@@ -91,7 +94,7 @@ def test_constructor_requires_host_and_credentials() -> None:
 
 def test_constructor_rejects_token_and_workspace_in_config() -> None:
     """km's token and project id are credentials in a manifest, not configuration."""
-    with pytest.raises(ValueError, match="`credentials:` node"):
+    with pytest.raises(ValueError, match="`credentials:` node$"):
         InfisicalPublisher({**_BASE_CONFIG, "token": "t"})
     with pytest.raises(ValueError, match="workspace_id"):
         InfisicalPublisher({**_BASE_CONFIG, "workspace_id": "ws"})
@@ -101,7 +104,8 @@ def test_values_is_retired_at_load() -> None:
     check_config(_BASE_CONFIG)
     with pytest.raises(ValueError) as err:
         check_config({**_BASE_CONFIG, "values": {"project_id": "infisical:project"}})
-    assert "`credentials:`" in str(err.value) and "F-177 D13" in str(err.value)
+    assert str(err.value).startswith("`values:` is retired: km keeps no target values file; ")
+    assert str(err.value).endswith("for example `credentials: manifests/infisical/local.yaml#/secrets`")
 
 
 def test_credentials_resolve_against_the_config_file_and_stay_in_the_project(
@@ -168,7 +172,7 @@ def test_validate_silently_ignores_underscore_meta_keys() -> None:
 
 
 def test_validate_reports_a_local_name_that_is_not_in_secrets() -> None:
-    """F-181 S-1785: an entry must name a secret of its manifest; a glob key
+    """An entry must name a secret of its manifest; a glob key
     may match none, and no `secrets` given skips the check."""
     pub = InfisicalPublisher(_BASE_CONFIG)
     section: Mapping = {"dev": {"k": "/a", "gone": "/a", "j*": "/a"}}
@@ -850,7 +854,7 @@ def test_ensure_refuses_a_ref_under_credentials_before_the_instance_changes(tmp_
     ],
 )
 def test_destination_problems_name_a_ref_at_or_above_a_key_under_credentials(tmp_path: Path, written, problems) -> None:
-    """F-177 D3: km writes each key under the node, and a write never
+    """km writes each key under the node, and a write never
     follows a `$ref`."""
     manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
     manifest.parent.mkdir(parents=True)
@@ -873,7 +877,7 @@ def test_destination_problems_name_a_ref_at_or_above_a_key_under_credentials(tmp
     ids=["duplicate-key", "duplicate-secret", "duplicate-merge"],
 )
 def test_destination_problems_name_a_manifest_the_write_cannot_load(tmp_path: Path, text: str) -> None:
-    """F-178: PyYAML loads a duplicate key and the write's ruamel load
+    """PyYAML loads a duplicate key and the write's ruamel load
     refuses it, so the check loads the file as the write does."""
     manifest = tmp_path / "manifests" / "infisical" / "t.yaml"
     manifest.parent.mkdir(parents=True)

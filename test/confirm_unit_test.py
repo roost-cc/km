@@ -1,4 +1,4 @@
-"""The question before a write to a project that the search found, and `-y` (F-230 D7)."""
+"""The question before a write to a project that the search found, and `-y`."""
 
 from __future__ import annotations
 
@@ -219,7 +219,7 @@ def test_rotate_with_yes_goes_on(creds, monkeypatch, capsys):
     ids=["shape", "duplicate", "missing-file", "batch"],
 )
 def test_rotate_checks_from_file_before_the_question(creds, monkeypatch, capsys, argv, named):
-    """S-961 R1-5 (operator decision A): these checks read no file of the project."""
+    """These checks read no file of the project."""
     (creds / refs.CONFIG_FILENAME).write_text("schema: [")  # a config that does not parse
     key = creds.parent / "AuthKey.p8"
     key.write_text("k\n")
@@ -234,7 +234,7 @@ def test_rotate_checks_from_file_before_the_question(creds, monkeypatch, capsys,
 
 
 def test_rotate_asks_before_it_checks_a_from_file_name(creds, monkeypatch, capsys):
-    """S-961 R1-5: the name check needs the manifest, so it comes after the question."""
+    """The name check needs the manifest, so it comes after the question."""
     key = creds.parent / "AuthKey.p8"
     key.write_text("k\n")
     _stdin(monkeypatch, tty=True, line="n\n")

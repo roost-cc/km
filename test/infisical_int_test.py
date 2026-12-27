@@ -4,9 +4,9 @@ INFISICAL_HOST / INFISICAL_TEST_TOKEN / INFISICAL_TEST_PROJECT_ID."""
 from __future__ import annotations
 
 import os
-import time
 
 import pytest
+from _run_folder import run_folder
 
 from km.infisical import InfisicalClient
 
@@ -23,7 +23,7 @@ if not HOST or not os.environ.get("INFISICAL_TEST_TOKEN") or not PROJECT_ID:
     )
 
 
-TEST_PATH = f"/test-s307-{int(time.time())}"
+TEST_PATH = run_folder("test-infisical")
 
 
 @pytest.fixture(scope="module")
@@ -49,16 +49,8 @@ def store(client: InfisicalClient) -> InfisicalClient:
 @pytest.fixture(scope="module", autouse=True)
 def _cleanup(client: InfisicalClient, store: InfisicalClient):
     yield
-    # Best-effort cleanup: list everything at TEST_PATH and below, then delete.
-    try:
-        leftover = store.list(TEST_PATH, recursive=True)
-    except Exception:
-        leftover = []
-    for s in leftover:
-        try:
-            client.delete(s.name, s.path)
-        except Exception:
-            pass
+    # Delete the run's folder with all it holds.
+    client.delete_folder(TEST_PATH)
 
 
 def test_set_and_get(client, store):

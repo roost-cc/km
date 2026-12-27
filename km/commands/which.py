@@ -1,4 +1,4 @@
-"""km which — print the directory of the project that km uses (F-230 D9)."""
+"""km which — print the directory of the project that km uses."""
 
 from __future__ import annotations
 

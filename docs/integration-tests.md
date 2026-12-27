@@ -17,7 +17,7 @@ compose project with its volumes (`docker compose down -v`), pass or
 fail.
 
 `test/ensure_int_test.py` checks that `km publish` takes an Infisical
-from an empty database to complete, with no UI step (F-54 S-958):
+from an empty database to complete, with no UI step:
 
 1. In a fixture project whose target `t` is a rendered client file
    followed by that Infisical, `km publish t dev test --all --execute`
@@ -33,8 +33,8 @@ from an empty database to complete, with no UI step (F-54 S-958):
    byte-identical, and validate is still green.
 
 `test/infisical_rotate_int_test.py` checks that `km infisical
-rotate-encryption-key` and `rotate-auth-secret` rotate both master keys
-(S-853). Its fixture project's target `t` renders the instance's server
+rotate-encryption-key` and `rotate-auth-secret` rotate both master keys.
+Its fixture project's target `t` renders the instance's server
 env file and a client env file, with an `apply:` that restarts the
 instance (`up -d --force-recreate --no-deps --wait infisical`), then
 publishes to that Infisical:
@@ -125,12 +125,13 @@ In the Infisical UI (at `INFISICAL_HOST`):
    tests target `dev` and won't fall back.
 
 > ⚠️ **Never reuse a real project for this.** `bootstrap_int_test.py`
-> writes under `/s432-bootstrap/` and deletes everything it wrote on
-> teardown. The `infisical_int_test.py` and
+> writes under `/km-bootstrap-test-<random>/` and deletes that folder
+> with all it holds on teardown. The `infisical_int_test.py` and
 > `publishers_infisical_int_test.py` round-trips do the same under
-> their own time-stamped paths. Pre-flight checks refuse to run if the
-> target folders are non-empty, but a misconfigured token pointed at a
-> real project is one typo away from data loss.
+> `/test-infisical-<random>/` and `/test-publish-infisical-<random>/`.
+> Each run gets a new random folder, so a teardown deletes only what
+> its own run wrote, but a misconfigured token pointed at a real
+> project is one typo away from data loss.
 
 ---
 
@@ -246,11 +247,11 @@ uv run pytest -m "not integration"
 
 ## Troubleshooting
 
-| Symptom                                                                     | Likely cause                                                                                                   |
-| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `RuntimeError: INFISICAL_TEST_TOKEN is unset`                               | `test/.env` missing or the variable is empty.                                                                  |
-| `httpx.ConnectError` / connection refused                                   | The instance at `INFISICAL_HOST` isn't up, or the URL is wrong. Check it with the `curl` in step 1.            |
-| `RuntimeError: Failed to list secrets: 401`                                 | Token expired or wrong identity. Re-issue.                                                                     |
-| `RuntimeError: Failed to list secrets: 403`                                 | Identity's role doesn't have read/write/delete on secrets. Re-check step 3a — `Developer` or higher is needed. |
-| `pytest.fail: Refusing to run bootstrap test: /s432-bootstrap is not empty` | A previous run died before cleanup. Delete the folder in the Infisical UI (or via `mc rb` equivalent), retry.  |
-| Tests pass locally but a teammate can't run them                            | Each developer needs their own `test/.env` — the file is gitignored and creds are per-developer.               |
+| Symptom                                                             | Likely cause                                                                                                                                            |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RuntimeError: INFISICAL_TEST_TOKEN is unset`                       | `test/.env` missing or the variable is empty.                                                                                                           |
+| `httpx.ConnectError` / connection refused                           | The instance at `INFISICAL_HOST` isn't up, or the URL is wrong. Check it with the `curl` in step 1.                                                     |
+| `RuntimeError: Failed to list secrets: 401`                         | Token expired or wrong identity. Re-issue.                                                                                                              |
+| `RuntimeError: Failed to list secrets: 403`                         | Identity's role doesn't have read/write/delete on secrets. Re-check step 3a — `Developer` or higher is needed.                                          |
+| A folder such as `/km-bootstrap-test-<random>` stays in the project | A run died before its teardown, or its teardown failed with `RuntimeError: Failed to delete folder "<folder>"`. Delete that folder in the Infisical UI. |
+| Tests pass locally but a teammate can't run them                    | Each developer needs their own `test/.env` — the file is gitignored and creds are per-developer.                                                        |

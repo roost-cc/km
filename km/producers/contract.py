@@ -40,7 +40,7 @@ the manifest's full ``secrets:`` block (so a producer like ``twilio``
 can read a sibling Account SID stored as a separate ``static`` group),
 the operational ``revoke_old`` flag, and ``from_files``: the files that
 `km rotate --from-file` names, by secret name, which only the
-``interactive`` producer reads (S-961).
+``interactive`` producer reads.
 
 ``current_secrets`` carries the **entire manifest's** ``secrets:`` block,
 not just the group being rotated. Vendors often split immutable
@@ -73,7 +73,7 @@ class ManifestEntry:
     group_name: str
     manifest_path: Path
     # The entry's ``multiline: true``: the ``interactive`` producer reads
-    # the value as several lines (S-961). Other producers ignore it.
+    # the value as several lines. Other producers ignore it.
     multiline: bool = False
 
 
@@ -118,8 +118,8 @@ def group_secrets(group: Mapping[str, Any]) -> list[tuple[str, Any]]:
 
 
 def group_entries(group: Mapping[str, Any], *, group_name: str, manifest_path: Path) -> list[ManifestEntry]:
-    """The :class:`ManifestEntry` of each secret of :func:`group_secrets`
-    (F-207 D6). ``multiline`` is set only by ``multiline: true``."""
+    """The :class:`ManifestEntry` of each secret of :func:`group_secrets`.
+    ``multiline`` is set only by ``multiline: true``."""
     return [
         ManifestEntry(
             name=name,
@@ -219,7 +219,7 @@ class Producer(ABC):
     @classmethod
     def group_problems(cls, group: Mapping[str, Any]) -> list[str]:
         """The problems of the producer's own keys in rotation group
-        ``group`` (F-207 A8), one line each, naming the key path.
+        ``group``, one line each, naming the key path.
 
         Default: none. `km validate`'s schema gate calls it for each group
         of each listed manifest, before it builds any producer, so it is a
@@ -230,7 +230,7 @@ class Producer(ABC):
 
     def check(self, entries: list[ManifestEntry], ctx: ProduceContext) -> list[str]:
         """The differences between what the vendor holds for ``entries``
-        and what the rotation group declares (F-207 A8), one line each.
+        and what the rotation group declares, one line each.
 
         Default: none, and no call. `km validate`'s publication gate calls
         it for each group of each listed manifest; ``--schema-only`` skips

@@ -311,7 +311,7 @@ def test_extract_anchor_section_missing() -> None:
     assert interactive_producer._extract_anchor_section("### other\n\nbody\n", "missing") is None
 
 
-# --- S-961: multi-line values and --from-file --------------------------------
+# --- multi-line values and --from-file ---------------------------------------
 
 _LABEL = "PRIVATE KEY"  # a PEM label inline in the text trips the gitleaks hook
 _PEM_LINES = [f"-----BEGIN {_LABEL}-----", "abc", f"-----END {_LABEL}-----"]
@@ -338,7 +338,7 @@ def test_multiline_drops_outer_blank_lines_and_cr(tmp_path: Path, monkeypatch) -
 
 
 def test_multiline_keeps_inner_blank_lines(tmp_path: Path, monkeypatch) -> None:
-    """S-961, R2-11: only the outer blank lines go; an inner empty or blank line stays."""
+    """Only the outer blank lines go; an inner empty or blank line stays."""
     monkeypatch.setattr("builtins.input", Answers(["", " a ", "", "  ", "b", "", "."]))
     assert Interactive({}).produce([_ml("key", tmp_path / "a.yaml")], _ctx()) == [
         Secret(name="key", value=" a \n\n  \nb\n")
@@ -382,7 +382,7 @@ def _terminal_output(fd: int, until: bytes | None = None) -> bytes:
     ids=["value", "eof", "empty"],
 )
 def test_multiline_paste_is_not_echoed(monkeypatch, typed: bytes, expected: str) -> None:
-    """S-961, R2-2: through a terminal, the pasted lines never show, and the terminal's
+    """Through a terminal, the pasted lines never show, and the terminal's
     echo comes back after the paste, also when it aborts."""
     master, slave = os.openpty()
     stdin, stdout = open(slave, closefd=False), open(slave, "w", closefd=False)  # noqa: SIM115
@@ -416,7 +416,7 @@ def test_multiline_paste_is_not_echoed(monkeypatch, typed: bytes, expected: str)
 
 
 def test_multiline_puts_the_echo_back_when_interrupted(monkeypatch) -> None:
-    """S-961, R2-2: Ctrl-C in the paste also gives the terminal its echo back."""
+    """Ctrl-C in the paste also gives the terminal its echo back."""
     master, slave = os.openpty()
     monkeypatch.setattr(sys, "stdin", open(slave, closefd=False))  # noqa: SIM115
 
@@ -498,7 +498,7 @@ def test_from_file_empty_aborts(tmp_path: Path, monkeypatch, multiline: bool) ->
 def test_from_file_turns_only_crlf_into_lf(
     tmp_path: Path, monkeypatch, content: bytes, multiline_value: str, single_line_value: str, multiline: bool
 ) -> None:
-    """S-961, R1-3: each `\\r\\n` becomes `\\n`; any other `\\r` is part of the value."""
+    """Each `\\r\\n` becomes `\\n`; any other `\\r` is part of the value."""
     f = tmp_path / "value"
     f.write_bytes(content)
     monkeypatch.setattr("builtins.input", _no_input)
@@ -531,7 +531,7 @@ def _other_file(path: Path) -> None:
 def test_from_file_reads_the_file_as_it_is_after_the_login_menu(
     tmp_path: Path, monkeypatch, replace, expected: str | None
 ) -> None:
-    """S-961, R1-3, R2-7: the file is read after the menu. If the menu replaced it with
+    """The file is read after the menu. If the menu replaced it with
     something that is not a regular file, such as a FIFO with no writer, the group aborts
     at once. No descriptor stays open."""
     f = tmp_path / "AuthKey.p8"

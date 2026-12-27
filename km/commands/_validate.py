@@ -6,22 +6,22 @@ to no target). Three gates, run in order:
 
 1. **Schema**: every listed manifest parses; every ``$ref`` in it
    resolves, none is a mapping key and none is at a secret of a rotation
-   group (F-177 D3, D10); required keys present; producer names resolve
+   group; required keys present; producer names resolve
    via the loader, and each producer's ``group_problems`` finds no problem
-   in its rotation group's own keys (F-207 A8), except in a group that
+   in its rotation group's own keys, except in a group that
    holds a ``$ref`` km cannot read; every destination's publisher loads; in each
    destination's mapping file every slug names a manifest, and the
    publisher's ``validate()`` passes for the section of each manifest the
-   target lists (F-181 D3, D6); a ``$ref`` of a manifest into a file of
+   target lists; a ``$ref`` of a manifest into a file of
    another project that km cannot read is a ``warn:`` line, and the rest
-   of the manifest is checked without that node (F-180 D2, D7); no
+   of the manifest is checked without that node; no
    destination of the target has a
    ``$ref`` where its publisher writes, for example under the infisical
-   destination's ``credentials:`` node (F-177 D3,
-   :meth:`Publisher.destination_problems`). The ``$ref``s of the
+   destination's ``credentials:`` node
+   (:meth:`Publisher.destination_problems`). The ``$ref``s of the
    target's producer entries are checked as a manifest's are: one into a
    file of another project that km cannot read is a ``warn:`` line, and an
-   unset variable is an error (F-178 D10).
+   unset variable is an error.
    When a ``$ref`` of the target in ``config.yaml`` or in the target's
    entries of a mapping file does not resolve, every such ``$ref`` and
    the reason the target failed are reported, and nothing else is
@@ -38,7 +38,7 @@ to no target). Three gates, run in order:
    ``km publish``), and ``store_only`` (the destination holds a secret
    no manifest declares — the mirror of ``missing``).
    The publication gate also calls each rotation group's producer's
-   ``check`` (F-207 A8, D5), which compares what the vendor holds with
+   ``check``, which compares what the vendor holds with
    what the group declares. Its lines go in ``producer_problems``; a
    producer that fails to load or a ``check`` that raises is a reach
    error, and a ``$ref`` km cannot read in its producer entry or in the
@@ -48,8 +48,8 @@ to no target). Three gates, run in order:
    class does not override ``check``.
 
 The system is **valid** iff all three pass; a ``store_only`` row fails
-it like a ``missing`` one, since nothing is created in a store by hand
-(F-54 D6). ``template_file`` has no store-only (the rendered file is the
+it like a ``missing`` one, since nothing is created in a store by hand.
+``template_file`` has no store-only (the rendered file is the
 store). Schema errors short-circuit the file (freshness/publication
 checks skip files that didn't parse); freshness and publication run
 independently.
@@ -144,7 +144,7 @@ class StoreOnlyRow:
 @dataclass
 class ProducerProblemRow:
     """A difference that a producer's ``check`` found between what the
-    vendor holds and what a rotation group declares (F-207 A8, D5)."""
+    vendor holds and what a rotation group declares."""
 
     slug: str  # the manifest's slug
     group_name: str
@@ -197,7 +197,7 @@ class ValidateResult:
 
 
 def _rotated_ref_errors(file: refs.File, loc: str) -> list[str]:
-    """F-177 D3: one error for each secret of a rotation group that has a
+    """One error for each secret of a rotation group that has a
     ``$ref`` at it or on its path, because `km rotate` writes the secret
     and a write never follows a ``$ref``. It reads only
     ``rotation.groups``, each reference in it on its own
@@ -226,7 +226,7 @@ def _rotated_ref_errors(file: refs.File, loc: str) -> list[str]:
 
 
 def _warn_unavailable(problems: list[refs.Problem], loc: str) -> tuple[list[str], list[str]]:
-    """``(skip, errors)`` of a manifest's ``$ref`` problems (F-180 D2, D7):
+    """``(skip, errors)`` of a manifest's ``$ref`` problems:
     a ``$ref`` into a file of another project that km cannot read is a
     ``warn:`` line, and its pointer goes in ``skip``, so the rest of the
     manifest is checked as if that node were absent. Every other problem
@@ -257,8 +257,8 @@ def _unread_groups(skip: Iterable[str]) -> set[str]:
 
 
 def _producer_entry_errors(cfg: LoadedConfig, target: str) -> list[str]:
-    """The errors of the producer entries of ``target`` in ``config.yaml``
-    (F-178 D10). km reads an entry when its producer loads, so it is not
+    """The errors of the producer entries of ``target`` in ``config.yaml``.
+    km reads an entry when its producer loads, so it is not
     part of the target's own read: a ``$ref`` of one into a file of
     another project that km cannot read is a ``warn:`` line, as in a
     manifest (:func:`_warn_unavailable`), and every other ``$ref``
@@ -362,7 +362,7 @@ def _validate_file(
             except Exception as err:  # noqa: BLE001
                 errors.append(f"{loc}: group {gname!r}: producer {producer!r}: {describe_error(err)}")
             else:
-                # The producer's own keys of the group (F-207 A8, D5).
+                # The producer's own keys of the group.
                 if gname not in unread:
                     errors.extend(f"{loc}: group {gname!r}: {e}" for e in cls.group_problems(g))
         max_age = g.get("max_age_days")
@@ -413,8 +413,8 @@ def _validate_file(
 def _validate_mapping(
     ld: LoadedDestination, manifests: Mapping[str, Path], parsed: Mapping[str, dict]
 ) -> tuple[list[str], set[str]]:
-    """Schema-check the entries of a destination's mapping file (F-181 D3,
-    D6). Returns ``(errors, slugs)``: an entry whose slug names no
+    """Schema-check the entries of a destination's mapping file.
+    Returns ``(errors, slugs)``: an entry whose slug names no
     manifest of the project (``manifests``) is an error, so is an entry
     for a manifest of the target with no ``secrets:``, and the publisher's
     :meth:`Publisher.validate` checks the section of each manifest of the
@@ -577,7 +577,7 @@ def _check_producers(
     project: Project,
     cfg: LoadedConfig,
 ) -> tuple[list[ProducerProblemRow], list[str]]:
-    """Call each rotation group's producer's ``check`` (F-207 A8, D5),
+    """Call each rotation group's producer's ``check``,
     with the entries and context `km rotate` gives ``produce``
     (``revoke_old`` false).
 
@@ -591,7 +591,7 @@ def _check_producers(
     to load or a ``check`` that raises is a reach error, as a publisher's
     ``collect()`` is. A :class:`km.refs.RefUnavailable` from loading the
     producer is a ``warn:`` line naming the group, and its check is
-    skipped (F-180 D2, F-178 D10). So is a group that holds a ``$ref``
+    skipped. So is a group that holds a ``$ref``
     km cannot read (:func:`_unread_groups`). ``unchecked`` names each group whose
     check did not run for one of these reasons.
     """
@@ -714,7 +714,7 @@ def _render_human(result: ValidateResult, *, verbose: bool) -> str:
         lines.append("publication  ok")
     lines.append("")
 
-    # producer checks (F-207 A8, D5)
+    # producer checks
     if result.producer_problems or result.producers_unchecked:
         if result.producer_problems:
             lines.append(f"producers    {len(result.producer_problems)} problem(s)")
@@ -814,12 +814,11 @@ def _render_json(result: ValidateResult) -> str:
 
 # Retired directories (``km.config.RETIRED_DIRECTORIES``) that a project
 # may still hold, each with what to do with its contents before deleting
-# it: ``accounts/`` (F-56 D2) and ``targets/`` (F-177 D13).
+# it: ``accounts/`` and ``targets/``.
 _RETIRED_DIRS = {
     "accounts": "move each login into its manifest's `login:` block ({manifests}/<slug>.yaml)",
     "targets": (
-        "move each value under its infisical destination's `credentials:` node "
-        "in a manifest under {manifests}/ (F-177 D15)"
+        "move each value under its infisical destination's `credentials:` node in a manifest under {manifests}/"
     ),
 }
 
@@ -839,11 +838,10 @@ def run(args: argparse.Namespace) -> int:
         # Report every `$ref` of the config that does not resolve, except
         # in other targets: their files may be ones this user cannot read.
         # The target's producer entries are checked as for a target that
-        # loads (F-178 D10): the target does not read them.
+        # loads: the target does not read them.
         others = [*cfg.targets, *cfg.unresolved]
         producers = [e.pointer for e in cfg.producer_entries if e.target == target_name]
-        # A `$ref` the target cannot read is an error here, not a warning
-        # (F-180 D2 addition).
+        # A `$ref` the target cannot read is an error here, not a warning.
         config_errors = [
             p.message
             for p in cfg.loader.file(cfg.path).problems(
@@ -926,7 +924,7 @@ def run(args: argparse.Namespace) -> int:
         # A manifest no target lists (a login-only one) is still read by
         # `km login`, `km mfa`, `km key` and a `$ref` to its `login:`: its `login:`
         # and `notes:` are checked whichever target is validated, and so
-        # is a `publishers:` key (F-181 D6). Only they are read: a `$ref`
+        # is a `publishers:` key. Only they are read: a `$ref`
         # elsewhere in it is for another target.
         for slug, fp in all_files.items():
             if slug not in unlisted:

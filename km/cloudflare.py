@@ -1,4 +1,4 @@
-"""The one Cloudflare API client of km (F-178 D9).
+"""The one Cloudflare API client of km.
 
 The ``cloudflare_worker`` publisher and the ``cloudflare`` producer both
 call Cloudflare's v4 API for one account, with an account-owned API token.

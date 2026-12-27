@@ -1,4 +1,4 @@
-"""How km finds its project: `find_project` and the rules of F-230 D3."""
+"""How km finds its project: `find_project` and the rules in the docstring of `km/location.py`."""
 
 from __future__ import annotations
 
@@ -281,7 +281,7 @@ def test_a_config_without_the_marker_is_never_returned(tmp_path, monkeypatch, ca
     assert "no km project found" in _fails(capsys)
 
 
-# --- a value that km cannot use: an option fails, KM_PROJECT_DIR falls through (D3) ---
+# --- a value that km cannot use: an option fails, KM_PROJECT_DIR falls through ---
 
 
 @pytest.mark.parametrize(("option", "name"), [("--config", "--config"), ("-C", "--dir")])
@@ -299,7 +299,7 @@ def test_an_empty_option_exits_2_and_never_searches(tmp_path, monkeypatch, capsy
     assert list((proj / "manifests").iterdir()) == []
 
 
-_UNUSABLE = {"unknown user": "~not_a_user_f230/abc", "name too long": "x" * 300}
+_UNUSABLE = {"unknown user": "~not_a_km_test_user/abc", "name too long": "x" * 300}
 
 
 @pytest.mark.parametrize("value", _UNUSABLE.values(), ids=_UNUSABLE)
@@ -324,7 +324,7 @@ def test_project_dir_km_cannot_use_falls_through_to_the_cwd(tmp_path, monkeypatc
     assert find_project().dir == cwdproj
 
 
-# --- the marked directory is the project that km loads (D1, D2, D9) ---
+# --- the marked directory is the project that km loads ---
 
 
 @pytest.mark.parametrize("target_marked", [False, True], ids=["unmarked target", "marked target"])
@@ -379,7 +379,7 @@ def test_the_search_returns_the_path_whose_marker_it_checked(tmp_path, monkeypat
     assert find_project() == Found(proj, proj / refs.CONFIG_FILENAME, False)
 
 
-# --- the commands that read a login take it from the loaded config's project (D6) ---
+# --- the commands that read a login take it from the loaded config's project ---
 
 
 @pytest.mark.parametrize("command", ["key", "login", "mfa"])
@@ -398,7 +398,7 @@ def test_a_login_command_reads_the_project_that_config_names(tmp_path, monkeypat
     assert str(b / "manifests") in err and str(a) not in err, err
 
 
-# --- the test suite's ceiling (F-230 D8) ---
+# --- the test suite's ceiling ---
 
 
 def test_the_suite_finds_nothing_from_a_temporary_directory(tmp_path, monkeypatch, capsys):

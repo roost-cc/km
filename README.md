@@ -45,12 +45,12 @@ another directory is an error. km takes the first of these rules that applies:
 The search checks the start directory, then each directory above it. A directory
 that holds `.km` is the project, so km finds the project from any directory inside
 it. Else one subdirectory one level down, with no hidden name, that holds `.km` is
-the project: so km finds `$ROOST_DIR/credentials` from any sibling checkout. Two
-such subdirectories are an error that names both; set `$KM_PROJECT_DIR` to choose
-one. The nearest level wins. The search does not move up into a directory listed in
-`$KM_CEILING_DIRECTORIES` (absolute paths separated by `:`, as git reads
-`GIT_CEILING_DIRECTORIES`). If no project is found, km exits 2 and names the start
-directory and the directory where the search stopped.
+the project: so km finds a credentials project that is a sibling of the current
+checkout. Two such subdirectories are an error that names both; set
+`$KM_PROJECT_DIR` to choose one. The nearest level wins. The search does not move
+up into a directory listed in `$KM_CEILING_DIRECTORIES` (absolute paths separated by
+`:`, as git reads `GIT_CEILING_DIRECTORIES`). If no project is found, km exits 2 and
+names the start directory and the directory where the search stopped.
 
 **Confirmation before a write.** If a subdirectory listing found the project, km asks
 before a command writes to it: `km rotate`, `km new`, `km publish --execute`,
@@ -480,10 +480,10 @@ problem and an unset variable of the entry as an error.
 
 A few secrets exist per secret-manager instance and can never be shared
 (an Infisical project id, the token the services read with, km's own
-publishing token). km keeps no separate file for them (F-177 D13): they
+publishing token). km keeps no separate file for them: they
 live in the credentials repo like every other secret, under the node
 that the infisical destination's required `credentials:` names, a
-`<file>#<JSON pointer>` relative to `config.yaml` (F-177 D15). The
+`<file>#<JSON pointer>` relative to `config.yaml`. The
 usual node is the `secrets:` of a manifest of the instance's own, which
 the target lists, so a template renders the values:
 
@@ -524,7 +524,7 @@ listed before the infisical one (the rendered client file comes before
 the store it reads from). km writes every key under the node, and a
 write never follows a `$ref`, so `km validate` reports a `$ref`, or a
 plain key that km reads as another type, at or above a key under the
-node (F-177 D3). Each infisical destination names
+node. Each infisical destination names
 its own node, so one target may publish to two instances.
 
 The target values file (`targets/<target>.yaml`) and the infisical
@@ -659,7 +659,7 @@ the manifest. Without `secrets:` it may omit `rotation:` too, and
 
 ### Logins
 
-A login lives in one manifest (F-56 D2). `login:` is a mapping of
+A login lives in one manifest. `login:` is a mapping of
 exactly one of `url` (the well-known login URL, a string) and `command`
 (the program `km login` starts and its arguments, a non-empty list of
 strings), and some of `id` (the username), `password` and `mfa` (a
@@ -790,7 +790,7 @@ directory fails `km validate`, and `directories.accounts` in
 ### Security key
 
 `km key <slug>` makes km a USB security key for one request, then km
-exits (S-1146). It creates a virtual FIDO2 device named `km security
+exits. It creates a virtual FIDO2 device named `km security
 key` through Linux's `/dev/uhid`, so a browser lists it like a plugged-in
 hardware key (in Chrome: "Use a phone, tablet, or security key"). km
 answers that one register or sign-in request with the passkey in the
@@ -885,7 +885,7 @@ need an interactive terminal and Linux.
 
 ### References
 
-A value can name another value with a reference (F-177): a mapping with
+A value can name another value with a reference: a mapping with
 the one key `$ref`. Its value is an RFC 3986 URI reference with an RFC
 6901 JSON Pointer as its fragment.
 
@@ -919,17 +919,17 @@ backup: { $ref: '../shared/codes.yaml#/aws/0' }
 - A reference names a file in the project directory, or (below) a file
   of another project: no scheme other than `file:` and `https:`, no host
   for `file:`, no query for `https:`, and no path outside the project.
-- An absolute `https://` URL names a file of another credentials project
-  (F-180). The URL is a name: km never fetches or clones it. The
+- An absolute `https://` URL names a file of another credentials project.
+  The URL is a name: km never fetches or clones it. The
   `projects:` map of the referring project's `config.yaml` maps a URL
   prefix to a local, unlocked checkout of that project:
 
   ```yaml
   # config.yaml
   projects:
-    https://github.com/roost-cc/credentials/: $ROOST_DIR/credentials
+    https://github.com/example/credentials/: $HOME/credentials
   # manifests/cloudflare-workers.yaml
-  login: { $ref: 'https://github.com/roost-cc/credentials/manifests/cloudflare-user.yaml#/login' }
+  login: { $ref: 'https://github.com/example/credentials/manifests/cloudflare-user.yaml#/login' }
   ```
 
   Each key is an absolute `https://` URL that ends in `/` and has no
@@ -1224,8 +1224,8 @@ target in a valid state? Three gates run in order:
    it declares, for the given envs (default: every env the target
    accepts), and no destination holds a secret no manifest declares.
    The same gate calls each rotation group's producer's `check`, which
-   compares what the vendor holds with what the group declares (F-207
-   A8). Each line it returns is a `producer_problems` row. This gate
+   compares what the vendor holds with what the group declares.
+   Each line it returns is a `producer_problems` row. This gate
    does not build a producer whose `check` is not overridden, so it
    does not read that producer's entry. The schema gate still checks
    every producer entry of the target.
@@ -1328,8 +1328,7 @@ errors loudly (no silent skip — by design).
 device and signs with it, through python-fido2's client. It needs read
 and write access to `/dev/uhid` (see [Security key](#security-key)).
 Without that access it skips, and the skip reason names that section, so
-`uv run pytest` and the pre-push gate still pass (operator decision,
-2026-12-09).
+`uv run pytest` and the pre-push gate still pass.
 
 ## Prerequisites
 

@@ -1,4 +1,4 @@
-"""A km project: a directory that holds the marker ``.km`` (F-230 D1) and
+"""A km project: a directory that holds the marker ``.km`` and
 its ``config.yaml``.
 
 :func:`km.location.find_project` finds the project; each command loads

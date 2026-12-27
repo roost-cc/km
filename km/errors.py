@@ -1,4 +1,4 @@
-"""The one way km turns a caught exception into text (F-176 Design D1).
+"""The one way km turns a caught exception into text.
 
 An exception's own text can quote the input it failed on, and km's
 manifests, target files and secret values are that input: a codec error

@@ -1,6 +1,6 @@
-"""`km init` and `km new` (F-180 D4): a project and manifests from km's templates.
+"""`km init` and `km new`: a project and manifests from km's templates.
 
-The `km init` tests run the real `git`, `git-crypt` and `gpg` (S-2173), each
+The `km init` tests run the real `git`, `git-crypt` and `gpg`, each
 test with its own git configuration and GPG home, and fail without them.
 """
 
@@ -1486,7 +1486,7 @@ def test_init_help_describes_the_new_repo(capsys: pytest.CaptureFixture[str]) ->
     out = " ".join(capsys.readouterr().out.split())
     assert "Missing or empty: write a new credentials project (" in out, out
     assert "in a new git repo with git-crypt, with the first commit" in out, out
-    # The three states (F-230 D4), the refusal, the case with no repo, and `--gpg`.
+    # The three states, the refusal, the case with no repo, and `--gpg`.
     assert "With .km: do nothing." in out, out
     assert "With config.yaml and no .km: write .km and commit only it" in out, out
     assert "staged changes: refuse; no repo there: write .km, no commit" in out, out
@@ -1500,7 +1500,7 @@ def test_init_in_a_named_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert (tmp_path / "creds" / "manifests").is_dir()
 
 
-# --- `.km`: a marked project, marking an existing one, running again (F-230 D4) ---
+# --- `.km`: a marked project, marking an existing one, running again ---
 
 
 def test_init_commits_an_empty_marker(project: Path) -> None:
@@ -1815,7 +1815,7 @@ def test_init_mark_commits_in_no_repo_above_a_path_with_the_path_separator(
     """`DIR` is an untracked subdirectory of a repo whose path holds
     `os.pathsep`, which git's ceiling list cannot hold: `km init` asks git
     for the top of the repo, makes no commit in the outer repo, and says
-    why (Decision A8.1)."""
+    why."""
     outer = tmp_path / f"outer{os.pathsep}colon"
     _git(tmp_path, "init", "--quiet", str(outer))
     _git(outer, "commit", "--quiet", "--allow-empty", "-m", "one")
@@ -1861,7 +1861,7 @@ def test_init_marks_a_project_outside_the_top_of_a_repo(
 ) -> None:
     """No repo, no `git` on the PATH, or a project in a subdirectory of a
     larger repo: `km init` writes `.km`, commits in no repo, says why, and
-    exits 0 (Decision A4)."""
+    exits 0."""
     outer = tmp_path / "outer"
     outer.mkdir()
     if where == "subdirectory":
@@ -1902,7 +1902,7 @@ def test_init_mark_stops_when_git_cannot_say_whether_it_is_a_repo(
     a git repository", a failure of `git rev-parse --local-env-vars` (also
     with that phrase), or output that is not `true` or `false`. `km init`
     exits non-zero with git's text, writes nothing and commits nothing.
-    With the cause gone, a new run commits `.km` (Decision R1-2)."""
+    With the cause gone, a new run commits `.km`."""
     root = _unmarked(tmp_path / "not a git repository")
     before = (_listing(root), _repo_state(root))
     with monkeypatch.context() as m:
@@ -2259,7 +2259,7 @@ def test_new_uses_the_template_set_of_the_project_schema(project: Path, monkeypa
 
 def test_every_template_manifest_passes_validate(project: Path) -> None:
     """A new login keeps `url` and `command` commented out, so it fails
-    `km validate` until the operator gives one of them (S-1835)."""
+    `km validate` until the operator gives one of them."""
     assert main(["new", "login", "x"]) == 0
     assert main(["new", "vendor", "y"]) == 0
     errors = _validate(project, "x")

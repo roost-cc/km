@@ -1,4 +1,4 @@
-"""Integration test: `km infisical rotate-*` rotate both master keys (S-853).
+"""Integration test: `km infisical rotate-*` rotate both master keys.
 
 On a throwaway Infisical (``test/conftest.py`` ``infisical_instance``),
 against a fixture project whose target ``t`` renders the instance's server
@@ -8,7 +8,7 @@ publishes to that Infisical:
 1. ``km publish t --all --execute`` bootstraps the instance.
 2. ``rotate-encryption-key`` without ``--execute`` changes nothing; with it,
    the printed label becomes active, the old one expiring, and the
-   credentials node (manifest ``infisical/t``, F-177 D13) and the rendered
+   credentials node (manifest ``infisical/t``) and the rendered
    server file hold the new key.
 3. ``rotate-auth-secret`` without ``--execute`` changes nothing; with it,
    the credentials node holds a new secret, every recorded token is new and
@@ -97,7 +97,7 @@ rotation:
 """,
 }
 
-# Where each destination puts the manifests' secrets (F-181 D3).
+# Where each destination puts the manifests' secrets.
 MAPPINGS = {
     "template_file.yaml": """infisical/t:
   - template: server.tmpl.env

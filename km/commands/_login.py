@@ -1,7 +1,7 @@
 """`km login` implementation.
 
 Resolves ``<project>/<directories.manifests>/<slug>.yaml``'s effective
-login (F-56 D2) the way ``km mfa`` does, then hands it to the login menu,
+login the way ``km mfa`` does, then hands it to the login menu,
 whose ``k`` runs ``km key``'s exchange for the same slug. No field's value
 is ever printed.
 """

@@ -7,7 +7,7 @@ request from its packets and splits a reply the same way. It answers
 ``INIT`` and ``PING`` itself and gives the caller each ``CBOR`` request and
 each ``CANCEL`` of the request in progress.
 
-Why km frames by hand (operator approval, S-1146, 2026-12-09): CTAPHID
+Why km frames by hand: CTAPHID
 framing is the FIDO standard, and no maintained Python library frames it on
 the device side. ``fido2`` frames only as a client, in private code;
 ``soft-fido2`` is an application with its own passkey files and PIN model and

@@ -6,7 +6,7 @@ much else. This publisher sets each secret at the one node an RFC 9535
 JSONPath query selects, keeping the rest of the file (comments and
 quoting included), and its optional ``apply`` runs once per env after
 the writes so the reader picks them up. It replaced the ``synapse``
-publisher, whose two file names were fixed (F-56 D5).
+publisher, whose two file names were fixed.
 
 Destination configuration (``{env}`` in a path is the env; a path is
 absolute after ``$VAR`` expansion, or ``./``-relative to the config

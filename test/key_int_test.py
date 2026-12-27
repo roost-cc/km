@@ -1,9 +1,8 @@
-"""Integration test for `km key` against a real uhid device (S-1146).
+"""Integration test for `km key` against a real uhid device.
 
 It needs read and write access to `/dev/uhid`, which the udev rule in the
 README's "Security key" section gives. Without that access it skips, so a
-developer who works on another part of km does not need the rule
-(operator decision, 2026-12-09).
+developer who works on another part of km does not need the rule.
 """
 
 from __future__ import annotations

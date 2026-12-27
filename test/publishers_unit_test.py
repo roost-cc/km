@@ -295,7 +295,7 @@ def test_publish_result_carries_counts() -> None:
 
 
 def test_collect_result_holds_entries_only() -> None:
-    """`CollectResult` is a single-field carrier — no `suppressed` after S-432."""
+    """`CollectResult` is a single-field carrier — it has no `suppressed`."""
     r = CollectResult(entries=[])
     assert r.entries == []
     assert not hasattr(r, "suppressed")
@@ -335,7 +335,7 @@ def test_publish_drives_fake_publisher_end_to_end(tmp_path, monkeypatch):
 
 
 def test_publish_runs_with_a_producer_entry_it_cannot_read(tmp_path, monkeypatch):
-    """F-178 D10: km reads a producer entry when its producer loads, so a
+    """km reads a producer entry when its producer loads, so a
     `$ref` into a project km cannot read, or an unset variable, in one
     does not stop `km publish` of its target."""
     monkeypatch.delenv("KM_TEST_UNSET", raising=False)
@@ -679,7 +679,7 @@ def test_publish_dry_run_writes_nothing(tmp_path, monkeypatch):
 
 
 def test_publish_and_validate_read_no_targets_file(tmp_path, monkeypatch, capsys):
-    """km keeps no target values file (F-177 D13): a leftover
+    """km keeps no target values file: a leftover
     `targets/<target>.yaml` is neither read nor laid over a manifest, and
     validate reports the directory as retired, before the manifests."""
     fake = _FakePublisher()
@@ -707,9 +707,13 @@ def test_publish_and_validate_read_no_targets_file(tmp_path, monkeypatch, capsys
     [error] = out["schema"]["errors"]
     assert error["manifest"] == "targets/"
     [message] = error["errors"]
-    assert message.startswith("targets/: the targets directory is retired (km keeps no target")
-    assert "`credentials:` node in a manifest under manifests/" in message
-    assert message.endswith("and delete targets/")
+    assert message == (
+        "targets/: the targets directory is retired (km keeps no target values file and lays "
+        "nothing over a manifest; what km creates on a system is a credential in that instance's "
+        "manifest, and the infisical destination names it with `credentials:`); move each value "
+        "under its infisical destination's `credentials:` node in a manifest under manifests/ "
+        "and delete targets/"
+    )
     assert "PER-TARGET" not in message
     assert (proj / "targets" / "t.yaml").read_text().startswith("g:\n  client_id: PER-TARGET")
 
@@ -813,7 +817,7 @@ def test_publish_ignores_manifests_the_target_does_not_publish(tmp_path, monkeyp
     assert _publish.run(_publish_args(proj, "dev")) == 0
 
 
-# --- km publish --only: selection, minting and apply-only-when-touched (S-959) ---
+# --- km publish --only: selection, minting and apply-only-when-touched ---
 
 TWO_DEST_CONFIG = """environments: [dev, test]
 targets:
@@ -1080,7 +1084,7 @@ def test_validate_store_only_is_red(tmp_path, monkeypatch, capsys):
 
 
 def test_publish_and_validate_name_each_manifest_by_its_slug(tmp_path, monkeypatch, capsys):
-    """F-181 D4: a publisher gets the manifest's slug, so `a/local` and
+    """A publisher gets the manifest's slug, so `a/local` and
     `b/local`, two manifests with one file name, are told apart in what
     the publisher prints and returns. km puts the location in front of
     each `validate` message."""
@@ -1130,7 +1134,7 @@ def test_publish_and_validate_name_each_manifest_by_its_slug(tmp_path, monkeypat
     assert sorted(m["manifest"] for m in missing) == ["a/local", "b/local"]
 
 
-# --- a destination's mapping file says where secrets go (F-181 D3, D6) ---
+# --- a destination's mapping file says where secrets go ---
 
 TWO_TARGETS = """environments: [dev, test]
 targets:
@@ -1188,7 +1192,7 @@ def test_two_targets_that_name_one_mapping_file_each_apply_only_their_own_slugs(
 
 
 def test_a_manifest_with_publishers_is_reported_by_validate_and_refused_by_publish(tmp_path, monkeypatch, capsys):
-    """km reads no `publishers:` in a manifest (F-181 D6): the error names
+    """km reads no `publishers:` in a manifest: the error names
     the mapping file that replaces each section."""
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
@@ -1213,7 +1217,7 @@ def test_a_manifest_with_publishers_is_reported_by_validate_and_refused_by_publi
 
 
 def test_publish_refuses_a_manifest_it_cannot_read(tmp_path, monkeypatch, capsys):
-    """A manifest of mode 000 is a manifest error (F-200 D1): an `error:`
+    """A manifest of mode 000 is a manifest error: an `error:`
     line that names the file, no traceback, no value, and no publisher call."""
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
@@ -1230,7 +1234,7 @@ def test_publish_refuses_a_manifest_it_cannot_read(tmp_path, monkeypatch, capsys
 
 
 def test_publish_refuses_a_manifest_that_is_not_utf8(tmp_path, monkeypatch, capsys):
-    """A manifest km cannot decode is a manifest error (F-200 D1), like
+    """A manifest km cannot decode is a manifest error, like
     one it cannot open: an `error:` line, no traceback, no publisher call."""
     fake = _FakePublisher()
     _patch_destinations(monkeypatch, _publish, fake)
@@ -1246,8 +1250,8 @@ def test_publish_refuses_a_manifest_that_is_not_utf8(tmp_path, monkeypatch, caps
 
 
 def test_validate_reports_a_manifest_it_cannot_read(tmp_path, monkeypatch, capsys):
-    """A manifest of mode 000 is one schema row that names the file
-    (F-200 D1), with no traceback."""
+    """A manifest of mode 000 is one schema row that names the file,
+    with no traceback."""
     _patch_destinations(monkeypatch, _validate, _FakePublisher())
     proj = _make_project(tmp_path)
     path = _write_manifest(proj, "g.yaml", G_MANIFEST, G_SECTIONS)
@@ -1263,7 +1267,7 @@ def test_validate_reports_a_manifest_it_cannot_read(tmp_path, monkeypatch, capsy
 @pytest.mark.parametrize(("value", "kind"), [("{a: CID}", "dict"), ("[CID]", "list"), ("2026-01-02", "date")])
 @pytest.mark.parametrize("execute", [False, True])
 def test_publish_refuses_a_secret_that_is_not_a_scalar(tmp_path, monkeypatch, capsys, execute, value, kind):
-    """A secret that is not a scalar is a manifest error (F-200 D2): km
+    """A secret that is not a scalar is a manifest error: km
     publish names it, writes nothing and calls no publisher, in a dry run
     too."""
     fake = _FakePublisher()
@@ -1295,7 +1299,7 @@ def test_validate_schema_only_skips_publication(tmp_path, monkeypatch, capsys):
     assert payload["schema"]["ok"] is True
 
 
-# --- a target publishes and validates only the manifests it lists (F-56 D3) ---
+# --- a target publishes and validates only the manifests it lists ---
 
 UNLISTED_MANIFEST = """service: u
 secrets:
@@ -1363,7 +1367,7 @@ def test_validate_checks_only_the_listed_manifests(tmp_path, monkeypatch, capsys
 
 
 def test_a_nested_manifest_is_named_by_its_path(tmp_path, monkeypatch, capsys):
-    """F-177 D14: manifests/infisical/local.yaml has the slug
+    """manifests/infisical/local.yaml has the slug
     infisical/local in a target's `manifests:` and in `--only`, and
     validate reports no manifest for sitting in a subdirectory. A file that
     is not yaml is not a manifest."""
@@ -1394,7 +1398,7 @@ def test_a_nested_manifest_is_named_by_its_path(tmp_path, monkeypatch, capsys):
 
 
 def test_validate_fails_while_accounts_dir_exists(tmp_path, monkeypatch, capsys):
-    """F-56 D2: accounts/ is retired; a leftover one fails validate,
+    """accounts/ is retired; a leftover one fails validate,
     reported before the per-manifest checks."""
     _patch_destinations(monkeypatch, _validate, _FakePublisher())
     proj = _make_project(tmp_path)
@@ -1406,7 +1410,10 @@ def test_validate_fails_while_accounts_dir_exists(tmp_path, monkeypatch, capsys)
     assert _validate.run(_validate_args(proj, schema_only=True)) == 1
     errors = json.loads(capsys.readouterr().out)["schema"]["errors"]
     assert errors[0]["manifest"] == "accounts/"
-    assert "accounts directory is retired" in errors[0]["errors"][0]
+    assert errors[0]["errors"] == [
+        "accounts/: the accounts directory is retired (a login is its manifest's `login:` block); "
+        "move each login into its manifest's `login:` block (manifests/<slug>.yaml) and delete accounts/"
+    ]
 
 
 def test_a_target_naming_km_account_fails_to_load_it(tmp_path, capsys):
@@ -1427,7 +1434,7 @@ def test_a_target_naming_km_account_fails_to_load_it(tmp_path, capsys):
     assert any("no publisher 'km_account' found" in e for e in out["publication"]["reach_errors"])
 
 
-# --- a publisher's exception on stderr (S-1753) ---
+# --- a publisher's exception on stderr ---
 
 
 @pytest.mark.parametrize("step", ["ensure", "publish", "apply"])
@@ -1461,7 +1468,7 @@ def test_a_publisher_exception_prints_its_type_and_not_the_secret_it_quotes(tmp_
     assert "POST" not in err
 
 
-# --- a file that does not parse, and an exception's notes (F-176 S-1754) ---
+# --- a file that does not parse, and an exception's notes ---
 
 
 @pytest.mark.parametrize("shape", PYYAML_FAILURES)
@@ -1513,7 +1520,7 @@ def test_publish_prints_the_note_that_names_a_staging_file_km_could_not_remove(t
     ) in err
 
 
-# --- the infisical destination records under its credentials node (F-177 D13, D15) ---
+# --- the infisical destination records under its credentials node ---
 
 INFISICAL_CONFIG = """schema: 2
 environments: [dev]

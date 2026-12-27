@@ -1,4 +1,4 @@
-"""Unit tests for km.refs: the $ref reader and the file writer (F-177 D1–D5, D8)."""
+"""Unit tests for km.refs: the $ref reader and the file writer."""
 
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ def test_a_nul_in_a_reference_path_is_a_ref_error(tmp_path: Path, text: str) -> 
 def test_parse_ref_is_the_only_reference_parser() -> None:
     """No other km module splits a URI reference's fragment or uses the
     JSON Pointer library. (``infisical.py``'s ``urljoin`` builds HTTP URLs.
-    The old ``<slug>:<secret>`` parser goes in S-1773.)"""
+    The retired ``<manifest slug>:<secret>`` reference form has no parser.)"""
     km_dir = Path(refs.__file__).parent
     offenders = [
         str(path.relative_to(km_dir))
@@ -478,7 +478,7 @@ _LEAVES_AS_WRITTEN = {
 
 
 # One row per case: a file with a plain key that PyYAML misreads, and a
-# write or check that reaches it (F-220 D2). km refuses and changes nothing.
+# write or check that reaches it. km refuses and changes nothing.
 _MISREAD_KEYS = {
     "set of the key": ("secrets:\n  on: old\n", lambda f: f.write({"/secrets/on": "V"})),
     "set under the key": ("secrets:\n  on: {x: old}\n", lambda f: f.write({"/secrets/on/x": "V"})),
@@ -678,7 +678,7 @@ def test_write_secrets_names_a_ref_on_its_path(tmp_path: Path) -> None:
     assert path.read_text() == text
 
 
-# --- File.written and File.resolve (S-1771) ---
+# --- File.written and File.resolve ---
 
 
 def test_resolve_keeps_the_callers_change_and_follows_each_ref(tmp_path: Path) -> None:
@@ -795,7 +795,7 @@ def test_check_write_refuses_a_ref_at_the_node_or_on_its_path(tmp_path: Path) ->
             f.check_write(pointer)
 
 
-# --- Another project through `projects:` (F-180 D1, D3, D6) ---
+# --- Another project through `projects:` ---
 
 OTHER = "https://example.test/other/"
 
@@ -1057,7 +1057,7 @@ def test_an_absent_projects_is_an_empty_map(tmp_path: Path) -> None:
     assert Loader.open(tmp_path / "config.yaml").projects == {}
 
 
-# --- A file km cannot read (F-180 D2, D5, D7) ---
+# --- A file km cannot read ---
 
 # A git-crypt file: the header, then bytes that are neither UTF-8 nor YAML.
 CIPHERTEXT = refs.GIT_CRYPT_HEADER + b"\x00\x8f\xff\xfe SECRET-VALUE: [\n"
@@ -1120,7 +1120,7 @@ _FIXES = {
     "unset": "needs undefined env var(s): $KM_TEST_OTHER; set it to the directory of a checkout",
     "no-checkout": "FileNotFoundError",
     "no-config": "FileNotFoundError",
-    # A checkout that holds no `.km` is not a project (F-230 A3).
+    # A checkout that holds no `.km` is not a project.
     "unmarked": "is not a km project: it holds no `.km`; run `km init ",
     "locked": "is git-crypt ciphertext; run `git-crypt unlock` in",
     "locked-config": "is git-crypt ciphertext; run `git-crypt unlock` in",
@@ -1139,7 +1139,7 @@ _FIXES = {
 def test_a_file_of_another_project_km_cannot_read_is_ref_unavailable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """Each D7 case raises RefUnavailable. The message names the
+    """Each case raises RefUnavailable. The message names the
     reference, the URL prefix and the fix, and no value."""
     home = _unreadable(tmp_path, monkeypatch, case)
     with pytest.raises(refs.RefUnavailable) as ei:
@@ -1155,7 +1155,7 @@ def test_a_file_of_another_project_km_cannot_read_is_ref_unavailable(
 
 
 def test_an_unmarked_checkout_names_the_directory_and_km_init(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """F-230 A3: a `projects:` checkout that exists and holds no `.km` is
+    """A `projects:` checkout that exists and holds no `.km` is
     not a project, also when its config file is fine."""
     home = _unreadable(tmp_path, monkeypatch, "unmarked")
     with pytest.raises(refs.RefUnavailable) as ei:
@@ -1260,7 +1260,7 @@ def test_the_readme_references_parse(tmp_path: Path) -> None:
             assert target.is_relative_to(tmp_path)
 
 
-# --- is_project (F-230 D1) ---
+# --- is_project ---
 
 
 @pytest.mark.parametrize(

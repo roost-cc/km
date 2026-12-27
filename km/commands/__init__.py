@@ -8,7 +8,7 @@ from typing import TextIO
 
 
 def add_yes_option(parser: argparse.ArgumentParser) -> None:
-    """``-y/--yes`` of each command that writes to the project (F-230 D7)."""
+    """``-y/--yes`` of each command that writes to the project."""
     parser.add_argument(
         "-y",
         "--yes",

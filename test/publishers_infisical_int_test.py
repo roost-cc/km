@@ -9,11 +9,11 @@ Exercises ``publish`` + ``collect`` end-to-end against live Infisical
 from __future__ import annotations
 
 import os
-import time
 from pathlib import Path
 
 import pytest
 from _fake_infisical import CREDENTIALS, bind, credentials_manifest
+from _run_folder import run_folder
 
 from km.infisical import InfisicalClient
 from km.publishers import ManifestRef
@@ -32,7 +32,7 @@ if not HOST or not os.environ.get("INFISICAL_TEST_TOKEN") or not PROJECT_ID:
     )
 
 
-TEST_PATH = f"/test-s372-{int(time.time())}"
+TEST_PATH = run_folder("test-publish-infisical")
 
 
 def _config() -> dict:
@@ -46,26 +46,18 @@ def publisher(tmp_path: Path):
     credentials_manifest(tmp_path, {"project_id": PROJECT_ID, "token": os.environ["INFISICAL_TEST_TOKEN"]})
     bind(pub, tmp_path)
     yield pub
-    # Best-effort cleanup: drop everything we wrote at TEST_PATH.
-    try:
-        cleanup_client = InfisicalClient(
-            host=HOST,
-            token=os.environ["INFISICAL_TEST_TOKEN"],
-            project_id=PROJECT_ID,
-            environment=ENVIRONMENT,
-        )
-        try:
-            for info in cleanup_client.list(TEST_PATH, recursive=True):
-                cleanup_client.delete(info.name, info.path)
-        except RuntimeError as e:
-            # Folder absence (404) is fine — nothing to clean.
-            if "SecretPathNotFound" not in str(e) and "404" not in str(e):
-                raise
-        finally:
-            cleanup_client.close()
-    except Exception:
-        pass
+    # Delete the run's folder with all it holds.
     pub.close()
+    cleanup_client = InfisicalClient(
+        host=HOST,
+        token=os.environ["INFISICAL_TEST_TOKEN"],
+        project_id=PROJECT_ID,
+        environment=ENVIRONMENT,
+    )
+    try:
+        cleanup_client.delete_folder(TEST_PATH)
+    finally:
+        cleanup_client.close()
 
 
 def test_publish_then_collect_round_trip(publisher: InfisicalPublisher):
