@@ -143,27 +143,11 @@ def client() -> InfisicalClient:
     c.close()
 
 
-def _list_or_empty(client: InfisicalClient, path: str) -> list:
-    """Listing a non-existent folder returns 404 — treat that as empty
-    rather than an error, since a fresh test run starts from no folder."""
-    try:
-        return client.list(path, recursive=True)
-    except RuntimeError as e:
-        if "SecretPathNotFound" in str(e) or "404" in str(e):
-            return []
-        raise
-
-
 @pytest.fixture(autouse=True)
 def _cleanup(client: InfisicalClient):
-    """Best-effort delete every secret the test wrote, after the test runs."""
+    """Delete the run's folder with all it holds, after the test runs."""
     yield
-    leftover = _list_or_empty(client, TEST_PATH)
-    for s in leftover:
-        try:
-            client.delete(s.name, s.path)
-        except Exception:
-            pass
+    client.delete_folder(TEST_PATH)
 
 
 def test_rotate_then_push_round_trip(tmp_path: Path, monkeypatch, client) -> None:

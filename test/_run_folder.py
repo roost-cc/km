@@ -1,9 +1,11 @@
 """The Infisical folder of one integration test run.
 
 Each Infisical integration test writes under its own folder and its
-teardown deletes everything under that folder. The folder name holds a
-random part, so two runs never share a folder: a teardown deletes only
-what its own run wrote, also when runs overlap or a run stops early.
+teardown deletes that folder with all it holds, in one call that names
+the folder. The folder name holds a random part, so two runs never
+share a folder: a teardown deletes only what its own run wrote, also
+when runs overlap or a run stops early. If the delete fails, the error
+names the folder that stays.
 """
 
 from __future__ import annotations

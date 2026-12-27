@@ -871,11 +871,12 @@ def _two_targets(mapping: str) -> str:
 @pytest.mark.parametrize(
     ("mapping", "content", "message"),
     [
-        (
+        pytest.param(
             "",
             None,
             "destinations[1]: `mapping:` is required: the project-relative path of the file that maps "
             "each manifest slug to the publisher's section, for example `mappings/<publisher>.yaml`\n",
+            id="-None-destinations[1]: `mapping:` is required",
         ),
         ("        mapping: ''\n", None, "destinations[1]: `mapping:` is required"),
         (

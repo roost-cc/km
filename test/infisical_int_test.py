@@ -49,16 +49,8 @@ def store(client: InfisicalClient) -> InfisicalClient:
 @pytest.fixture(scope="module", autouse=True)
 def _cleanup(client: InfisicalClient, store: InfisicalClient):
     yield
-    # Best-effort cleanup: list everything at TEST_PATH and below, then delete.
-    try:
-        leftover = store.list(TEST_PATH, recursive=True)
-    except Exception:
-        leftover = []
-    for s in leftover:
-        try:
-            client.delete(s.name, s.path)
-        except Exception:
-            pass
+    # Delete the run's folder with all it holds.
+    client.delete_folder(TEST_PATH)
 
 
 def test_set_and_get(client, store):
